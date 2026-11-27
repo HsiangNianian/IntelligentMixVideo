@@ -611,7 +611,7 @@ def test_published_sprite_survives_deleting_its_source_version(client: TestClien
 def test_published_sprite_imports_verified_source_without_executor(client: TestClient, published, tmp_path) -> None:
     """A search hit copies verified source artifacts into a new job without calling Executor."""
     summary = published_sprite(client, published.version.id)
-    match = remotion_runtime.SpriteMatch(summary.sprite_id, summary.name, "description", 0.01, 0.95)
+    match = remotion_runtime.SpriteMatch(summary.sprite_id, summary.name, "description", 0.01, 0.95, str(published.version.id))
     candidate, spec, report, directory = asyncio.run(
         remotion_runtime.import_published_sprite(match, published.store, tmp_path)
     )
@@ -621,10 +621,22 @@ def test_published_sprite_imports_verified_source_without_executor(client: TestC
     assert {path.name for path in directory.iterdir()} == set(report.artifacts)
 
 
+def test_import_refuses_overwrite_after_search(client: TestClient, published, tmp_path) -> None:
+    """检索后同 ID 被覆盖，导入拒绝新版且不创建拷贝目录。"""
+    summary = published_sprite(client, published.version.id)
+    match = remotion_runtime.SpriteMatch(summary.sprite_id, summary.name, "description", 0.01, 0.95,
+                                        str(published.version.id))
+    newer = another_version(published, defaults={"text": "新的标题"}, same_work=True)
+    published_sprite(client, newer.id, target_sprite_id=summary.sprite_id)
+    with pytest.raises(remotion_runtime.Conflict, match="changed since selection"):
+        asyncio.run(remotion_runtime.import_published_sprite(match, published.store, tmp_path))
+    assert not list(tmp_path.glob("reuse-*"))
+
+
 def test_reused_sprite_version_records_source_and_id(client: TestClient, published, tmp_path) -> None:
     """A copied publication becomes a new editable version with its source Sprite recorded."""
     summary = published_sprite(client, published.version.id)
-    match = remotion_runtime.SpriteMatch(summary.sprite_id, summary.name, "description", 0.01, 0.95)
+    match = remotion_runtime.SpriteMatch(summary.sprite_id, summary.name, "description", 0.01, 0.95, str(published.version.id))
     candidate, spec, report, directory = asyncio.run(
         remotion_runtime.import_published_sprite(match, published.store, tmp_path)
     )
@@ -644,7 +656,7 @@ def test_published_sprite_without_source_falls_back_to_generation(client: TestCl
     summary = published_sprite(client, published.version.id)
     with published.store.transaction() as db:
         db.execute(versions.delete())
-    match = remotion_runtime.SpriteMatch(summary.sprite_id, summary.name, "description", 0.01, 0.95)
+    match = remotion_runtime.SpriteMatch(summary.sprite_id, summary.name, "description", 0.01, 0.95, str(published.version.id))
     with pytest.raises(NotFound):
         asyncio.run(remotion_runtime.import_published_sprite(match, published.store, tmp_path))
 

@@ -640,8 +640,14 @@ must match MySQL. Similarity is `1 - cosine_distance`. Only current assets with 
 For questions about published assets, Outer summarizes
 relevant candidates from their descriptions. For a new effect, Outer presents matching candidates with their IDs,
 names and described looks, then asks which one to import or whether to generate a new effect from their descriptions.
-Only a later user reply can authorize `reuse` of a returned Sprite ID; the host rechecks the candidates when that reply
-first selects an ID. A request to generate a new effect instead delegates to Plan or Executor with the candidates as
+Outer interprets the latest user reply to choose reuse or generation. The host requires a reply, a current candidate
+and the explicit `reuse` route; `complete` cannot directly import a searched asset. These structural checks do not
+independently verify that the model understood the user's intent. No keyword parser or extra interpretation call is used.
+The host rechecks the candidates using the original effect request when that reply
+first selects an ID. Candidate tool receipts retain the offered source version ID across the question and answer.
+Reuse refuses missing or changed source identities and asks for current options; the import helper checks the
+publication's source again before copying, so an overwrite cannot silently substitute a newer version.
+A request to generate a new effect instead delegates to Plan or Executor with the candidates as
 references; it does not ask the same choice again. A selected import copies the
 retained source version's verified artifacts into a new editable version
 without entering Executor; a miss, stale index or failed import follows normal generation. Reuse needs the source version and its sealed artifacts, so deletion of that source falls back to generation.
