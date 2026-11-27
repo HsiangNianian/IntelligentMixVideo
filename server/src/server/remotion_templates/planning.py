@@ -106,7 +106,7 @@ def default_plan(edit: bool) -> Plan:
 
 
 class PlanAction(Contract):
-    """Host-owned control shared by Outer (answer/ask/delegate/plan/stop) and Plan ReAct (step changes)."""
+    """Host-owned control shared by Outer (answer/ask/delegate/plan/reuse/stop) and Plan ReAct (step changes)."""
 
     action: Literal[
         "answer", "ask", "delegate", "plan", "reuse", "update_plan", "continue", "advance", "complete", "stop"

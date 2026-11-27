@@ -621,6 +621,21 @@ def test_published_sprite_imports_verified_source_without_executor(client: TestC
     assert {path.name for path in directory.iterdir()} == set(report.artifacts)
 
 
+def test_publication_pages_bound_source_loading(client: TestClient, published):
+    """分页按稳定 ID 读取，不能漏项或重复，单页源码数量受限制。"""
+    summary = published_sprite(client, published.version.id)
+    engine = sprite_store.initialize_schema()
+    with engine.begin() as connection:
+        row = dict(connection.execute(select(sprite_store.sprites)).mappings().one())
+        for _ in range(4):
+            connection.execute(sprite_store.sprites.insert().values(
+                **{**row, "sprite_id": str(uuid4()), "source_version_id": str(uuid4())}))
+    pages = list(sprite_store.pages(size=2))
+    ids = [key for page in pages for key, _ in page]
+    assert [len(page) for page in pages] == [2, 2, 1]
+    assert len(set(ids)) == 5 and ids == sorted(ids) and summary.sprite_id in ids
+
+
 def test_import_refuses_overwrite_after_search(client: TestClient, published, tmp_path) -> None:
     """检索后同 ID 被覆盖，导入拒绝新版且不创建拷贝目录。"""
     summary = published_sprite(client, published.version.id)
@@ -629,6 +644,58 @@ def test_import_refuses_overwrite_after_search(client: TestClient, published, tm
     newer = another_version(published, defaults={"text": "新的标题"}, same_work=True)
     published_sprite(client, newer.id, target_sprite_id=summary.sprite_id)
     with pytest.raises(remotion_runtime.Conflict, match="changed since selection"):
+        asyncio.run(remotion_runtime.import_published_sprite(match, published.store, tmp_path))
+    assert not list(tmp_path.glob("reuse-*"))
+
+
+@pytest.mark.parametrize("importable", [True, False])
+def test_runtime_reuse_and_generation_fallback(client: TestClient, published, tmp_path, importable):
+    """运行完整任务，校验复用来源，以及导入失败后历史版本和恢复回调的传递。"""
+    summary = published_sprite(client, published.version.id)
+    match = remotion_runtime.SpriteMatch(summary.sprite_id, summary.name, "description", 0.01, 0.95,
+                                        str(published.version.id) if importable else str(uuid4()))
+    calls = []
+
+    class ReuseHarness:
+        """Return a searched asset first, then answer after inspecting fallback inputs."""
+
+        async def generate(self, spec, budget, directory, images, stage, **options):
+            """Capture runtime handoffs without making external model or rendering calls."""
+            calls.append(options)
+            if len(calls) == 1:
+                return match
+            assert [version.id for version in options["versions"]] == [published.version.id]
+            assert callable(options["on_checkpoint"])
+            options["on_checkpoint"](None)
+            assert options.get("checkpoint") is None
+            assert options["intent"]["skip_sprite_search"]
+            return remotion_runtime.DialogueOutput(answer="重新生成路径已接管")
+
+    job = asyncio.run(published.store.enqueue(
+        published.version.project_id, JobInput(mode="edit", instruction="复用"), published.version.id))
+    published.store.claim()
+    service = remotion_runtime.Runtime(published.store, ReuseHarness(), published.settings)
+    asyncio.run(service._execute(job.id))
+    result = published.store.job(job.id)
+    if importable:
+        assert len(calls) == 1
+        version = next(item for item in published.store.versions(published.version.project_id)
+                       if item.id != published.version.id)
+        assert version.source == "sprite_reuse" and version.reused_sprite_id == summary.sprite_id
+        assert version.id != published.version.id
+    else:
+        assert len(calls) == 2 and result.status == "answered"
+
+
+def test_import_refuses_mismatched_publication_kind(client: TestClient, published, tmp_path, monkeypatch):
+    """目录类型与封存源类型不同则拒绝直接复制，避免导入后分类改变。"""
+    summary = published_sprite(client, published.version.id)
+    publication = sprites.get(summary.sprite_id)
+    publication.kind = pb.SPRITE_KIND_TRANSITION_OVERLAY
+    monkeypatch.setattr(sprites, "get", lambda _: publication)
+    match = remotion_runtime.SpriteMatch(summary.sprite_id, summary.name, "description", 0.01, 0.95,
+                                        str(published.version.id))
+    with pytest.raises(remotion_runtime.Conflict, match="kind differs"):
         asyncio.run(remotion_runtime.import_published_sprite(match, published.store, tmp_path))
     assert not list(tmp_path.glob("reuse-*"))
 
