@@ -10,7 +10,7 @@ import pytest
 
 from server.remotion_templates.agent import Layer
 from server.remotion_templates.sprite_search import SpriteMatch
-from server.remotion_templates.context import AssistantMessage
+from server.remotion_templates.context import AssistantMessage, Conversation
 from server.remotion_templates.planning import PlanAction, default_plan
 from server.remotion_templates.provider import ExecutionFailure
 from server.remotion_templates.tools.registry import ToolFault
@@ -23,16 +23,18 @@ def delegate():
     return call("outer", "tools_plan_execute", {"action": "delegate", "reason": "做出字效"})
 
 
-def test_outer_can_choose_one_of_multiple_retrieved_sprites(monkeypatch, tmp_path):
-    """用户看过多条候选并回复选择后，Outer 才能导入指定 ID。"""
+@pytest.mark.parametrize("answer", ["用第二条", "B", "用蓝色那个"])
+def test_outer_can_choose_one_of_multiple_retrieved_sprites(monkeypatch, tmp_path, answer):
+    """宿主接受模型选中的当前候选，不再用关键词限制用户回复格式。"""
     candidates = [SpriteMatch("sprite-1", "暖色标题", "橙色发光标题", 0.1, 0.91),
-                  SpriteMatch("sprite-2", "冷色标题", "蓝色发光标题", 0.2, 0.82)]
-    consent = json.dumps({"questions": ["可用 sprite-1 暖色标题或 sprite-2 冷色标题，选哪条？"], "answer": "用第二条"})
+                  SpriteMatch("sprite-2", "冷色标题", "蓝色发光标题", 0.2, 0.82, "source-2")]
+    consent = json.dumps({"questions": ["A：sprite-1 暖色标题；B：sprite-2 冷色标题，选哪条？"], "answer": answer})
     run, harness, budget = free_run(monkeypatch, tmp_path, [
         call("search", "sprite_search", {"query": "蓝色发光标题"}),
         call("choose", "tools_plan_execute", {"action": "reuse", "sprite_id": "sprite-2"}),
     ], intent={"original_request": {"description": "蓝色发光标题"}, "clarifications": [consent]})
     rounds = []
+    run.offered_sprite_sources = {"sprite-2": "source-2"}
     budget.on_round = rounds.append
     monkeypatch.setattr(type(run.sprite_search), "enabled", property(lambda self: True))
     monkeypatch.setattr(run.sprite_search, "search", lambda _: candidates)
@@ -52,8 +54,9 @@ def test_confirmed_sprite_is_rechecked_before_first_outer_reuse(monkeypatch, tmp
     consent = json.dumps({"questions": ["Sprite ID: sprite-1，是否导入？"], "answer": "导入它"})
     run, harness, budget = free_run(monkeypatch, tmp_path, [
         call("choose", "tools_plan_execute", {"action": "reuse", "sprite_id": "sprite-1"}),
-    ], intent={"original_request": {"description": "霓虹标题"}, "clarifications": [consent]})
-    matches = [SpriteMatch("sprite-1", "霓虹标题", "蓝紫发光", 0.1, 0.93)]
+    ], intent={"original_request": {"description": "霓虹标题"}, "instruction": "导入它", "clarifications": [consent]})
+    matches = [SpriteMatch("sprite-1", "霓虹标题", "蓝紫发光", 0.1, 0.93, "source-1")]
+    run.offered_sprite_sources = {"sprite-1": "source-1"}
     queries = []
     rounds = []
     budget.on_round = rounds.append
@@ -116,6 +119,31 @@ def test_outer_can_delegate_after_retrieving_candidates(monkeypatch, tmp_path):
     assert [item["sprite_id"] for item in run.snapshot()[0]["sprite_candidates"]] == ["sprite-1", "sprite-2"]
 
 
+@pytest.mark.parametrize("failure", [ConnectionError("private endpoint"), RuntimeError("private model path")])
+def test_search_service_failure_allows_generation(monkeypatch, tmp_path, failure):
+    """检索服务或模型故障返回安全回执，随后仍能进入生成流程。"""
+    run, harness, _ = free_run(monkeypatch, tmp_path, [
+        call("search", "sprite_search", {"query": "标题"}), delegate(),
+    ])
+    monkeypatch.setattr(type(run.sprite_search), "enabled", property(lambda self: True))
+
+    def unavailable(_query):
+        """Simulate an external retrieval failure without accessing services."""
+        raise failure
+
+    monkeypatch.setattr(run.sprite_search, "search", unavailable)
+    with pytest.raises(ScriptEnd):
+        asyncio.run(run.plan_execute())
+    receipts = [json.loads(message["content"]) for message in harness.windows[1]
+                if message.get("tool_call_id") == "search"]
+    assert len(receipts) == 1
+    assert receipts[0]["error"]["code"] == "SEARCH_UNAVAILABLE"
+    assert str(failure) not in json.dumps(receipts)
+    assert harness.roles == ["outer", "outer", "executor"]
+    assert run.sprite_matches == []
+    assert harness.published == []
+
+
 def test_host_lookup_requires_outer_to_review_candidates(monkeypatch, tmp_path):
     """Outer 略过搜索时，宿主召回候选后由 Outer 展示并询问选择。"""
     candidates = [SpriteMatch("sprite-1", "暖色标题", "橙色发光标题", 0.1, 0.91)]
@@ -135,6 +163,38 @@ def test_outer_cannot_import_unconfirmed_search_result(monkeypatch, tmp_path):
     run.sprite_matches = [SpriteMatch("sprite-1", "暖色标题", "橙色发光标题", 0.1, 0.91)]
     with pytest.raises(ValueError, match="ask the user"):
         run._outer_control(PlanAction(action="reuse", sprite_id="sprite-1"))
+
+
+def test_complete_cannot_directly_import_search_result(monkeypatch, tmp_path):
+    """普通完成入口不能绕过显式 reuse 操作导入搜索结果。"""
+    run, _, _ = free_run(monkeypatch, tmp_path, [], intent={"clarifications": [
+        json.dumps({"questions": ["选择哪个？"], "answer": "蓝色那个"}),
+    ]})
+    run.sprite_matches = [SpriteMatch("sprite-1", "蓝色标题", "蓝色发光", 0.1, 0.91, "source-1")]
+    run.offered_sprite_sources = {"sprite-1": "source-1"}
+    with pytest.raises(ValueError, match="require the reuse action"):
+        asyncio.run(run._finalize_outer("sprite-1"))
+    run._outer_control(PlanAction(action="reuse", sprite_id="sprite-1"))
+    assert asyncio.run(run._finalize_outer("sprite-1")) is run.sprite_matches[0]
+
+
+@pytest.mark.parametrize("current_source", ["old-source", "new-source", ""])
+def test_offered_source_survives_question_roundtrip(monkeypatch, tmp_path, current_source):
+    """上一轮工具回执携带源版本，用户回答后只允许导入同一源版本。"""
+    original, harness, budget = free_run(monkeypatch, tmp_path, [])
+    original.sprite_matches = [SpriteMatch("sprite-1", "标题", "蓝色", 0.1, 0.9, "old-source")]
+    context = Conversation([[call("search", "sprite_search", {"query": "标题"}).wire(),
+        {"role": "tool", "tool_call_id": "search", "content": json.dumps({
+            "ok": True, "data": {"candidates": original._sprite_candidates()}})}]])
+    run = type(original)(harness, None, budget, tmp_path, [], lambda *_: None, context=context,
+        intent={"clarifications": [json.dumps({"questions": ["选哪个？"], "answer": "蓝色那个"})]})
+    run.sprite_matches = [SpriteMatch("sprite-1", "标题", "蓝色", 0.1, 0.9, current_source)]
+    action = PlanAction(action="reuse", sprite_id="sprite-1")
+    if current_source == "old-source":
+        assert run._outer_control(action)[2] == "sprite-1"
+    else:
+        with pytest.raises(ValueError, match="version is missing or changed"):
+            run._outer_control(action)
 
 
 def test_asset_search_is_available_while_editing_a_work(monkeypatch, tmp_path):

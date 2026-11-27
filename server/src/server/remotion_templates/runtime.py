@@ -45,6 +45,8 @@ async def import_published_sprite(match: SpriteMatch, store: Store, directory: P
     Publications whose source version has expired fall back to normal generation.
     """
     publication = await asyncio.to_thread(sprites.get, match.sprite_id)
+    if not match.source_version_id or publication.source_version_id != match.source_version_id:
+        raise Conflict("Published Sprite changed since selection; select the current publication again.")
     source = await asyncio.to_thread(store.version, UUID(publication.source_version_id))
     accepted = await asyncio.to_thread(store.accepted, source)
     target = directory / ("reuse-" + uuid4().hex)

@@ -76,6 +76,7 @@ class SpriteMatch:
     description: str
     distance: float
     score: float
+    source_version_id: str = ""
 
 
 class SpriteSearch:
@@ -225,7 +226,8 @@ class SpriteSearch:
                     or hashlib.sha256(str(data.get("tsx_code", "")).encode()).hexdigest() != data.get("code_sha256")):
                 continue
             matches.append(SpriteMatch(sprite_id, str(data.get("name", "")),
-                                       str(metadata.get("description", "")), distance, score))
+                                       str(metadata.get("description", "")), distance, score,
+                                       str(data.get("source_version_id", ""))))
         matches.sort(key=lambda item: item.score, reverse=True)
         if not matches:
             return []
