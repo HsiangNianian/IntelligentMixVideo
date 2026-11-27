@@ -32,7 +32,7 @@ HF_ENDPOINT=https://hf-mirror.net uvx --from huggingface_hub hf download BAAI/bg
 
 下载后将 `server/.env` 的 `IMV_SPRITE_EMBEDDING_MODEL_PATH` 设为该目录的实际绝对路径；可用 `echo "$HOME/models/bge-m3"` 查看。模型只需下载一次，后续启动从该本地目录加载；`HF_ENDPOINT` 仅对这条下载命令生效。
 
-已发布 Sprite 的向量索引不在后端启动时自动回填。以下命令均在**仓库根目录**运行，使用同一份 `server/.env`；先确保 MySQL 和 Chroma 可访问：
+已发布 Sprite 的向量索引在 Remotion 运行时首次启动时对账一次，之后由目录变更触发，空闲不轮询。以下命令均在**仓库根目录**运行，使用同一份 `server/.env`；先确保 MySQL 和 Chroma 可访问：
 
 ```sh
 uv run --locked --project server python -m server.remotion_templates.sprite_search status

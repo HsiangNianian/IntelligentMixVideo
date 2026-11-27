@@ -1,10 +1,22 @@
 """Published Sprite search lifecycle and fail-closed matching; run with pytest tests/test_remotion_sprite_search.py."""
 
 import hashlib
+import json
+from contextlib import nullcontext
+
+import pytest
 
 from pydantic import SecretStr
 
 from server.remotion_templates import sprite_search
+
+
+@pytest.fixture(autouse=True)
+def isolated_index_catalog(monkeypatch):
+    """Reuse each test's in-memory catalog for paged reads and current-row checks; never access MySQL."""
+    monkeypatch.setattr(sprite_search.sprite_store, "index_lock", lambda: nullcontext(True))
+    monkeypatch.setattr(sprite_search.sprite_store, "pages", lambda: iter([sprite_search.sprite_store.listing()]))
+    monkeypatch.setattr(sprite_search.sprite_store, "get", lambda key: dict(sprite_search.sprite_store.listing()).get(key))
 
 
 class FakeCollection:
@@ -17,9 +29,12 @@ class FakeCollection:
         self.distances = {}
         self.query_limit = None
 
-    def get(self, **_kwargs):
+    def get(self, **kwargs):
         """Return IDs and metadata in Chroma's collection shape."""
-        return {"ids": list(self.rows), "metadatas": [row[1] for row in self.rows.values()]}
+        ids = [key for key in self.rows if key in kwargs.get("ids", self.rows)]
+        offset = kwargs.get("offset", 0)
+        ids = ids[offset:offset + kwargs.get("limit", len(ids))]
+        return {"ids": ids, "metadatas": [self.rows[key][1] for key in ids]}
 
     def upsert(self, *, ids, documents, embeddings, metadatas):
         """Replace one indexed publication by its stable ID."""
@@ -64,9 +79,84 @@ def test_index_uses_code_description_name_kind_and_updates_and_deletes(monkeypat
     data["sprite-1"]["name"] = "蓝紫光标题"
     search.reconcile()
     assert collection.rows["sprite-1"][1]["revision"] != old
+    old = collection.rows["sprite-1"][1]["revision"]
+    prompts = []
+
+    def describe_defaults(_system, prompt):
+        """Record the actual description request after an unbound nested default changes."""
+        prompts.append(json.loads(prompt))
+        return "蓝紫色发光标题，内部装饰改为红色并随标题一同淡入。"
+
+    monkeypatch.setattr(search, "_chat", describe_defaults)
+    data["sprite-1"]["default_config_json"] = '{"decoration":{"color":"#FF0000"}}'
+    search.reconcile()
+    assert collection.rows["sprite-1"][1]["revision"] != old
+    assert prompts[0]["default_config_json"] == data["sprite-1"]["default_config_json"]
     data.clear()
     search.reconcile()
     assert collection.rows == {}
+
+
+def test_search_settings_use_isolated_environment(tmp_path):
+    """搜索配置和其他服务配置共用测试临时 env，不读取开发机真实配置。"""
+    from server.remotion_templates.settings import SpriteSearchSettings
+    assert SpriteSearchSettings.model_config["env_file"] == tmp_path / "server/.env"
+    assert SpriteSearchSettings().embedding_model_path == ""
+
+
+def test_reconcile_does_not_overwrite_a_newer_publication(monkeypatch):
+    """描述生成期间资产变更时，旧快照不能覆盖索引中的新版。"""
+    old = {"name": "old", "tsx_code": "code", "code_sha256": hashlib.sha256(b"code").hexdigest()}
+    current = dict(old)
+    collection = FakeCollection()
+    search = sprite_search.SpriteSearch(sprite_search.SpriteSearchSettings(_env_file=None))
+    monkeypatch.setattr(type(search), "index_enabled", property(lambda _: True))
+    monkeypatch.setattr(search, "_collection", lambda: collection)
+    monkeypatch.setattr(sprite_search.sprite_store, "pages", lambda: iter([[('asset', old)]]))
+    monkeypatch.setattr(sprite_search.sprite_store, "get", lambda _: current)
+
+    def describe(_data):
+        """Publish a new revision while the old description request is in flight."""
+        current["name"] = "new"
+        collection.rows["asset"] = ("new", {"revision": search._revision(current)}, [1.0])
+        return "old description"
+
+    monkeypatch.setattr(search, "_describe", describe)
+    monkeypatch.setattr(search, "_embed", lambda _: [1.0])
+    assert search.reconcile() is False
+    assert collection.rows["asset"][0] == "new"
+
+
+def test_reconcile_pages_vectors_and_keeps_new_publications(monkeypatch):
+    """分批清理多余向量，MySQL 中新出现的资产即使不在旧遍历结果也不能被删。"""
+    collection = FakeCollection()
+    collection.rows = {f"asset-{i}": ("text", {}, [1.0]) for i in range(250)}
+    search = sprite_search.SpriteSearch(sprite_search.SpriteSearchSettings(_env_file=None))
+    monkeypatch.setattr(type(search), "index_enabled", property(lambda _: True))
+    monkeypatch.setattr(search, "_collection", lambda: collection)
+    monkeypatch.setattr(sprite_search.sprite_store, "pages", lambda: iter([]))
+    monkeypatch.setattr(sprite_search.sprite_store, "get", lambda key: {} if key == "asset-249" else None)
+    original_get = collection.get
+    sizes = []
+
+    def bounded_get(**kwargs):
+        """Assert each vector inventory read has an explicit upper bound."""
+        sizes.append(kwargs["limit"])
+        return original_get(**kwargs)
+
+    monkeypatch.setattr(collection, "get", bounded_get)
+    assert search.reconcile()
+    assert list(collection.rows) == ["asset-249"]
+    assert len(sizes) >= 3 and max(sizes) == 100
+
+
+def test_busy_index_writer_is_retried_without_writing(monkeypatch):
+    """后台与手动索引争用写锁时，本轮返回待重试，不并发覆盖向量。"""
+    search = sprite_search.SpriteSearch(sprite_search.SpriteSearchSettings(_env_file=None))
+    monkeypatch.setattr(type(search), "index_enabled", property(lambda _: True))
+    monkeypatch.setattr(sprite_search.sprite_store, "index_lock", lambda: nullcontext(False))
+    monkeypatch.setattr(search, "_collection", lambda: pytest.fail("must not write while another pass owns the lock"))
+    assert search.reconcile() is False
 
 
 def test_partial_index_failure_is_reported_and_retried(monkeypatch, tmp_path):
@@ -185,6 +275,32 @@ def test_search_returns_current_candidates_above_threshold_and_near_best(monkeyp
     assert [item.distance for item in matches] == [0.1, 0.19, 0.2]
     collection.distances = {"sprite-0": 0.3, "sprite-1": 0.31}
     assert [item.sprite_id for item in search.search("发光上移标题")] == ["sprite-0"]
+
+
+def test_search_rechecks_kind_against_current_publication(monkeypatch):
+    """检索带类型过滤，且不信任向量服务返回的跨类型资产。"""
+    search = sprite_search.SpriteSearch(sprite_search.SpriteSearchSettings(_env_file=None))
+    collection = FakeCollection()
+    catalog = {}
+    for key, kind in [("text", "SPRITE_KIND_TEXT"), ("transition", "SPRITE_KIND_TRANSITION_OVERLAY")]:
+        data = {"name": key, "kind": kind, "tsx_code": "code",
+                "code_sha256": hashlib.sha256(b"code").hexdigest()}
+        catalog[key] = data
+        collection.rows[key] = (key, {"revision": search._revision(data), "kind": kind,
+                                      "embedding_model": search.settings.embedding_model}, [1.0])
+    original_query = collection.query
+
+    def unfiltered_query(**kwargs):
+        """Simulate a vector service returning a wrong-kind record despite the requested filter."""
+        assert kwargs.pop("where") == {"kind": "SPRITE_KIND_TEXT"}
+        return original_query(**kwargs)
+
+    monkeypatch.setattr(collection, "query", unfiltered_query)
+    monkeypatch.setattr(type(search), "enabled", property(lambda _: True))
+    monkeypatch.setattr(search, "_collection", lambda: collection)
+    monkeypatch.setattr(search, "_embed", lambda _: [1.0])
+    monkeypatch.setattr(sprite_search.sprite_store, "get", catalog.get)
+    assert [item.sprite_id for item in search.search("效果", "SPRITE_KIND_TEXT")] == ["text"]
 
 
 def test_search_rejects_invalid_vector_distance_and_empty_catalog(monkeypatch, tmp_path):

@@ -48,6 +48,9 @@ async def import_published_sprite(match: SpriteMatch, store: Store, directory: P
     if not match.source_version_id or publication.source_version_id != match.source_version_id:
         raise Conflict("Published Sprite changed since selection; select the current publication again.")
     source = await asyncio.to_thread(store.version, UUID(publication.source_version_id))
+    source_kind = source.spec.sprite.kind if source.spec.sprite else source.spec.sprite_kind
+    if sprites.KIND_NAMES.get(publication.kind) != source_kind:
+        raise Conflict("Published Sprite kind differs from its source; generate a matching effect instead.")
     accepted = await asyncio.to_thread(store.accepted, source)
     target = directory / ("reuse-" + uuid4().hex)
     target.mkdir(parents=True, exist_ok=True)
@@ -118,13 +121,15 @@ class Runtime:
             self.sprite_index = asyncio.create_task(self._index_sprites())
 
     async def _index_sprites(self) -> None:
-        """Index only after catalog changes, with one delayed retry after a failed pass."""
+        """Reconcile on startup and catalog changes, with one delayed retry after a failed pass."""
         search = SpriteSearch()
         with sprite_events.watch() as wake:
+            wake.set()
             while not self.fenced:
                 await wake.wait()
-                wake.clear()
                 for attempt in range(2):
+                    # Clear before reading the catalog; changes during a pass remain pending.
+                    wake.clear()
                     try:
                         if await asyncio.to_thread(search.reconcile):
                             break
@@ -136,7 +141,6 @@ class Runtime:
                             await asyncio.wait_for(wake.wait(), INDEX_RETRY_SECONDS)
                         except TimeoutError:
                             pass
-                        wake.clear()
 
     async def _renew(self) -> None:
         """Renew the queue lease; a failed renewal is retried, a lost lease fences this instance for good."""
@@ -603,7 +607,9 @@ class Runtime:
                         intent["skip_sprite_search"] = True
                         result = await harness.generate(spec, budget, directory, images, stage,
                                                         base=base.candidate if base else None,
-                                                        parameter_patch=patch, context=context, intent=intent)
+                                                        parameter_patch=patch, context=context, intent=intent,
+                                                        versions=await asyncio.to_thread(self.store.versions, job.project_id),
+                                                        on_checkpoint=lambda value: self.store.save_checkpoint(job_id, value))
                 if isinstance(result, DialogueOutput):
                     self.store.update(
                         job_id,

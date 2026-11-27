@@ -169,10 +169,11 @@ async def sprite_font(sprite_id: str, weight: int, service: Service) -> Response
     "/{sprite_id}/rename", response_class=Response, openapi_extra=_REQUEST_BODY,
     responses={200: {"content": PROTOBUF_CONTENT}}, summary="重命名 Sprite 资产",
 )
-async def rename_sprite(sprite_id: str, request: Request) -> Response:
+async def rename_sprite(sprite_id: str, request: Request, service: Service) -> Response:
     """修改目录名称和可选的字效分类；资产库共享，任何人都可改，被模板使用的资产也可以改。
 
     名称去除首尾空白后需为 1～100 个字符，不要求唯一，否则 422；不存在返回 404。代码、参数与预览不变。
+    Service 依赖确保运行时和索引监听在修改目录前启动。
     """
     message = pb.RenameSpriteRequest()
     await _body(request, message)

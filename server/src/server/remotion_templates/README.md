@@ -147,7 +147,7 @@ Provider wire names use underscores (for example `workspace_edit`).
 | `image.inspect` | Crops and enlarges a reference image |
 | `tools.inspect` | Reads a named tool's typed contract, including the host controls |
 
-Outer and Plan execute only `tools.plan_execute`. Executor gets the fixed business tool list plus
+Outer executes `tools.plan_execute` and optional `sprite.search`; Plan executes `tools.plan_execute`. Executor gets the fixed business tool list plus
 `tools.report_step`; inspection never grants permission to execute another layer's control. Removed names such as
 `preset.create`, `preset.modify`, `sprite.compose` and `sprite.create` are unknown tools. Historical loop records
 may still contain those names and remain readable.
@@ -621,36 +621,46 @@ to subtitle effects if neither appears. Legacy unspecified kinds remain in video
 Published Sprite reuse search uses a server-side Chroma HTTP collection. Install the `sprite-embedding` extra and
 download BAAI/bge-m3 onto the backend host, then set `IMV_SPRITE_EMBEDDING_MODEL_PATH` to that local directory.
 Once the Agent model and local embedding path are configured, a background task reconciles
-new, overwritten, renamed and deleted assets after in-process catalog changes. It does not scan
-MySQL on startup or while idle. A failed pass is logged and retried once after 60 seconds or the
+new, overwritten, renamed and deleted assets once when the lazy runtime starts and after in-process catalog changes.
+It does not scan while idle. A failed pass is logged and retried once after 60 seconds or the
 next catalog change; after a second failure it waits for another change or an explicit rebuild.
-Existing assets and changes made directly in MySQL require a manual rebuild. The repository-root
+Changes made directly in MySQL while running require a manual rebuild. The repository-root
 `status`, `clear` and `rebuild` commands are documented in the [server README](../../../README.md).
 `status` compares IDs, index revisions and embedding model across MySQL and Chroma; matching counts
 alone do not prove sync.
+Reconciliation reads source JSON and vector metadata in bounded pages. A shared MySQL advisory lock serializes
+background and CLI index writers; a busy writer returns a retryable incomplete result. Each upsert rechecks
+the current publication after description/embedding work, and each deletion rechecks MySQL instead of trusting
+an earlier inventory. Full defaults participate in the revision and description input.
 It asks the configured Agent chat API to describe the published TSX and parameters in Chinese, embeds that description
 together with the asset name and kind using local bge-m3, and stores the 1024-dimensional vector under `sprite_id`.
 The index is rebuilt from MySQL in a new Chroma collection; an unavailable Chroma or local model does not block publication. For a new effect,
-the host searches before Outer delegates even if Outer skipped its optional `sprite.search` call; edits with an accepted
-base do not search automatically, but questions about published assets may search explicitly. Requests with reference
+Outer searches on the initial request and decides whether later requests need retrieval. The host never forces a lookup
+on delegation or reuse; explicit searches use the query chosen by Outer for the current request. Requests with reference
 images skip search. Chroma recalls up to ten assets by cosine distance; their indexed revisions and code hashes
 must match MySQL. Similarity is `1 - cosine_distance`. Only current assets with similarity at least
 `IMV_SPRITE_MIN_SIMILARITY_SCORE` (default 0.7) and no more than `IMV_SPRITE_SIMILARITY_SCORE_GAP`
 (default 0.1) below the best current match reach Outer. Similarity does not itself authorize reuse.
+Outer infers the retrieval kind from the user's effect request and passes `sprite_search.kind`. Explicit text-effect requests and subtitles use `SPRITE_KIND_TEXT`; unknown kinds leave retrieval unfiltered. The request's default `sprite_kind` is not evidence of user intent.
+Search rechecks that kind against the current MySQL publication in addition to the Chroma filter.
 For questions about published assets, Outer summarizes
 relevant candidates from their descriptions. For a new effect, Outer presents matching candidates with their IDs,
 names and described looks, then asks which one to import or whether to generate a new effect from their descriptions.
 Outer interprets the latest user reply to choose reuse or generation. The host requires a reply, a current candidate
 and the explicit `reuse` route; `complete` cannot directly import a searched asset. These structural checks do not
 independently verify that the model understood the user's intent. No keyword parser or extra interpretation call is used.
-The host rechecks the candidates using the original effect request when that reply
-first selects an ID. Candidate tool receipts retain the offered source version ID across the question and answer.
+The host restores candidate snapshots from prior tool receipts when the user replies; choosing reuse or new generation
+does not trigger another search. Candidate tool receipts retain the offered source version ID across the question and answer.
 Reuse refuses missing or changed source identities and asks for current options; the import helper checks the
 publication's source again before copying, so an overwrite cannot silently substitute a newer version.
 A request to generate a new effect instead delegates to Plan or Executor with the candidates as
 references; it does not ask the same choice again. A selected import copies the
 retained source version's verified artifacts into a new editable version
 without entering Executor; a miss, stale index or failed import follows normal generation. Reuse needs the source version and its sealed artifacts, so deletion of that source falls back to generation.
+Imports whose published kind differs from the sealed source kind also fall back to generation. Regeneration
+retains the work's earlier versions and checkpoint callback but starts without an old task checkpoint.
+Deploy this protocol with the matching client and stop the previous backend before starting the new one.
+Concurrent old/new backend versions sharing the database are unsupported by the single-instance lease contract.
 The index and description model treat published code and names as data, not instructions. Set the embedding model and
 collection together when rebuilding an index after model changes.
 Publishing re-verifies the sealed version files (409 when changed) and only accepts versions composed

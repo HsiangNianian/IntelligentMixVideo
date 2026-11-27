@@ -259,13 +259,14 @@ PLAN_TOOL = HostTool(
     description=(
         "Host control; never runs a business tool. Outer: answer (a question that asks for no Sprite), ask (a genuine "
         "ambiguity, or a plan_result whose status is needs_input), delegate (the host "
-        "then runs its workspace build-and-save step), plan (hand the task to the Plan ReAct to design or revise its steps) or stop. "
+        "then runs its workspace build-and-save step), plan (hand the task to the Plan ReAct to design or revise its steps), "
+        "reuse (import the current searched Sprite selected by the latest user reply), or stop. "
         "Plan: update_plan (send only the unfinished steps), continue, "
         "advance, complete (the host publishes the latest Sprite this task saved), ask (route a blocking question to Outer) or stop."
     ),
     constraints=(
         "Only Outer and Plan may invoke this tool; Executor may only inspect it.",
-        "Outer answers, asks, delegates, plans or stops; Plan owns ordered step changes and may ask through Outer.",
+        "Outer answers, asks, delegates, plans, reuses a user-selected searched Sprite or stops; Plan owns step changes.",
         "Completion still requires host verification of a saved Sprite; the host, not Outer, publishes it.",
     ),
     error_codes=("INVALID_ARGUMENT", "tool_limit_reached", "tool_budget_exhausted", "agent_stopped"),
