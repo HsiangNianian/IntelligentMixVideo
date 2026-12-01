@@ -148,6 +148,34 @@ def test_timeline_windows_sync_gaps_subtitles_and_audio(composition_case):
     assert tracks[2]["VideoTrackClips"][0]["Out"] == 6
 
 
+def test_avatar_window_follows_material_playback_interval(composition_case):
+    """素材播放区间覆盖未命中片段时，同屏数字人窗口与字幕位置随区间延续。"""
+    case = enable(composition_case)
+    case["matches"][1]["matched_candidate_url"] = None
+    case["matches"][0].update(matched_candidate_start_time=1, matched_candidate_end_time=6.5)
+    timeline, _ = build_timeline(**case)
+    tracks = [track["VideoTrackClips"] for track in timeline["VideoTracks"]]
+    assert [clip["Type"] for clip in tracks[0]] == ["Video", "Image", "Video"]
+    assert [(clip["In"], clip["Out"], clip["TimelineIn"], clip["TimelineOut"]) for clip in tracks[2]] == [(1, 6.5, 1, 6.4999)]
+    subtitles = timeline["SubtitleTracks"][1]["SubtitleTrackClips"]
+    assert [clip["Y"] for clip in subtitles] == [0.62, 0.62]
+
+
+def test_subtitle_splits_where_material_interval_ends_mid_segment(composition_case):
+    """素材在字幕中途结束时，字幕在切换处切开：区间内用同屏位置，区间外回到原位。"""
+    case = enable(composition_case)
+    case["matches"][1]["matched_candidate_url"] = None
+    case["matches"][0].update(matched_candidate_start_time=1, matched_candidate_end_time=5)
+    timeline, _ = build_timeline(**case)
+    subtitles = timeline["SubtitleTracks"][1]["SubtitleTrackClips"]
+    assert [(clip["TimelineIn"], clip["TimelineOut"], clip["Y"]) for clip in subtitles] == [
+        (1, 2.9999, 0.62), (4, 4.9999, 0.62), (5, 5.9999, 0.82)]
+    # 区间终点只比字幕起点晚浮点误差量级时不切，避免产生失去时长的碎片。
+    case["matches"][0]["matched_candidate_end_time"] = 4.00005
+    subtitles = build_timeline(**case)[0]["SubtitleTracks"][1]["SubtitleTrackClips"]
+    assert [(clip["TimelineIn"], clip["Y"]) for clip in subtitles] == [(1, 0.62), (4, 0.82)]
+
+
 def test_unmatched_subtitle_and_disabled_layout(composition_case):
     """未命中的字幕保持原位；关闭布局完全回到原时间线。"""
     case = enable(composition_case)
@@ -242,19 +270,31 @@ def test_remotion_crossing_keeps_original_clock(composition_case, monkeypatch, l
 async def test_prepare_reads_distinct_media_and_ignores_no_matches(composition_case, monkeypatch):
     """同一素材只探测一次，旋转和非方形像素计入比例，无命中不上传。"""
     case = enable(composition_case)
-    data = {"request": case["request"], "template": case["template"], "matches": case["matches"], "output": {"width": 1080, "height": 1920}}
+    data = {"request": case["request"], "template": case["template"], "matches": case["matches"], "duration_ms": case["duration_ms"],
+            "output": {"width": 1080, "height": 1920}}
     calls = []
     async def probe(url, *args):
         """返回旋转的人工元数据。"""
         calls.append(url)
         return {"streams": [{"width": 200, "height": 100, "sample_aspect_ratio": "2:1", "side_data_list": [{"rotation": 90}]}]}
     monkeypatch.setattr(split_screen, "ffprobe_json", probe)
-    monkeypatch.setattr(split_screen, "_images", lambda task, data, layout, urls, avatar, sizes, timeout: sizes)
+    prepared = []
+    def images(task, data, layout, urls, avatar, sizes, timeout):
+        """记录交给装饰图片准备的素材，直接返回尺寸。"""
+        prepared.append(urls)
+        return sizes
+    monkeypatch.setattr(split_screen, "_images", images)
     sizes = await split_screen.prepare("job", data, 30)
     assert len(calls) == 3 and all(value == [100, 400] for value in sizes.values())
+    # 截尾后第二个素材区间（4–6 秒）被裁空，不再探测。
+    calls.clear()
+    await split_screen.prepare("job", {**data, "duration_ms": 3500}, 30)
+    assert calls == [case["request"]["videoUrl"], case["matches"][0]["matched_candidate_url"]]
+    assert prepared[-1] == [case["matches"][0]["matched_candidate_url"]]
+    calls.clear()
     data["matches"] = []
     assert await split_screen.prepare("job", data, 30) is None
-    assert len(calls) == 3
+    assert calls == []
 
 
 @pytest.mark.parametrize("use_keywords", [False, True])

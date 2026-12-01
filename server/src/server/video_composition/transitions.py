@@ -4,6 +4,7 @@ from hashlib import sha256
 from math import ceil, floor, sqrt
 from random import Random
 
+from .playback import material_intervals
 from .schema import Segment
 from .text_events import subtitle_events
 
@@ -22,8 +23,7 @@ def keyword_transitions(template: dict, clips: list[dict], segments: list[Segmen
     if anchors:
         if standard:
             # 以匹配区间辨认素材，不能靠 URL 判断：素材可能与数字人使用相同地址。
-            material_ranges = {(item["start_time"], item["end_time"]) for item in matches
-                               if item.get("matched_candidate_url") is not None}
+            material_ranges = set(material_intervals(matches, clips[-1]["TimelineOut"]).values())
             material = [(clip["TimelineIn"], clip["TimelineOut"]) in material_ranges for clip in clips]
             boundaries = [boundary for boundary in boundaries if material[boundary - 1] != material[boundary]]
         times = [clips[boundary]["TimelineIn"] for boundary in boundaries]

@@ -12,6 +12,7 @@ from ..template.split_screen import SplitScreen, screen_rect
 from ..template.avatar import AvatarEffects
 from .errors import CompositionError
 from .media import ffprobe_json
+from .playback import material_intervals
 from .settings import ZosSettings
 from .zos import upload_public, object_prefix
 
@@ -33,7 +34,9 @@ async def prepare(task_id: str, data: dict, timeout: float) -> dict | None:
     layout = SplitScreen.model_validate(data["template"].get("split_screen") or {})
     if not layout.enabled or (layout.layout == "circle" and not data.get("avatar_opening")):
         return None
-    urls = list(dict.fromkeys(item["matched_candidate_url"] for item in data.get("matches", []) if item.get("matched_candidate_url")))
+    # 只准备成片里真正出现的素材；区间被裁空的素材不探测，读取失败也不拖垮任务。
+    visible = material_intervals(data.get("matches", []), data["duration_ms"] / 1000)
+    urls = list(dict.fromkeys(item["matched_candidate_url"] for item in data.get("matches", []) if item["segment_id"] in visible))
     if not urls:
         return None
     avatar = data["request"]["videoUrl"]
