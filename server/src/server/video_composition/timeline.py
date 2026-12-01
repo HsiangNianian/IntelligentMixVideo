@@ -361,18 +361,28 @@ def build_timeline(
                     # 持续到结束的标题覆盖请求终点，固定时长标题遵循用户设置。
                     end = duration if track.target == "title" and track.duration is None else segment.end
                     clip = text(track.target, content, segment.start, end, segment.editor, track_parameters)
-                    same_screen = layout and not circle_missing and track.target == "subtitle" and any(
-                        start <= segment.start < end for start, end in intervals.values()
-                    )
                     if track.language == "en":
                         clip.update(AdaptMode="AutoScale", TextWidth=0.9)
+                    # 同屏字幕在布局切换处切开：素材播放区间可在字幕中途开始或结束，开场结束同理。
+                    split = layout and not circle_missing and track.target == "subtitle"
+                    def in_material(t: float) -> bool:
+                        return any(a <= t < b for a, b in intervals.values())
+                    def shown(t: float) -> bool:
+                        return t >= opening_end and in_material(t)
                     cuts = [segment.start, end]
-                    if same_screen and segment.start < opening_end < end:
-                        cuts.insert(1, opening_end)
+                    if split:
+                        points = sorted({opening_end, *(t for span in intervals.values() for t in span)})
+                        # 离字幕两端不足 0.1ms 的切点只是浮点误差，切出的碎片在 [start,end) 收尾后会失去时长。
+                        cuts = [segment.start, *(t for t in points if segment.start + 0.0001 < t < end - 0.0001), end]
+                        # 只保留布局真正变化的切点，相邻素材之间不切，避免丢掉入出场动画。
+                        cuts = [t for i, t in enumerate(cuts) if i in (0, len(cuts) - 1) or shown(t) != shown(cuts[i - 1])]
+                    # 与素材区间相交的字幕按 [start,end) 收尾，避免切换帧同时出现两个位置。
+                    touches = split and any(a < end and b > segment.start for a, b in intervals.values())
                     for left, right in zip(cuts, cuts[1:]):
                         part = {**clip, "TimelineIn": left,
-                                "TimelineOut": round(right - 0.0001, 4) if same_screen and right < duration else right}
-                        if same_screen and left >= opening_end:
+                                "TimelineOut": round(right - 0.0001, 4) if touches and right < duration else right}
+                        # 切点之间布局一致，取中点判断，可忽略被舍去的浮点碎片。
+                        if split and shown((left + right) / 2):
                             point = layout.subtitle_en if track.language == "en" else layout.subtitle
                             part.update(X=min(point.x / 100, 0.9999), Y=min(point.y / 100, 0.9999))
                         # 布局切点不触发额外入出场；花字与循环样式保留。

@@ -691,8 +691,8 @@ class Job:
             inputs["material_durations"] = data["material_durations"]
         layout = data["template"].get("split_screen") or {}
         avatar_effects = data["template"].get("avatar_effects") or {}
-        needs_circle = layout.get("enabled") and layout.get("layout") == "circle" and any(
-            item.get("matched_candidate_url") for item in data.get("matches", []))
+        needs_circle = layout.get("enabled") and layout.get("layout") == "circle" and bool(
+            material_intervals(data.get("matches", []), data["duration_ms"] / 1000))
         if request.composition_mode == "standard" and (avatar_effects.get("openingEnabled") or needs_circle):
             if "avatar_opening" not in data:
                 opening = await self.runtime.step(self.record, "avatar_opening", lambda: avatar.prepare(

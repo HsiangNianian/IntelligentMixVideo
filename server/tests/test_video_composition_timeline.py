@@ -363,8 +363,8 @@ def test_material_playback_interval_covers_following_unmatched_segment(compositi
     clips = timeline["VideoTracks"][0]["VideoTrackClips"]
     assert [(clip["MediaURL"], clip["TimelineIn"], clip["TimelineOut"], clip["In"], clip["Out"]) for clip in clips] == [
         (avatar, 0, 1, 0, 1), (url, 1, 6.5, 0, 5.5), (avatar, 6.5, 8, 6.5, 8)]
-    starts = {clip["TimelineIn"] for row in timeline["SubtitleTracks"] for clip in row["SubtitleTrackClips"]}
-    assert {1, 4} <= starts
+    _, subtitles, _ = [track["SubtitleTrackClips"] for track in timeline["SubtitleTracks"]]
+    assert [(clip["TimelineIn"], clip["TimelineOut"]) for clip in subtitles] == [(1, 3), (4, 6)]
 
 
 def test_material_playback_intervals_trim_overlap_and_tail(composition_case):
