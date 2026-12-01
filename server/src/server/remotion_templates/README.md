@@ -646,9 +646,10 @@ Search rechecks that kind against the current MySQL publication in addition to t
 For questions about published assets, Outer summarizes
 relevant candidates from their descriptions. For a new effect, Outer presents matching candidates with their IDs,
 names and described looks, then asks which one to import or whether to generate a new effect from their descriptions.
-Outer interprets the latest user reply to choose reuse or generation. The host requires a reply, a current candidate
-and the explicit `reuse` route; `complete` cannot directly import a searched asset. These structural checks do not
-independently verify that the model understood the user's intent. No keyword parser or extra interpretation call is used.
+When asking after retrieval, the host displays numbered candidate lines with their Sprite IDs. The user replies
+with one positive number to import, or 0 to generate instead. Reuse checks the latest answer against its displayed
+option line, not current retrieval order; refusal, ambiguous text and a different ID cannot authorize import.
+Only the explicit reuse route can import a searched asset. No additional confirmation or interpretation model is used.
 The host restores candidate snapshots from prior tool receipts when the user replies; choosing reuse or new generation
 does not trigger another search. Candidate tool receipts retain the offered source version ID across the question and answer.
 Reuse refuses missing or changed source identities and asks for current options; the import helper checks the
