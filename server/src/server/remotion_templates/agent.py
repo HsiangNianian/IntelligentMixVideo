@@ -13,13 +13,20 @@ from pydantic import Field
 
 from .context import OUTCOME_PREFIX, Conversation, StepWindow, image_message
 from .models import Contract, DialogueOutput
-from .planning import WORKSPACE_TOOL_MODULES, ExecutionState, PlanAction, PlanResult, StepResult, default_plan
-from .provider import REFERENCE_IMAGES_LABEL, ExecutionFailure, ModelContractFailure, ModelFailure
+from .planning import (
+    WORKSPACE_TOOL_MODULES,
+    ExecutionState,
+    PlanAction,
+    PlanResult,
+    StepResult,
+    default_plan,
+)
 from .progress import CALL_TEXT_LIMIT, ROUND_TEXT_LIMIT, RoundCall, clip
+from .provider import ExecutionFailure, ModelContractFailure, ModelFailure
+from .sprite_search import SpriteMatch, SpriteSearch
 from .tools.catalog import PLAN_TOOL, REPORT_TOOL, HostTool, available
 from .tools.registry import ToolFault, get_tool, parse_arguments, wire_name
 from .tools.session import ToolSession
-from .sprite_search import SpriteMatch, SpriteSearch
 
 
 class SpriteSearchInput(Contract):
@@ -64,7 +71,7 @@ You are the Outer ReAct. Decide what the user gets and call tools_plan_execute w
 - ask {questions}: when the request cannot lead to any effect at all, to relay a plan_result whose status is needs_input, or to let the user choose among retrieved published effects before importing one into the current work.
 - stop {reason}: the task cannot be done.
 - reuse {sprite_id}: import a current retrieved asset unchanged, only after checking the latest user's choice against the options you actually offered.
-Before reuse, cross-check the latest answer in its question context: resolve labels (A/B), names, appearance descriptions and ordinals to the offered option, then verify that its Sprite ID is exactly the ID you will import. Use displayed option order, not search ranking. A later refusal or changed choice supersedes earlier consent. Mentioning an asset, asking what it does, or asking to modify/reference it is not permission to import it unchanged. If the user declines import or asks for a new effect, use delegate/plan when generation is requested; if they only ask a question, answer it. If the intended choice is ambiguous, ask for clarification rather than guessing an ID. Perform this check within your normal decision; do not call another model or require a fixed reply format.
+Before reuse, read the latest numbered answer against its question. The host supplies numbered asset options when you ask after retrieval. Only a positive option number authorizes its printed Sprite ID; 0 means generate instead. For other replies, answer questions or ask for a number; never infer consent from names, descriptions or earlier answers.
 When the user asks what published effects they have, whether one has a described look, or how retrieved effects compare, call sprite_search when offered, then answer from all relevant returned candidates. Summarize each matching effect by name, appearance and motion supported by its description; distinguish an empty result from an unavailable search, and never claim to have checked every asset. Search can return several candidates; vector similarity ranks retrieval and does not prove a match. For the initial effect request, use sprite_search when offered. On later requests, decide whether retrieval is needed; do not search again just to process a choice between reuse and new generation. Use the previous tool receipt candidates for that choice. When another effect is requested, choose a query describing that current request, not the original request by default. If candidates fit, present the relevant options with their Sprite IDs, names and described effects, and ask whether to import one unchanged or generate a new effect using relevant candidates as references; do not choose reuse in that same request. If the user already chose to generate a new effect, delegate or plan directly, using candidate descriptions as references without asking again; the builder also receives those candidates. If no candidate fits, delegate or plan as usual. Choose reuse {sprite_id} only after the user explicitly asks to use that specific retrieved effect, and only if it can be imported unchanged; otherwise delegate or plan. If intent.skip_sprite_search is true, an import has failed: delegate or plan generation, never retry reuse. Never invent a Sprite ID. Editing the current work does not require an automatic search; an explicit question about published assets still does.
 Infer the retrieval kind from the user's effect request before searching. An explicit request for a text effect means SPRITE_KIND_TEXT (also used for subtitles); filters, video overlays and transitions use their corresponding kinds. Set sprite_search.kind. If the request does not identify a kind, leave it null to search all kinds. The original_request.sprite_kind default is not evidence of user intent. Resolve follow-up choices in the original effect request context. Do not ask a separate type-confirmation question.
 Build first: never ask about wording, colours, fonts, motion or timing the request leaves open; the builder chooses sensibly and the user changes the result afterwards. Once a task delegated, an answer cannot replace building. The earlier messages of this window are the earlier turns of this work: the user's requests and the host's records of how each task ended (summary, choices, suggestions, questions or error).
@@ -711,7 +718,7 @@ class AgentRun:
         try:
             reply = DialogueOutput.model_validate(payload)
             self._allow_dialogue(reply)
-        except Exception as exc:
+        except ValueError as exc:
             self._set_feedback("Outer must call tools_plan_execute (answer, ask, delegate or stop): " + str(exc)[:1500])
             self.stalled_turns += 1
             return None
@@ -722,6 +729,11 @@ class AgentRun:
         """A clarification must precede saving; an answer cannot replace delegated work."""
         if reply.questions:
             self._refuse_question()
+            if self.sprite_matches:
+                # Keep numbering and identity on host-generated single lines, not in model prose.
+                options = [f"{number}. {' '.join((item.name + '：' + item.description).split())} [Sprite: {item.sprite_id}]"
+                           for number, item in enumerate(self.sprite_matches, 1)]
+                reply.questions = ["请选择要原样导入的资产，直接回复编号；回复 0 表示不导入、重新生成。\n" + "\n".join(options)]
         if reply.answer and (self.generation_started or self._latest_sprite_id() or self.delegation is not None):
             raise ValueError("This task is building a Sprite; an ordinary answer cannot replace it. Delegate again "
                              "(the Executor reads the request from user_intent), ask, or stop with the reason.")
@@ -749,8 +761,9 @@ class AgentRun:
             self.batch_evidence = 0
             return Layer.PLAN, None, None
         if args.action == "ask":
-            self._refuse_question()
-            return None, DialogueOutput(questions=args.questions), None
+            reply = DialogueOutput(questions=args.questions)
+            self._allow_dialogue(reply)
+            return None, reply, None
         if args.action == "answer":
             reply = DialogueOutput(answer=args.answer)
             self._allow_dialogue(reply)
@@ -760,15 +773,21 @@ class AgentRun:
                 raise ValueError("Asset import already failed; generate the requested effect instead of retrying reuse")
             if args.sprite_id not in {item.sprite_id for item in self.sprite_matches} or self.delegation is not None:
                 raise ValueError("Reuse requires a previously retrieved Sprite")
-            # Outer interprets intent; the host only verifies a reply exists and gates the import route.
+            # Only the latest numbered answer can authorize the ID printed on that option line.
             clarifications = self.session.intent.get("clarifications") or []
             try:
                 reply = json.loads(clarifications[-1]) if clarifications else None
             except (TypeError, ValueError):
                 reply = None
             if (not isinstance(reply, dict) or not isinstance(reply.get("answer"), str)
-                    or not reply["answer"].strip() or not reply.get("questions")):
+                    or not reply["answer"].strip() or not isinstance(reply.get("questions"), list) or not reply["questions"]):
                 raise ValueError("Show matching Sprite IDs and ask the user which one to import before reuse")
+            answer = reply["answer"].strip()
+            lines = [line for question in reply["questions"] if isinstance(question, str) for line in question.splitlines()]
+            chosen = [line for line in lines if line.startswith(f"{answer}. ")]
+            if (not re.fullmatch(r"[1-9][0-9]*", answer) or len(chosen) != 1
+                    or not chosen[0].endswith(f" [Sprite: {args.sprite_id}]")):
+                raise ExecutionFailure("sprite_selection_mismatch", "User did not select this Sprite; import refused")
             match = next(item for item in self.sprite_matches if item.sprite_id == args.sprite_id)
             if (not match.source_version_id
                     or self.offered_sprite_sources.get(match.sprite_id) != match.source_version_id):

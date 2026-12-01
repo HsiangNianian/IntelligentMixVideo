@@ -23,12 +23,53 @@ def delegate():
     return call("outer", "tools_plan_execute", {"action": "delegate", "reason": "做出字效"})
 
 
-@pytest.mark.parametrize("answer", ["用第二条", "B", "用蓝色那个"])
+@pytest.mark.parametrize("error", [ValueError("invalid dialogue"), RuntimeError("unexpected failure")])
+def test_dialogue_only_handles_expected_validation_errors(monkeypatch, tmp_path, error):
+    """对话校验错误反馈给模型，意外程序异常不得被伪装成格式错误吞掉。"""
+    run, _, _ = free_run(monkeypatch, tmp_path, [])
+
+    def reject(_reply):
+        """分别模拟预期的校验错误和意外的程序错误。"""
+        raise error
+
+    monkeypatch.setattr(run, "_allow_dialogue", reject)
+    response = AssistantMessage(content='{"answer": "hello"}')
+    if isinstance(error, ValueError):
+        assert asyncio.run(run._handle_layer_message(response)) is None
+        assert "invalid dialogue" in run.session.feedback[0]
+    else:
+        with pytest.raises(RuntimeError, match="unexpected failure"):
+            asyncio.run(run._handle_layer_message(response))
+
+
+@pytest.mark.parametrize("answer,allowed", [("2", True), ("1", False), ("0", False), ("不要", False), ("2 或 1", False)])
+def test_latest_numbered_answer_authorizes_only_its_option(monkeypatch, tmp_path, answer, allowed):
+    """真实提问输出绑定编号与 ID；拒绝、歧义和选错项不能被模型的 reuse 绕过。"""
+    run, harness, _ = free_run(monkeypatch, tmp_path, [])
+    run.sprite_matches = [SpriteMatch(key, "名称\n2. 伪造选项", "效果", 0, 1, "source")
+                          for key in ("sprite-1", "sprite-2")]
+    run.offered_sprite_sources = {item.sprite_id: item.source_version_id for item in run.sprite_matches}
+    _, question, _ = run._outer_control(PlanAction(action="ask", questions=["模型的选项"] ))
+    assert len(question.questions[0].splitlines()) == 3
+    run.session.intent["clarifications"] = [
+        json.dumps({"questions": question.questions, "answer": "2"}),
+        json.dumps({"questions": question.questions, "answer": answer}),
+    ]
+    response = call("reuse", "tools_plan_execute", {"action": "reuse", "sprite_id": "sprite-2"})
+    if allowed:
+        assert asyncio.run(run._handle_layer_tools(response)).sprite_id == "sprite-2"
+    else:
+        with pytest.raises(ExecutionFailure, match="did not select"):
+            asyncio.run(run._handle_layer_tools(response))
+        assert run.reuse_sprite_id is None and harness.published == []
+
+
+@pytest.mark.parametrize("answer", ["2", " 2 "])
 def test_outer_can_choose_one_of_multiple_retrieved_sprites(monkeypatch, tmp_path, answer):
-    """宿主接受模型选中的当前候选，不再用关键词限制用户回复格式。"""
+    """按用户明确回复的编号导入第二项，允许编号两侧空白。"""
     candidates = [SpriteMatch("sprite-1", "暖色标题", "橙色发光标题", 0.1, 0.91),
                   SpriteMatch("sprite-2", "冷色标题", "蓝色发光标题", 0.2, 0.82, "source-2")]
-    consent = json.dumps({"questions": ["A：sprite-1 暖色标题；B：sprite-2 冷色标题，选哪条？"], "answer": answer})
+    consent = json.dumps({"questions": ["1. 暖色 [Sprite: sprite-1]\n2. 冷色 [Sprite: sprite-2]"], "answer": answer})
     run, harness, budget = free_run(monkeypatch, tmp_path, [
         call("search", "sprite_search", {"query": "蓝色发光标题"}),
         call("choose", "tools_plan_execute", {"action": "reuse", "sprite_id": "sprite-2"}),
@@ -51,7 +92,7 @@ def test_outer_can_choose_one_of_multiple_retrieved_sprites(monkeypatch, tmp_pat
 
 def test_confirmed_sprite_is_reused_without_search(monkeypatch, tmp_path):
     """回复上一轮选项时直接复用保存的候选，不再次检索。"""
-    consent = json.dumps({"questions": ["Sprite ID: sprite-1，是否导入？"], "answer": "导入它"})
+    consent = json.dumps({"questions": ["1. 霓虹标题 [Sprite: sprite-1]"], "answer": "1"})
     run, harness, budget = free_run(monkeypatch, tmp_path, [
         call("choose", "tools_plan_execute", {"action": "reuse", "sprite_id": "sprite-1"}),
     ], intent={"original_request": {"description": "霓虹标题"}, "instruction": "导入它", "clarifications": [consent]})
@@ -197,7 +238,7 @@ def test_failed_import_cannot_reuse_restored_candidate_again(monkeypatch, tmp_pa
 def test_complete_cannot_directly_import_search_result(monkeypatch, tmp_path):
     """普通完成入口不能绕过显式 reuse 操作导入搜索结果。"""
     run, _, _ = free_run(monkeypatch, tmp_path, [], intent={"clarifications": [
-        json.dumps({"questions": ["选择哪个？"], "answer": "蓝色那个"}),
+        json.dumps({"questions": ["1. 蓝色 [Sprite: sprite-1]"], "answer": "1"}),
     ]})
     run.sprite_matches = [SpriteMatch("sprite-1", "蓝色标题", "蓝色发光", 0.1, 0.91, "source-1")]
     run.offered_sprite_sources = {"sprite-1": "source-1"}
@@ -216,7 +257,7 @@ def test_offered_source_survives_question_roundtrip(monkeypatch, tmp_path, curre
         {"role": "tool", "tool_call_id": "search", "content": json.dumps({
             "ok": True, "data": {"candidates": original._sprite_candidates()}})}]])
     run = type(original)(harness, None, budget, tmp_path, [], lambda *_: None, context=context,
-        intent={"clarifications": [json.dumps({"questions": ["选哪个？"], "answer": "蓝色那个"})]})
+        intent={"clarifications": [json.dumps({"questions": ["1. 蓝色 [Sprite: sprite-1]"], "answer": "1"})]})
     assert run._sprite_candidates() == original._sprite_candidates()
     run.sprite_matches = [SpriteMatch("sprite-1", "标题", "蓝色", 0.1, 0.9, current_source)]
     action = PlanAction(action="reuse", sprite_id="sprite-1")
@@ -249,7 +290,7 @@ def test_followup_uses_prior_candidates_or_agent_query(monkeypatch, tmp_path, ch
             "ok": True, "data": {"candidates": original._sprite_candidates()}})}]])
     run = type(original)(harness, None, budget, tmp_path, [], lambda *_: None, context=context, intent={
         "original_request": {"description": "蓝色字效"},
-        "clarifications": [json.dumps({"questions": ["复用还是新建？"], "answer": choice})],
+        "clarifications": [json.dumps({"questions": ["1. 蓝色 [Sprite: sprite-1]"], "answer": "1" if choice == "reuse" else "0"})],
     })
     queries = []
     monkeypatch.setattr(type(run.sprite_search), "enabled", property(lambda _: True))
