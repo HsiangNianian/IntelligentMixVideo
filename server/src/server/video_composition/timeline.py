@@ -12,6 +12,7 @@ from ..remotion_templates.categories import bilingual as is_bilingual
 from ..template.schema import CATEGORY_PARAMETERS, EffectTemplateEditor, EffectTrack, Template, active_tracks
 from ..template.timing import ClipContext, TimelineContext, resolve_template, resolve_track
 from ..template.transitions import select_transitions
+from .playback import material_intervals
 from .schema import CompositionRequest, MatchedSegment, PositiveSeconds, Segment
 from .split_screen import window_clip, border_clip
 
@@ -151,15 +152,17 @@ def build_timeline(
             clip.update(In=source_start, Out=end if source_start == start else source_start + (end - start))
         return clip
 
-    # 纯素材按源时长顺序铺满；标准模式只按命中切片切开画面，其余使用数字人。
+    # 纯素材按源时长顺序铺满；标准模式按素材播放区间切开画面（可覆盖后续未命中片段），其余使用数字人。
     clips, cursor = [], 0
+    intervals = material_intervals([item.model_dump() for item in matched], duration) if standard else {}
     if standard:
-        for item, match in zip(source, matched):
-            if match.matched_candidate_url is None:
+        for match in matched:
+            if (span := intervals.get(match.segment_id)) is None:
                 continue
-            if cursor < item.start_time:
-                clips.append(video(request.video_url, "video", cursor, item.start_time, cursor))
-            material = video(match.matched_candidate_url, match.matched_candidate_type, item.start_time, item.end_time, 0)
+            start, end = span
+            if cursor < start:
+                clips.append(video(request.video_url, "video", cursor, start, cursor))
+            material = video(match.matched_candidate_url, match.matched_candidate_type, start, end, 0)
             if layout and not circle_missing:
                 if split_assets is None:
                     raise ValueError("同屏布局图片尚未准备")
@@ -168,13 +171,14 @@ def build_timeline(
                     material_clips.append(material)
                     if border := split_assets["material_borders"].get(match.matched_candidate_url):
                         material_borders.append(border_clip(material, border))
-                avatar_start = max(item.start_time, opening_end)
-                if avatar_start < item.end_time and avatar_clips and avatar_clips[-1]["TimelineOut"] == avatar_start:
-                    avatar_clips[-1].update(TimelineOut=item.end_time, Out=item.end_time)
+                # 数字人窗口跟随素材播放区间，覆盖期间同屏显示。
+                avatar_start = max(start, opening_end)
+                if avatar_start < end and avatar_clips and avatar_clips[-1]["TimelineOut"] == avatar_start:
+                    avatar_clips[-1].update(TimelineOut=end, Out=end)
                     if avatar_borders:
-                        avatar_borders[-1].update(TimelineOut=item.end_time, Duration=item.end_time - avatar_borders[-1]["TimelineIn"])
-                elif avatar_start < item.end_time:
-                    avatar = window_clip(video(request.video_url, "video", avatar_start, item.end_time, avatar_start),
+                        avatar_borders[-1].update(TimelineOut=end, Duration=end - avatar_borders[-1]["TimelineIn"])
+                elif avatar_start < end:
+                    avatar = window_clip(video(request.video_url, "video", avatar_start, end, avatar_start),
                                          layout.avatar if layout.layout == "split" else layout.avatar.model_copy(update={"radius": 0, "fit": "Contain"}),
                                          split_assets["media"][request.video_url], width, height, remove_background=cutout,
                                          circle=circle, feather=template.avatar_effects.feather if template.avatar_effects else 0.02)
@@ -183,10 +187,10 @@ def build_timeline(
                         avatar_borders.append(border_clip(avatar, border))
                 # 分区用底色占位，叠加布局直接保留完整素材及模糊填充；业务时间不变。
                 if layout.layout == "split":
-                    material = {"Type": "Image", "MediaURL": split_assets["background"], "Duration": item.end_time - item.start_time,
-                                "TimelineIn": item.start_time, "TimelineOut": item.end_time, "Width": width, "Height": height, "AdaptMode": "Fill"}
+                    material = {"Type": "Image", "MediaURL": split_assets["background"], "Duration": end - start,
+                                "TimelineIn": start, "TimelineOut": end, "Width": width, "Height": height, "AdaptMode": "Fill"}
             clips.append(material)
-            cursor = item.end_time
+            cursor = end
         if cursor < duration:
             clips.append(video(request.video_url, "video", cursor, duration, cursor))
     else:
@@ -358,8 +362,7 @@ def build_timeline(
                     end = duration if track.target == "title" and track.duration is None else segment.end
                     clip = text(track.target, content, segment.start, end, segment.editor, track_parameters)
                     same_screen = layout and not circle_missing and track.target == "subtitle" and any(
-                        item.start_time <= segment.start < item.end_time and match.matched_candidate_url
-                        for item, match in zip(source, matched)
+                        start <= segment.start < end for start, end in intervals.values()
                     )
                     if track.language == "en":
                         clip.update(AdaptMode="AutoScale", TextWidth=0.9)

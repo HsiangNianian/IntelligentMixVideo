@@ -218,12 +218,18 @@ class MatchedSegment(BaseModel):
     end_time: PositiveSeconds
     matched_candidate_url: MediaURL | None = None
     matched_candidate_type: Literal["video", "image"] | None = None
+    # 素材服务按音频排好的画面区间，可跨过其后未命中的片段；旧回执没有这两个字段时按字幕区间播放。
+    matched_candidate_start_time: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    matched_candidate_end_time: float | None = Field(default=None, ge=0, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def matched_type(self) -> Self:
-        """不通过扩展名或匹配分数猜媒体类型。"""
+        """不通过扩展名或匹配分数猜媒体类型；播放区间须成对出现且终点晚于起点。"""
         if self.matched_candidate_url and self.matched_candidate_type is None:
             raise ValueError("命中素材缺少类型")
+        start, end = self.matched_candidate_start_time, self.matched_candidate_end_time
+        if (start is None) != (end is None) or (start is not None and end <= start):
+            raise ValueError("素材播放区间必须成对出现且终点晚于起点")
         return self
 
 

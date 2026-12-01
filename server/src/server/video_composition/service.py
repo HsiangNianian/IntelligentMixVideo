@@ -24,6 +24,7 @@ from . import ims, media, playground, remotion, store, subtitle_capacity, zos
 from .errors import CompositionError, remaining
 from .execution_log import close_logs, exception_details, log_dispatch_error, recover_logs
 from .matching import Matching, payload, validated_matches
+from .playback import material_intervals
 from .schema import CompositionRequest, MatchCallback, MatchedSegment, PlaygroundRequest, PositiveSeconds, Segment, TaskResponse
 from .settings import DEFAULT_COMPOSITION_CONCURRENCY, ClientSettings, Settings, ZosSettings
 from .timeline import build_timeline, validate_segments
@@ -706,8 +707,8 @@ class Job:
             await self.runtime.log(self.record, "step_skipped", step="avatar_opening", output={"reason": "当前模式、开场或圆形同屏无需人脸定位"})
         if request.composition_mode == "standard" and layout.get("enabled"):
             if layout.get("layout") != "circle" and avatar_effects.get("removeBackground") and any(
-                item.get("matched_candidate_url") and item["end_time"] > (data.get("avatar_opening") or {}).get("duration", 0)
-                for item in data.get("matches", [])
+                end > (data.get("avatar_opening") or {}).get("duration", 0)
+                for _, end in material_intervals(data.get("matches", []), data["duration_ms"] / 1000).values()
             ) and data["output"]["region_id"] not in ("cn-beijing", "cn-shanghai", "cn-hangzhou"):
                 raise CompositionError("avatar_matting_region_unsupported", "数字人抠像仅支持 IMS 北京、上海、杭州地域", "assembling")
             if "split_assets" not in data:

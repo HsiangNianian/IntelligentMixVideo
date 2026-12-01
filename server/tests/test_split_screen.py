@@ -148,6 +148,19 @@ def test_timeline_windows_sync_gaps_subtitles_and_audio(composition_case):
     assert tracks[2]["VideoTrackClips"][0]["Out"] == 6
 
 
+def test_avatar_window_follows_material_playback_interval(composition_case):
+    """素材播放区间覆盖未命中片段时，同屏数字人窗口与字幕位置随区间延续。"""
+    case = enable(composition_case)
+    case["matches"][1]["matched_candidate_url"] = None
+    case["matches"][0].update(matched_candidate_start_time=1, matched_candidate_end_time=6.5)
+    timeline, _ = build_timeline(**case)
+    tracks = [track["VideoTrackClips"] for track in timeline["VideoTracks"]]
+    assert [clip["Type"] for clip in tracks[0]] == ["Video", "Image", "Video"]
+    assert [(clip["In"], clip["Out"], clip["TimelineIn"], clip["TimelineOut"]) for clip in tracks[2]] == [(1, 6.5, 1, 6.4999)]
+    subtitles = timeline["SubtitleTracks"][1]["SubtitleTrackClips"]
+    assert [clip["Y"] for clip in subtitles] == [0.62, 0.62]
+
+
 def test_unmatched_subtitle_and_disabled_layout(composition_case):
     """未命中的字幕保持原位；关闭布局完全回到原时间线。"""
     case = enable(composition_case)
