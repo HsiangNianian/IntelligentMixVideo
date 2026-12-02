@@ -1,6 +1,6 @@
 # 视频合成接口文档
 
-本文按当前 `router.py`、`schema.py`、`service.py` 实现整理，更新日期：2026-11-03。
+本文按当前 `router.py`、`schema.py`、`service.py` 实现整理，更新日期：2026-12-02。
 
 ## 1. 接口概览
 
@@ -14,16 +14,16 @@
 | GET | `/api/v1/video-compositions/{taskId}/logs?module=...` | 按模块读取本机任务日志或全部错误详情 |
 | POST | `/api/v1/video-compositions/{taskId}/segment-match-callback?token=...` | 素材库向 IMV 回传匹配结果 |
 
-当前模块没有任务列表、取消、删除、重试或重新发送最终通知接口。创建接口没有调用方幂等键，重复 POST 会创建新的任务；响应丢失时不要盲目重复提交。
+当前模块没有任务列表、取消、删除、重新执行失败任务或重新发送最终通知接口。普通创建接口没有调用方幂等键，重复 POST 会创建新的任务；响应丢失时不要盲目重复提交。操练场支持下述可选 `requestId`，用于找回已受理的同一次提交。
 
 业务调用流程：创建任务 → 保存返回的 `taskId` → 接收最终通知或查询任务 → 取得视频地址。后台根据原始 `text`／`copy` 和顶层 `audioUrl` 自动判断并保存模式，准备素材与文字，共用模板、IMS、ZOS、查询和通知。`compositionMode` 是内部字段，不属于公开请求参数，调用方传入也不能覆盖服务端判定。
 
 ### 操练场
 
-`POST /api/v1/video-compositions/playground` 只接受 `mode` 和 `styleId`：
+`POST /api/v1/video-compositions/playground` 接受 `mode`、`styleId` 和可选的 `requestId` UUID：
 
 ```json
-{"mode": "standard", "styleId": "586bc044-758a-4494-9caf-8f5ce4876d42"}
+{"mode": "standard", "styleId": "586bc044-758a-4494-9caf-8f5ce4876d42", "requestId": "e6ff6792-747b-4fa3-a4ce-12662d64788c"}
 ```
 
 `mode` 为 `standard`（IP口播）、`materials_voice`（情景展示）或 `materials_silent`（新闻体）；多余字段返回 422。三种模式均提供随包样本并在客户端开放，使用同一接口，模板由 `styleId` 选择。服务端直接读取包内 `playground_samples/{mode}.json` 的固定中间结果，无须配置任务 ID，也不查询来源任务数据库；缺少该模式的样本文件表示未初始化。
@@ -42,7 +42,11 @@
 
 操练场复制原输入（替换模板并清空业务回调）、时长、中文切片与中英关键词/译文、匹配结果和素材时长；新模板及 Remotion 资产在受理时固定，全部准备结果与新任务原子保存。之后只组装 Timeline、渲染 Remotion、提交 IMS 和转存 ZOS，不再调用 ASR、切片、翻译、素材匹配或素材时长探测。任务恢复同样使用自己的快照；旧任务的渲染结果、IMS 句柄、回调令牌和凭据不继承。IMS 凭据仍遵循原请求头与服务端配置规则。
 
-受理返回原 `AcceptedResponse` 和 `Location`，状态仍通过 `GET /api/v1/video-compositions/{taskId}` 查询。样本未初始化、未成功、模式不符或准备结果不完整返回 409，模板不存在返回 404，环境不可用返回 503；不自动回退完整合成。每次 POST 都建立新任务，没有新增幂等键。
+受理返回原 `AcceptedResponse` 和 `Location`，状态仍通过 `GET /api/v1/video-compositions/{taskId}` 查询。样本未初始化、未成功、模式不符或准备结果不完整返回 409，模板不存在返回 404，环境不可用返回 503；不自动回退完整合成。
+
+同一次提交在发送前生成并保存 `requestId`；响应丢失后使用同一 UUID、`mode` 和 `styleId` 重试，会返回原任务与 Location，不重新读取样本、固定模板或渲染。并发请求由数据库唯一键收束，服务重启后仍可找回；同一 UUID 携带不同样本或模板返回 409。原任务已成功或失败时仍返回该任务，不重新执行；需要新视频时生成新 UUID。首次受理失败且没有落库时，该键不被占用。省略或传 null 兼容旧客户端，仍每次创建新任务；去重依赖任务记录保留在同一数据库中。
+
+客户端先保存待确认提交再发 POST；保存失败不发请求，断线或服务端故障后保留原提交并允许手动重试，明确拒绝后可重新选择。浏览器同步同服务的其他标签页，在写入前检测过期快照；桌面仍使用原生设置文件。新版客户端需要支持 `requestId` 的后端，旧后端会因多余字段返回 422；不会去掉该键后自动重发。
 
 操练场成片与第 3 帧封面分别为 `imv/playground/{taskId}.mp4`、`.png`，同一任务的可选叠加素材位于 `imv/playground/{taskId}/`，使用 `color.mp4` 配 `mask.mp4` 或单文件 `overlay.webm`。目录选择依据持久化的任务来源，普通任务保持原目录；GET 直接返回保存的公开地址，与前缀无关。 ZOS S3 客户端遵循进程环境 `HTTP_PROXY`／`HTTPS_PROXY`／`NO_PROXY`：有代理时使用代理，无代理或命中 `NO_PROXY` 时直连。大文件保留串行分片上传，TLS 证书校验保持开启；需要绕过代理时，将 ZOS API 与公开访问域名加入 `NO_PROXY`。
 

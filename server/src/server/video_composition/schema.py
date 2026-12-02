@@ -137,11 +137,12 @@ class AcceptedResponse(APIModel):
 
 
 class PlaygroundRequest(APIModel):
-    """操练场只选择固定样本与模板，正文和媒体不能在此覆盖。"""
+    """操练场选择样本与模板；可选请求 UUID 标识一次提交，供响应丢失后安全重试。"""
 
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid")
     mode: Literal["standard", "materials_voice", "materials_silent"]
     style_id: UUID
+    request_id: UUID | None = None
 
 
 class Result(APIModel):

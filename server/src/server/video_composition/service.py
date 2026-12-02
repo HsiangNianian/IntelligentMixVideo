@@ -9,12 +9,12 @@ import json
 import secrets
 import shutil
 from time import perf_counter
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import httpx
 from fastapi import HTTPException
 from pydantic import SecretStr, TypeAdapter
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from ..segmentation import segment, translate
 from ..segmentation.segmentation import _is_english
@@ -99,6 +99,8 @@ class Runtime:
         self.stopping = False
         self.dispatcher: asyncio.Task | None = None
         self.wake = asyncio.Event()
+        # 同进程幂等受理串行，避免重试覆盖首次受理时绑定的内存凭据。
+        self.playground_submissions = asyncio.Lock()
 
     async def sync(self, function, *args, **kwargs):
         """在线程中运行完整同步操作；调用方取消后继续跟踪线程，连接不跨 await。"""
@@ -138,7 +140,7 @@ class Runtime:
         self.active.clear()
         self.client_configs.clear()
 
-    async def accept(self, request: CompositionRequest, callback_base_url: str, raw_request: dict | None = None, *, config: ClientSettings | None = None, prepared: dict | None = None) -> dict:
+    async def accept(self, request: CompositionRequest, callback_base_url: str, raw_request: dict | None = None, *, config: ClientSettings | None = None, prepared: dict | None = None, task_id: str | None = None) -> dict:
         """优先保存配置的公网地址；配置检查和事务成功后才返回 ID，由后台继续处理。"""
         if self.stopping:
             raise HTTPException(503, "合成服务正在停止")
@@ -149,7 +151,7 @@ class Runtime:
         # 调度器只保留运行策略；每项云端凭据绑定独立任务，不充当其他任务的默认值。
         self.settings = settings.model_copy(update={key: SecretStr("") for key in ("ims_access_key_id", "ims_access_key_secret", "ims_security_token")})
         callback_base_url = settings.composition_public_base_url or callback_base_url
-        task_id = str(uuid4())
+        task_id = task_id or str(uuid4())
         output = settings.output()
         if config is not None:
             output["client_config"] = True
@@ -159,7 +161,7 @@ class Runtime:
             if "materials" not in request.model_fields_set:
                 saved_request.pop("materials")
             record = await self.sync(store.create, saved_request, output, callback_base_url, raw_request,
-                                     **({"task_id": task_id} if config is not None else {}),
+                                     task_id=task_id,
                                      **({"prepared": prepared} if prepared is not None else {}))
         except BaseException:
             self.client_configs.pop(task_id, None)
@@ -168,6 +170,32 @@ class Runtime:
         return record
 
     async def accept_playground(self, payload: PlaygroundRequest, callback_base_url: str, *, config: ClientSettings | None = None) -> dict:
+        """相同请求 UUID 返回已持久化的任务；不同输入复用该键返回 409，不重复渲染。"""
+        if payload.request_id is None:
+            return await self._accept_playground(payload, callback_base_url, config=config)
+        task_id = str(uuid5(NAMESPACE_URL, f"imv:playground:{payload.request_id}"))
+
+        async def replay() -> dict | None:
+            """受理前查已有快照；不重新读取样本、模板或配置，也不替换任务凭据。"""
+            record = await self.sync(store.get, task_id)
+            if record is not None and record["data"].get("raw_request") != payload.model_dump(mode="json", by_alias=True):
+                raise HTTPException(409, "该操练场请求 ID 已用于其他样本或模板")
+            return record
+
+        async with self.playground_submissions:
+            record = await replay()
+            if record is not None:
+                return record
+            try:
+                return await self._accept_playground(payload, callback_base_url, config=config, task_id=task_id)
+            except IntegrityError:
+                # 数据库主键也约束其他运行实例的竞争；只恢复真实已落库的同一请求。
+                record = await replay()
+                if record is None:
+                    raise
+                return record
+
+    async def _accept_playground(self, payload: PlaygroundRequest, callback_base_url: str, *, config: ClientSettings | None = None, task_id: str | None = None) -> dict:
         """冻结样本和本次模板后原子入队；不继承来源任务的渲染结果、回调或凭据。"""
         prepared = await self.sync(playground.prepared_sample, payload)
         request = CompositionRequest.from_snapshot(prepared.pop("request"))
@@ -181,7 +209,7 @@ class Runtime:
             raise HTTPException(503 if exc.error["code"] == "remotion_render_environment_unavailable" else 422,
                                 exc.error["message"]) from None
         return await self.accept(request, callback_base_url, payload.model_dump(mode="json", by_alias=True),
-                                 config=config, prepared=prepared)
+                                 config=config, prepared=prepared, task_id=task_id)
 
     async def log(self, record: dict, event: str, **details) -> None:
         """追加查询/外部调用诊断；日志存储失败只记进程日志，不掩盖原响应或改变终态。"""

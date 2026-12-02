@@ -1,6 +1,7 @@
 """操练场复用、输入门禁与恢复回归；真实事务配合隔离上游，执行 uv run --locked pytest tests/test_video_composition_playground.py。"""
 
 from copy import deepcopy
+import asyncio
 import json
 from pathlib import Path
 from uuid import uuid4
@@ -86,7 +87,7 @@ def test_playground_reuses_prepared_content(upstreams, client, composition_case,
     assert store.get(source["task_id"])["data"]["remotion_result"] == source["data"]["remotion_result"]
 
 
-@pytest.mark.parametrize("invalid", [{"mode": "bad"}, {"styleId": "bad"}, {"text": "不接受输入覆盖"}])
+@pytest.mark.parametrize("invalid", [{"mode": "bad"}, {"styleId": "bad"}, {"requestId": "bad"}, {"text": "不接受输入覆盖"}])
 def test_playground_rejects_invalid_request(upstreams, client, composition_case, invalid):
     """非法模式、模板编号和多余字段不能生成任务。"""
     response = client.post(f"{BASE}/playground", json={"mode": "standard", "styleId": composition_case["request"]["styleId"], **invalid})
@@ -134,6 +135,120 @@ async def test_playground_freezes_template_and_resumes(upstreams, composition_ca
     assert saved["status"] == "succeeded", saved["data"].get("error")
     assert saved["data"]["template"] == before
     assert upstreams["asr_calls"] == upstreams["segment_calls"] == 0
+
+
+@pytest.mark.parametrize("mode", ["standard", "materials_voice", "materials_silent"])
+def test_playground_retry_returns_existing_task(upstreams, client, composition_case, composition_settings, monkeypatch, mode):
+    """丢失首次响应后用原 ID 重试，返回原任务及 Location，不依赖后来删除的样本或模板。"""
+    sample(composition_case, composition_settings, monkeypatch, mode)
+    payload = {"mode": mode, "styleId": composition_case["request"]["styleId"], "requestId": str(uuid4())}
+    first = client.post(f"{BASE}/playground", json=payload)
+    assert first.status_code == 200, first.text
+    task_id = first.json()["data"]
+    assert finished(client, task_id)["status"] == "succeeded"
+    before = store.get(task_id)
+    (playground.SAMPLES / f"{mode}.json").unlink()
+
+    def unexpected(*args, **kwargs):
+        """重试读取持久化结果，不再冻结模板或校验已变化的渲染环境。"""
+        pytest.fail("幂等重试不应重新准备任务")
+
+    monkeypatch.setattr(service, "get_template", unexpected)
+    monkeypatch.setattr(service, "render_preflight", unexpected)
+    retry = client.post(f"{BASE}/playground", json=payload)
+    assert retry.status_code == 200 and retry.json() == first.json()
+    assert retry.headers["Location"] == first.headers["Location"] == f"{BASE}/{task_id}"
+    assert store.get(task_id) == before
+    for changes in ({"mode": "materials_silent" if mode != "materials_silent" else "standard"}, {"styleId": str(uuid4())}):
+        conflict = client.post(f"{BASE}/playground", json={**payload, **changes})
+        assert conflict.status_code == 409
+        assert conflict.json()["detail"] == "该操练场请求 ID 已用于其他样本或模板"
+    assert len(upstreams["submits"]) == 1
+
+
+@pytest.mark.parametrize("with_key", [False, True])
+def test_playground_new_submission_gets_new_task(upstreams, client, composition_case, composition_settings, monkeypatch, with_key):
+    """旧客户端不带键及新客户端换键都可主动创建下一条视频，不能按样本和模板去重。"""
+    sample(composition_case, composition_settings, monkeypatch)
+    ids = []
+    for _ in range(2):
+        payload = {"mode": "standard", "styleId": composition_case["request"]["styleId"]}
+        if with_key:
+            payload["requestId"] = str(uuid4())
+        response = client.post(f"{BASE}/playground", json=payload)
+        assert response.status_code == 200, response.text
+        ids.append(response.json()["data"])
+        assert finished(client, ids[-1])["status"] == "succeeded"
+    assert ids[0] != ids[1] and len(upstreams["submits"]) == 2
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("other_runtime", [False, True])
+async def test_playground_concurrent_retry_and_restart(upstreams, composition_case, composition_settings, composition_runtime, monkeypatch, other_runtime):
+    """并发受理由内存锁与数据库主键共同去重，重启后仍返回原 ID，且不覆盖首次凭据。"""
+    from threading import Barrier
+
+    source = sample(composition_case, composition_settings, monkeypatch)
+    payload = PlaygroundRequest(mode="standard", styleId=composition_case["request"]["styleId"], requestId=uuid4())
+    second = service.Runtime() if other_runtime else composition_runtime
+    config = service.ClientSettings(**composition_settings.model_dump())
+    changed_config = config.model_copy(update={"ims_access_key_id": service.SecretStr("other-client")})
+    if other_runtime:
+        barrier = Barrier(2)
+        original_create = store.create
+
+        def simultaneous_create(*args, **kwargs):
+            """两个实例先各自完成预查，再一起落库，确保覆盖唯一键冲突分支。"""
+            barrier.wait(timeout=5)
+            return original_create(*args, **kwargs)
+
+        monkeypatch.setattr(store, "create", simultaneous_create)
+    try:
+        first, retry = await asyncio.wait_for(asyncio.gather(
+            composition_runtime.accept_playground(payload, "http://testserver", config=config),
+            second.accept_playground(payload, "http://testserver", config=changed_config),
+        ), timeout=10)
+        assert first["task_id"] == retry["task_id"]
+        task_id = first["task_id"]
+        assert [record["task_id"] for record in store.pending([source["task_id"]], 10)] == [task_id]
+        if other_runtime:
+            assert (task_id in composition_runtime.client_configs) != (task_id in second.client_configs)
+        else:
+            assert composition_runtime.client_configs[task_id] == config
+        owner = composition_runtime if task_id in composition_runtime.client_configs else second
+        await owner._execute(store.get(task_id))
+        assert store.get(task_id)["status"] == "succeeded"
+        fresh = service.Runtime()
+        try:
+            restored = await fresh.accept_playground(payload, "http://testserver", config=changed_config)
+            assert restored["task_id"] == task_id and restored["status"] == "succeeded"
+            assert fresh.client_configs == {}
+        finally:
+            await fresh.close()
+        assert len(upstreams["submits"]) == 1
+    finally:
+        if other_runtime:
+            await second.close()
+
+
+def test_playground_rejected_submission_can_retry_key(upstreams, client, composition_case, composition_settings, monkeypatch):
+    """受理前的环境故障不占用幂等键；环境恢复后相同请求可创建一次任务。"""
+    source = sample(composition_case, composition_settings, monkeypatch)
+    payload = {"mode": "standard", "styleId": composition_case["request"]["styleId"], "requestId": str(uuid4())}
+    preflight = service.render_preflight
+
+    def unavailable(*args):
+        """模拟依赖暂不可用，不产生外部请求。"""
+        raise RuntimeError("unavailable")
+
+    monkeypatch.setattr(service, "render_preflight", unavailable)
+    assert client.post(f"{BASE}/playground", json=payload).status_code == 503
+    assert store.pending([source["task_id"]], 10) == [] and upstreams["submits"] == []
+    monkeypatch.setattr(service, "render_preflight", preflight)
+    retry = client.post(f"{BASE}/playground", json=payload)
+    assert retry.status_code == 200, retry.text
+    assert finished(client, retry.json()["data"])["status"] == "succeeded"
+    assert len(upstreams["submits"]) == 1
 
 
 @pytest.mark.parametrize("mode", ["standard", "materials_voice", "materials_silent"])

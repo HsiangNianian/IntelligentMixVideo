@@ -67,7 +67,7 @@ test.each([
   const player = await screen.findByLabelText<HTMLVideoElement>("合成视频播放器");
   expect(player.src).toBe(completed().result!.videoUrl);
   await waitFor(async () => expect((await loadPlayground(apiBase())).state.video?.taskId).toBe("task-1"));
-  expect(requests.filter((item) => item.body).map((item) => JSON.parse(item.body!))).toEqual([{ mode, styleId: savedTemplate().template_id }]);
+  expect(requests.filter((item) => item.body).map((item) => JSON.parse(item.body!))).toEqual([{ mode, styleId: savedTemplate().template_id, requestId: expect.any(String) }]);
   const state = (await loadPlayground(apiBase())).state;
   expect([state.mode, state.taskMode, state.video?.mode]).toEqual([mode, mode, mode]);
   view.unmount();
@@ -98,7 +98,7 @@ test.each(["browser", "desktop"] as const)("旧记录按 IP口播恢复：%s", a
   render(<PlaygroundWorkspace />);
   expect((await screen.findByLabelText<HTMLVideoElement>("合成视频播放器")).src).toBe(old.result!.videoUrl);
   const restored = (await loadPlayground(apiBase())).state;
-  expect(restored).toEqual({ ...legacy, mode: "standard", taskMode: "standard", video: { ...legacy.video, mode: "standard" } });
+  expect(restored).toEqual({ ...legacy, mode: "standard", pendingSubmission: null, taskMode: "standard", video: { ...legacy.video, mode: "standard" } });
   expect(screen.getByRole("button", { name: /IP口播/ }).getAttribute("aria-pressed")).toBe("true");
 });
 
@@ -160,6 +160,7 @@ test.each([["有旧成片", true], ["没有成片", false]] as const)("提交等
     expect(screen.getByText("上一条成片")).toBeTruthy();
     expect(screen.getByText("新视频合成中，完成后替换")).toBeTruthy();
   } else expect(screen.getByText("视频正在合成")).toBeTruthy();
+  await waitFor(() => expect(respond).toBeFunction());
   respond(Response.json({ code: 200, data: "new-task" }));
   await waitFor(async () => expect((await loadPlayground(apiBase())).state.task?.taskId).toBe("new-task"));
   const state = (await loadPlayground(apiBase())).state;
@@ -370,7 +371,114 @@ test.each([["materials_voice", "情景展示"], ["materials_silent", "新闻体"
   expect((await templateRadio()).checked).toBe(true);
   expect((await loadPlayground(apiBase())).state.styleId).toBe(savedTemplate().template_id);
   expect((await loadPlayground(apiBase())).state.mode).toBe(mode);
-  expect(posts).toEqual([{ mode, styleId: savedTemplate().template_id }]);
+  expect(posts).toEqual([{ mode, styleId: savedTemplate().template_id, requestId: expect.any(String) }]);
+  expect((await loadPlayground(apiBase())).state.pendingSubmission).toBeNull();
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: /IP口播/ }).disabled).toBe(false);
+});
+
+// 场景：POST 已受理但响应丢失、损坏或为 503，重开仍手动复用同一 ID；确认后下一次合成才换 ID。
+test.each([
+  ["browser", "network"], ["desktop", "network"], ["browser", "invalid"], ["browser", "503"],
+] as const)("未确认提交可恢复重试：%s / %s", async (kind, failure) => {
+  playgroundStorage(kind);
+  const posts: { mode: string; styleId: string; requestId: string }[] = [];
+  fetchMock.mockImplementation((async (url, init) => {
+    if (String(url).endsWith("/template")) return jsonListResponse([savedTemplate()]);
+    if (String(url).endsWith("/playground")) {
+      const body = JSON.parse(String(init?.body));
+      posts.push(body);
+      expect((await loadPlayground(apiBase())).state.pendingSubmission?.requestId).toBe(body.requestId);
+      if (posts.length === 1) {
+        if (failure === "network") throw new Error("响应已丢失");
+        return Response.json(failure === "503" ? { detail: "响应已丢失" } : {}, { status: failure === "503" ? 503 : 200 });
+      }
+      return Response.json({ data: `task-${posts.length}` });
+    }
+    return Response.json(completed(`task-${posts.length}`));
+  }) as typeof fetch);
+  const view = render(<PlaygroundWorkspace />);
+  await selectTemplate();
+  fireEvent.click(screen.getByRole("button", { name: /情景展示/ }));
+  fireEvent.click(screen.getByRole("button", { name: "开始合成" }));
+  await screen.findByRole("button", { name: "重试提交" });
+  expect(posts).toHaveLength(1);
+  expect(posts[0]).toMatchObject({ mode: "materials_voice", requestId: expect.stringMatching(/^[0-9a-f-]{36}$/) });
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: /新闻体/ }).disabled).toBe(true);
+  view.unmount();
+  render(<PlaygroundWorkspace />);
+  fireEvent.click(await screen.findByRole("button", { name: "重试提交" }));
+  await waitFor(async () => expect((await loadPlayground(apiBase())).state.video?.taskId).toBe("task-2"));
+  expect(posts[1]).toEqual(posts[0]);
+  expect((await loadPlayground(apiBase())).state.pendingSubmission).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "开始合成" }));
+  await waitFor(async () => expect((await loadPlayground(apiBase())).state.video?.taskId).toBe("task-3"));
+  expect(posts[2].requestId).not.toBe(posts[0].requestId);
+});
+
+// 场景：请求 ID 无法落盘时不提交，防止响应丢失后无从恢复已创建的任务。
+test("提交记录保存失败时不发送 POST", async () => {
+  const initial = { ...emptyPlayground(), styleId: savedTemplate().template_id };
+  mockDesktop(async (_command, args) => {
+    if (args.id) throw new Error("存储已满");
+    return { "$playground:embedded": { state: JSON.stringify(initial) } };
+  });
+  fetchMock.mockImplementation((async (url) => {
+    expect(String(url)).toEndWith("/template");
+    return jsonListResponse([savedTemplate()]);
+  }) as typeof fetch);
+  render(<PlaygroundWorkspace />);
+  const submit = await screen.findByRole<HTMLButtonElement>("button", { name: "开始合成" });
+  await waitFor(() => expect(submit.disabled).toBe(false));
+  fireEvent.click(submit);
+  await screen.findByText(/当前状态未保存：存储已满/);
+  expect((await loadPlayground(apiBase())).state.pendingSubmission).toBeNull();
+});
+
+// 场景：storage 事件到达前提交或改选，必须保留另一标签页刚保存的模式，恢复后再由用户提交。
+test.each(["submit", "select"])("旧标签页不能覆盖新选择：%s", async (action) => {
+  const { key } = await loadPlayground(apiBase());
+  await savePlayground(key, { ...emptyPlayground(), styleId: savedTemplate().template_id });
+  const posts: { mode: string }[] = [];
+  fetchMock.mockImplementation((async (url, init) => {
+    if (String(url).endsWith("/template")) return jsonListResponse([savedTemplate()]);
+    if (String(url).endsWith("/playground")) { posts.push(JSON.parse(String(init?.body))); return Response.json({ data: "new-task" }); }
+    return Response.json(completed("new-task"));
+  }) as typeof fetch);
+  render(<PlaygroundWorkspace />);
+  const submit = await screen.findByRole<HTMLButtonElement>("button", { name: "开始合成" });
+  await waitFor(() => expect(submit.disabled).toBe(false));
+  const newer = { ...emptyPlayground(), styleId: savedTemplate().template_id, mode: "materials_silent" as const };
+  localStorage.setItem(key, JSON.stringify(newer));
+  fireEvent.click(action === "submit" ? submit : screen.getByRole("button", { name: /情景展示/ }));
+  await screen.findByText(/其他页面已更新操练场/);
+  expect((await loadPlayground(apiBase())).state).toEqual(newer);
+  expect(posts).toHaveLength(0);
+  expect(screen.getByRole("button", { name: /新闻体/ }).getAttribute("aria-pressed")).toBe("true");
+  fireEvent.click(screen.getByRole("button", { name: "开始合成" }));
+  await waitFor(async () => expect((await loadPlayground(apiBase())).state.video?.taskId).toBe("new-task"));
+  expect(posts[0].mode).toBe("materials_silent");
+});
+
+// 场景：另一标签页完成当前任务或换成新任务，旧查询迟到不能回退任务或覆盖最近成片。
+test.each(["same-task", "new-task"])("跨标签页同步丢弃迟到查询：%s", async (taskId) => {
+  const { key } = await loadPlayground(apiBase());
+  await savePlayground(key, { ...emptyPlayground(), task: { ...completed("same-task"), status: "processing", result: null } });
+  const query = Promise.withResolvers<Response>();
+  fetchMock.mockImplementation((async (url) => String(url).endsWith("/template") ? jsonListResponse([savedTemplate()]) : query.promise) as typeof fetch);
+  const view = render(<PlaygroundWorkspace />);
+  await screen.findByRole("button", { name: "查询中…" });
+  const newer = { ...emptyPlayground(), mode: "materials_silent" as const, taskMode: "materials_silent" as const,
+    task: completed(taskId), video: { ...completed(taskId).result!, taskId, mode: "materials_silent" as const, styleId: "new-style", templateName: "新模板" } };
+  localStorage.setItem(key, JSON.stringify(newer));
+  if (taskId === "same-task") {
+    fireEvent(window, new StorageEvent("storage", { key, storageArea: localStorage }));
+    await screen.findByText("新闻体 · 新模板");
+  }
+  await act(async () => { query.resolve(Response.json({ ...completed("same-task"), status: "processing", stage: "rendering", result: null })); });
+  await screen.findByText("新闻体 · 新模板");
+  expect((await loadPlayground(apiBase())).state).toEqual(newer);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "查询进度" }).disabled).toBe(false);
+  view.unmount();
 });
 
 // 场景：桌面重启端口变化仍读取同一份原生记录，远程后端用独立记录，保存失败会被调用方看到。

@@ -14,7 +14,7 @@ import { TemplateCover } from "@/components/studio/home/TemplateCard";
 import { listTemplates } from "@/features/templates/api";
 import type { TemplateSummary } from "@/features/templates/model";
 import { createPlayground, getComposition, type CompositionMode, type CompositionTask } from "./api";
-import { emptyPlayground, loadPlayground, savePlayground, type PlaygroundState } from "./playgroundState";
+import { emptyPlayground, loadPlayground, PlaygroundConflict, savePlayground, type PlaygroundState } from "./playgroundState";
 
 /** 三种固定样本共用模板与合成流程；说明只描述本模式实际包含的内容。 */
 const samples: Record<CompositionMode, { label: string; description: string }> = {
@@ -79,6 +79,7 @@ export function PlaygroundWorkspace({ active = true }: { active?: boolean }) {
   const submittingRef = useRef(false);
   const [reload, setReload] = useState(0);
   const [queryAttempt, setQueryAttempt] = useState(0);
+  const [externalUpdate, setExternalUpdate] = useState(0);
   const [mediaError, setMediaError] = useState(false);
   const video = useRef<HTMLVideoElement>(null);
   const mounted = useRef(true);
@@ -87,17 +88,28 @@ export function PlaygroundWorkspace({ active = true }: { active?: boolean }) {
   const stage = saved.task?.error?.stage || saved.task?.stage || "queued";
   const step = Math.max(0, steps.indexOf(failureStages[stage] || stage)) + 1;
 
-  /** 内存立即更新，落盘按顺序完成；切换后端后的旧响应只保存到旧作用域。 */
-  async function persist(next: PlaygroundState, scope = currentKey.current) {
+  /** 内存立即更新、落盘检查旧快照；冲突恢复较新记录，提交必须等保存成功才发请求。 */
+  async function persist(next: PlaygroundState, scope = currentKey.current, previous = current.current) {
     if (mounted.current && scope === currentKey.current) {
       current.current = next;
       setSaved(next);
     }
     try {
-      await savePlayground(scope, next);
+      await savePlayground(scope, next, previous);
       if (mounted.current && scope === currentKey.current) setStorageError("");
+      return true;
     } catch (reason) {
-      if (mounted.current && scope === currentKey.current) setStorageError(`当前状态未保存：${message(reason)}`);
+      if (mounted.current && scope === currentKey.current) {
+        if (reason instanceof PlaygroundConflict) {
+          current.current = reason.state;
+          setSaved(reason.state);
+          setQuerying(false);
+          setQueryError(null);
+          setExternalUpdate((value) => value + 1);
+        }
+        setStorageError(`当前状态未保存：${message(reason)}`);
+      }
+      return false;
     }
   }
 
@@ -143,6 +155,28 @@ export function PlaygroundWorkspace({ active = true }: { active?: boolean }) {
   }, [address, restoreAttempt]);
 
   useEffect(() => {
+    if (!key) return;
+    let cancelled = false;
+    /** 浏览器其他标签页的选择或任务变更同步到界面；读取最新值，不回放迟到的事件快照。 */
+    function onStorage(event: StorageEvent) {
+      if (event.storageArea !== localStorage || (event.key !== null && event.key !== key)) return;
+      void loadPlayground(address).then((restored) => {
+        if (cancelled) return;
+        current.current = restored.state;
+        setSaved(restored.state);
+        setQuerying(false);
+        setQueryError(null);
+        setExternalUpdate((value) => value + 1);
+        setStorageError("");
+      }).catch((reason) => {
+        if (!cancelled) { setKey(""); setStorageError(`无法恢复操练场：${message(reason)}`); }
+      });
+    }
+    window.addEventListener("storage", onStorage);
+    return () => { cancelled = true; window.removeEventListener("storage", onStorage); };
+  }, [address, key]);
+
+  useEffect(() => {
     const controller = new AbortController();
     setLoading(true);
     setTemplateError("");
@@ -161,15 +195,17 @@ export function PlaygroundWorkspace({ active = true }: { active?: boolean }) {
     /** 上一次查询完成后再排下一次，卸载、切换任务或服务时停止。 */
     async function poll() {
       setQuerying(true);
+      const queriedTask = current.current.task;
       try {
         const task = await getComposition(taskId, controller.signal, address);
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || current.current.task !== queriedTask || queriedTask?.taskId !== taskId) return;
         const next = { ...current.current, task };
         if (task.status === "succeeded" && task.result) {
           next.video = { ...task.result, mode: next.taskMode, taskId, styleId: next.taskStyleId, templateName: next.taskTemplateName };
         }
         if (JSON.stringify(next) !== JSON.stringify(current.current)) await persist(next, key);
-        if (!controller.signal.aborted && (task.status === "queued" || task.status === "processing")) timer = setTimeout(poll, 15000);
+        if (!controller.signal.aborted && current.current.task?.taskId === taskId
+          && (task.status === "queued" || task.status === "processing")) timer = setTimeout(poll, 15000);
       } catch (reason) {
         if (!controller.signal.aborted) setQueryError({ message: message(reason), missing: reason instanceof Error && "status" in reason && reason.status === 404 });
       } finally {
@@ -178,23 +214,39 @@ export function PlaygroundWorkspace({ active = true }: { active?: boolean }) {
     }
     void poll();
     return () => { controller.abort(); clearTimeout(timer); };
-  }, [key, saved.task?.taskId, address, queryAttempt]);
+  }, [key, saved.task?.taskId, address, queryAttempt, externalUpdate]);
 
   useEffect(() => { if (!active) video.current?.pause(); }, [active]);
   useEffect(() => { setMediaError(false); }, [saved.video?.videoUrl]);
 
-  /** 提交只执行一次；即使切换后端，也将返回的任务 ID 保存到发起时的记录。 */
+  /** 先保存稳定请求 ID；响应丢失或重开后手动重试同一提交，成功后才允许创建下一条。 */
   async function submit() {
-    if (!key || !selected || running || submittingRef.current) return;
+    const previous = current.current;
+    if (!key || key !== currentKey.current || (!selected && !previous.pendingSubmission)
+      || previous.task?.status === "queued" || previous.task?.status === "processing" || submittingRef.current) return;
     submittingRef.current = true;
     setSubmitting(true);
     setError("");
-    const previous = current.current;
+    const submission = previous.pendingSubmission ?? {
+      requestId: crypto.randomUUID(), mode: previous.mode, styleId: previous.styleId, templateName: selected!.name,
+    };
+    const pending = { ...previous, pendingSubmission: submission };
     try {
-      const taskId = await createPlayground(previous.mode, previous.styleId, address);
+      if (!await persist(pending, key, previous)) return;
+      const taskId = await createPlayground(submission.mode, submission.styleId, address, submission.requestId);
       const task: CompositionTask = { taskId, status: "queued", stage: "queued", result: null, error: null, createdAt: "", updatedAt: "" };
-      await persist({ ...previous, task, taskMode: previous.mode, taskStyleId: previous.styleId, taskTemplateName: selected.name }, key);
+      const latest = key === currentKey.current ? current.current : pending;
+      if (latest.pendingSubmission?.requestId === submission.requestId) {
+        await persist({ ...latest, pendingSubmission: null, task, taskMode: submission.mode,
+          taskStyleId: submission.styleId, taskTemplateName: submission.templateName }, key, latest);
+      }
     } catch (reason) {
+      // 明确拒绝受理才解除待确认状态；断线、无效响应、超时和服务端故障都沿用原请求 ID。
+      if (reason instanceof Error && "status" in reason && typeof reason.status === "number"
+        && reason.status >= 400 && reason.status < 500 && reason.status !== 408) {
+        const latest = key === currentKey.current ? current.current : pending;
+        if (latest.pendingSubmission?.requestId === submission.requestId) await persist({ ...latest, pendingSubmission: null }, key, latest);
+      }
       if (mounted.current && key === currentKey.current) setError(message(reason));
     } finally {
       submittingRef.current = false;
@@ -202,8 +254,8 @@ export function PlaygroundWorkspace({ active = true }: { active?: boolean }) {
     }
   }
 
-  const pickDisabled = !key || loading || !!templateError || submitting || running;
-  const canSubmit = !!key && !!selected && !selected.validation_error && !templateError && !submitting && !running;
+  const pickDisabled = !key || loading || !!templateError || submitting || running || !!saved.pendingSubmission;
+  const canSubmit = !!key && (!!saved.pendingSubmission || (!!selected && !selected.validation_error && !templateError)) && !submitting && !running;
   return <TooltipPrimitive.Provider delayDuration={350}>
     <div className="grid h-full min-h-0 grid-cols-1 overflow-y-auto bg-canvas lg:grid-cols-[340px_minmax(0,1fr)] lg:overflow-hidden xl:grid-cols-[minmax(300px,1fr)_minmax(340px,1.45fr)_minmax(280px,1fr)]">
       <aside aria-label="合成设置" className="flex flex-col border-b lg:min-h-0 border-line bg-surface lg:border-b-0 lg:border-r">
@@ -239,8 +291,9 @@ export function PlaygroundWorkspace({ active = true }: { active?: boolean }) {
             <IconButton label="复制 styleId" className="size-7" onClick={() => { void copy(selected.template_id, " styleId"); }}><Icon name="copy" /></IconButton>
           </div>}
           <Button variant="primary" className="w-full" disabled={!canSubmit} onClick={() => { void submit(); }}>
-            {submitting || running ? <Spinner /> : <Icon name="play" variant="duotone" />}{submitting ? "正在提交…" : running ? "正在合成…" : "开始合成"}
+            {submitting || running ? <Spinner /> : <Icon name="play" variant="duotone" />}{submitting ? "正在提交…" : running ? "正在合成…" : saved.pendingSubmission ? "重试提交" : "开始合成"}
           </Button>
+          {saved.pendingSubmission && !submitting && <p className="text-[11.5px] text-fg-muted">上次提交尚未确认，重试将找回同一任务。</p>}
           {error && <Alert>{error}</Alert>}
           {storageError && <Alert>{storageError}</Alert>}
           {storageError && !key && <div className="space-y-2">
