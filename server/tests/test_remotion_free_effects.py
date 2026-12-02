@@ -354,6 +354,65 @@ def free_session(tmp_path, intent=None, spec=None, base=None, report=None):
 
 
 @needs_bundler
+def test_legacy_two_tier_accepts_bilingual_content_without_the_bilingual_switch(tmp_path):
+    """审计回归：仅打开旧双栏开关、按描述生成四行双语时，组装、校验与保存一致通过。"""
+    current = free_session(tmp_path, intent={"original_request": {"description": "上下两组中英双语", "two_tier": True}})
+    current.files = starter_files("text", {"two_tier", "bilingual"}, LIBRARY[0])
+    checked = asyncio.run(current.execute("validate.check", {}, available()))
+    assert checked["passed"] is True, checked
+    saved = asyncio.run(current.execute("effect.save", {}, available()))
+    draft = current.saved_sprites[saved["sprite_id"]]
+    assert draft.default_parameters["lineStartFrames"] == [0, 0, 0, 0]
+    assert draft.default_parameters["textEn"].split("\n") == ["Sample text one", "Sample text two"]
+
+
+@needs_bundler
+@pytest.mark.parametrize(("count", "bilingual"), [(1, False), (2, False), (3, False), (4, False), (2, True), (4, True)])
+def test_selected_line_count_reaches_starter_and_save_gate(tmp_path, count, bilingual):
+    """明确行数生成对应起始工程并通过保存；物理行数、语言字段和逐行字体不丢失。"""
+    current = free_session(tmp_path, intent={"original_request": {"description": "指定行数", "line_count": count, "bilingual": bilingual}})
+    saved = asyncio.run(current.execute("effect.save", {}, available()))
+    draft = current.saved_sprites[saved["sprite_id"]]
+    values = draft.default_parameters
+    assert len(values.get("lineStartFrames", [0])) == count
+    assert ("textEn" in values) is bilingual
+    assert ("translationGap" in values) is (bilingual and count == 4)
+    assert len(draft.effect["text"]["sample"].split("\n")) == count
+    if count > 1:
+        assert all(values[f"line{i}FontFamily"] == LIBRARY[0] for i in range(1, count + 1))
+
+
+@needs_bundler
+def test_selected_line_count_rejects_wrong_manifest_and_preserved_contract(tmp_path):
+    """指定四行时，两行新清单和绕过清单推导的完整 contract 都不能保存，且不留下候选版本。"""
+    current = free_session(tmp_path, intent={"original_request": {"description": "四行标题", "line_count": 4}})
+    current.files = starter_files("text", {"two_tier"}, LIBRARY[0])
+    checked = asyncio.run(current.execute("validate.check", {}, available()))
+    assert checked["passed"] is False and "4 physical lines" in checked["problems"][0]["message"]
+    draft, _ = build(current.files)
+    current.files = {
+        CODE: draft.code,
+        MANIFEST: json.dumps({"kind": "text", "description": "两行完整组件", "layout": {"x": 54, "y": 1180, "width": 972, "height": 480},
+                              "contract": {"parameter_schema": draft.parameter_schema, "default_parameters": draft.default_parameters}}),
+    }
+    with pytest.raises(ToolFault, match="4 physical lines"):
+        asyncio.run(current.execute("effect.save", {}, available()))
+    assert current.saved_sprites == {} and current.latest_sprite_id is None
+
+
+@needs_bundler
+def test_edit_releases_initial_line_count_constraint(tmp_path):
+    """已有成功版本的后续编辑不再被首次行数锁死，可以按新需求改变行数。"""
+    draft, _ = build(starter_files("text", set(), LIBRARY[0], requested_lines=3))
+    current = free_session(tmp_path, spec=SimpleNamespace(sprite=draft, sprite_kind="text"),
+                           base=SimpleNamespace(default_config=draft.default_parameters),
+                           intent={"original_request": {"description": "三行标题", "line_count": 3}, "instruction": "改成四行"})
+    current.files = starter_files("text", set(), LIBRARY[0], requested_lines=4)
+    saved = asyncio.run(current.execute("effect.save", {}, available()))
+    assert len(current.saved_sprites[saved["sprite_id"]].default_parameters["lineStartFrames"]) == 4
+
+
+@needs_bundler
 @pytest.mark.parametrize("duration", [149, 150])
 def test_save_runs_the_whole_gate_and_attaches_the_acceptance_sheet(tmp_path, duration):
     """保存走含单帧字效边界的完整门禁，奇偶预览长度都取中间帧；通过后记下候选与待回看的联系表。"""

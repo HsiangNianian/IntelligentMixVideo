@@ -135,6 +135,32 @@ def test_creation_accepts_the_fixed_canvas_and_queues_the_job(history_app, histo
     assert events[1].data["status"] == "queued"
 
 
+@pytest.mark.parametrize(("count", "bilingual"), [(None, False), (1, False), (2, False), (3, False), (4, False), (None, True), (2, True), (4, True)])
+def test_creation_persists_selected_physical_lines(history_app, history_store, count, bilingual):
+    """自动及合法物理行数经真实 API 排队并存入任务输入，双语二/四行保持原始选择。"""
+    with TestClient(history_app) as client:
+        response = client.post("/works", headers=DEVICE_HEADERS, json={"description": "指定行数", "line_count": count, "bilingual": bilingual})
+    assert response.status_code == 202
+    body = response.json()
+    request = history_store.project(body["work"]["id"]).request
+    assert (request.line_count, request.bilingual) == (count, bilingual)
+    assert history_store.inputs(body["job"]["id"]).request.line_count == count
+    assert body["job"]["status"] == "queued"
+    assert counts(history_store, works, jobs, chat_messages) == [1, 1, 1]
+
+
+@pytest.mark.parametrize("options", [
+    {"line_count": 0}, {"line_count": 5}, {"line_count": True}, {"line_count": "3"}, {"line_count": 2.5},
+    {"line_count": 1, "bilingual": True}, {"line_count": 3, "bilingual": True}, {"line_count": 4, "two_tier": True},
+])
+def test_invalid_line_choices_have_no_creation_side_effects(history_app, history_store, options):
+    """越界、非整数、双语奇数行与冲突的旧双栏设置返回 422，不创建作品或任务。"""
+    with TestClient(history_app) as client:
+        response = client.post("/works", headers=DEVICE_HEADERS, json={"description": "非法行数", **options})
+    assert response.status_code == 422 and response.json()["detail"]
+    assert counts(history_store, works, jobs, chat_messages) == [0, 0, 0]
+
+
 @pytest.mark.parametrize("patch", [
     {"width": 1081}, {"height": 0}, {"fps": 0},
     {"duration_in_frames": 0}, {"duration_in_frames": 901},
@@ -930,9 +956,9 @@ def test_a_work_carries_earlier_turns_into_the_next_task(history_store, monkeypa
     assert versions == []
 
 
-def test_new_chat_switches_reach_every_job_of_the_work(history_store, monkeypatch):
-    """新建会话时打开「关键词字效」与「双栏」：作品请求保存 keyword_effect 与 two_tier，第一条任务与之后的修改任务都在
-    original_request 里读到它们；未选择时为 false，只接受布尔值。"""
+@pytest.mark.parametrize("shape", [{"two_tier": True}, {"line_count": 3}, {"line_count": 4, "bilingual": True}])
+def test_new_chat_switches_reach_every_job_of_the_work(history_store, monkeypatch, shape):
+    """行数、旧双栏和双语选择随原始请求进入每轮模型上下文；关键词开关仍严格接受布尔值。"""
     runtime = Runtime(history_store, None, Settings(_env_file=None))
     monkeypatch.setattr(runtime, "notify", lambda *args: None)
     seen = []
@@ -948,14 +974,17 @@ def test_new_chat_switches_reach_every_job_of_the_work(history_store, monkeypatc
             return DialogueOutput(answer="好的")
 
     runtime.harness = Harness()
-    work, job = history_store.create(GenerateTemplateRequest(description="标题", keyword_effect=True, two_tier=True), DEVICE)
+    work, job = history_store.create(GenerateTemplateRequest(description="标题", keyword_effect=True, **shape), DEVICE)
     asyncio.run(runtime._execute(job.id))
     history_store.update(job.id, status="answered", stage="finished")
     follow = asyncio.run(runtime.message(work.id, TaskMessage(instruction="关键词再大一点")))
     asyncio.run(runtime._execute(follow.id))
-    assert [(intent["original_request"]["keyword_effect"], intent["original_request"]["two_tier"]) for intent in seen] == [(True, True)] * 2
+    assert len(seen) == 2
+    for intent in seen:
+        assert intent["original_request"]["keyword_effect"] is True
+        assert {key: intent["original_request"][key] for key in shape} == shape
     default = GenerateTemplateRequest(description="标题")
-    assert default.keyword_effect is False and default.two_tier is False
+    assert default.keyword_effect is False and default.two_tier is False and default.line_count is None
     for name in ("keyword_effect", "two_tier"):
         with pytest.raises(ValidationError):
             GenerateTemplateRequest(description="标题", **{name: "yes"})

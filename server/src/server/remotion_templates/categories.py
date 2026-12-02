@@ -162,6 +162,13 @@ def content_line_count(schema: dict) -> int:
     return max(1, count // 2) if bilingual(schema) else count
 
 
+def required_line_count(requested: Collection[str], bilingual_sprite: bool, requested_lines: int | None = None) -> int | None:
+    """新会话指定的物理行数；旧双栏表示两组内容，按实际是否双语换算为两行或四行。"""
+    if requested_lines is not None:
+        return requested_lines
+    return (4 if bilingual_sprite else TIERS) if "two_tier" in requested else None
+
+
 def content_line_starts(schema: dict, starts: list[int]) -> list[int]:
     """将各组出现帧补齐到资产行数；双语每组的原文与译文使用同一个起点。"""
     groups = content_line_count(schema)
@@ -394,7 +401,7 @@ def parameter_problems(definition: object, name: str) -> str | None:
 
 def category_problems(
     kind: str | None, schema: dict, bound: set[str], defaults: dict, fonts: Collection[str] | None = None, requested: Collection[str] = (),
-    *, allow_disabled_keyword_effect: bool = False,
+    *, allow_disabled_keyword_effect: bool = False, requested_lines: int | None = None,
 ) -> list[Problem]:
     """列出某分类缺少、形状不符或默认值不合约定的必备参数；``bound`` 是作为顶层参数暴露的名称，``defaults`` 是默认参数。
 
@@ -405,6 +412,7 @@ def category_problems(
     开关（`two_tier`、`keyword_effect`、`bilingual`），生成路径据此要求双栏、关键词字效或双语字效。发布更早的版本时都不传，
     不要求这些参数；多行字效在两条路径上都不要求整段共用的颜色与字重。自由组件传 ``allow_disabled_keyword_effect``
     保留清单里的关键词字效开关默认值，仍要求开关存在且值为布尔值；组合路径仍要求默认开启。
+    ``requested_lines`` 只约束新作品的物理行数；编辑和发布不追溯初始选择。
     """
     if kind not in REQUIRED:
         return [Problem("kind", None, f"kind must be one of {', '.join(KINDS)}")]
@@ -428,9 +436,12 @@ def category_problems(
         problems += _opaque_colours(defaults, tuple(f"line{i}Color" for i in range(1, line_count(schema) + 1)) if tiered else ("color",))
         if {"two_tier", "bilingual"} <= set(requested) and (not bilingual_sprite or line_count(schema) != 4):
             problems.append(Problem(LINE_STARTS_PROP, LINE_STARTS, "双栏 + 双语字幕 requires two bilingual groups (four tiers: Chinese, English, Chinese, English); do not omit the second group"))
-        if "two_tier" in requested and "bilingual" not in requested and (not tiered or line_count(schema) != TIERS):
+        expected_lines = required_line_count(requested, bilingual_sprite, requested_lines)
+        if requested_lines is not None and line_count(schema) != expected_lines:
+            problems.append(Problem(LINE_STARTS_PROP, LINE_STARTS, f"the user selected {expected_lines} physical lines (original_request.line_count); generate exactly that many lines"))
+        elif "two_tier" in requested and "bilingual" not in requested and line_count(schema) != expected_lines:
             problems.append(Problem(LINE_STARTS_PROP, LINE_STARTS, "missing: the user switched on 双栏 (original_request.two_tier), so make a two-tier "
-                                    f"text whose default text has exactly {TIERS} lines and bind {LINE_STARTS_PROP}, {LINE_GAP_PROP} and the tier parameters"))
+                                    f"text whose default text has exactly {expected_lines} physical lines and bind {LINE_STARTS_PROP}, {LINE_GAP_PROP} and the tier parameters"))
         if "bilingual" in requested and not bilingual_sprite:
             problems.append(Problem(BILINGUAL_PROP, BILINGUAL, "missing: the user switched on 双语字幕 (original_request.bilingual), so make a two-tier "
                                     f"text whose upper tier is the Chinese line and whose lower tier is its English translation (default text "

@@ -1,5 +1,5 @@
 /** ObsidianUI slider 基础组件（基于 shadcn/ui）：单值或区间滑块，键盘与指针交互由 Radix 负责。
- * 与上游不同：增加 label，为每个滑块把手提供无障碍名称（Radix 不会把根节点的 aria-label 转给把手）。
+ * 与上游不同：label 和 aria-valuetext 传给滑块把手，提供无障碍名称和离散档位说明（Radix 不会从根节点转交）。
  * Copyright (c) 2026 ObsidianUI、(c) 2023 shadcn — MIT；完整声明见 client/public/THIRD_PARTY_NOTICES.txt。
  */
 "use client";
@@ -16,6 +16,7 @@ function Slider({
   min = 0,
   max = 100,
   label,
+  "aria-valuetext": valueText,
   ...props
 }: React.ComponentProps<typeof SliderPrimitive.Root> & { label?: string }) {
   const values = React.useMemo(
@@ -55,6 +56,7 @@ function Slider({
           data-slot="slider-thumb"
           key={index}
           aria-label={label}
+          aria-valuetext={valueText}
           className="block size-4 shrink-0 rounded-full border border-primary bg-white shadow-sm ring-ring/50 transition-[color,box-shadow] hover:ring-4 focus-visible:ring-4 focus-visible:outline-hidden disabled:pointer-events-none disabled:opacity-50"
         />
       ))}
