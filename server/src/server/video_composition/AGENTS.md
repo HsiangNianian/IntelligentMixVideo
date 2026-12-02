@@ -65,4 +65,5 @@
 ## 操练场
 
 - `POST /api/v1/video-compositions/playground` 读取随包的 `playground_samples/{mode}.json`，缺失返回 409。样本只含可复用的准备结果，不放回调、凭据或渲染结果；受理时重新固定模板与 Remotion 快照、跳过内容准备，之后与普通合成共用同一流程，成品存 ZOS `imv/playground/`。
+- 三种模式均提供随包样本；纯素材样本复用已封存的中英准备结果并核实媒体时长，来源与截取规则见 `api.md`。新增或替换样本须验证完整性与实际合成时间线，不在运行时从数据库或执行日志补齐。
 - 共享的 ZOS S3 客户端遵循 `HTTP(S)_PROXY`/`NO_PROXY`，大文件串行分片上传，保持 TLS 校验。

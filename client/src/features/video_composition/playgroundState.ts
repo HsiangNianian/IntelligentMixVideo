@@ -1,19 +1,28 @@
 /** 操练场只持久化当前表单、在途任务和最近成片；按后端隔离，桌面复用原生设置文件。 */
 import { isTauri } from "@tauri-apps/api/core";
 import { readSettings, saveSettings } from "@/features/settings/api";
-import type { CompositionTask } from "./api";
+import type { CompositionMode, CompositionTask } from "./api";
 
 export type PlaygroundState = {
+  mode: CompositionMode;
   styleId: string;
   task: CompositionTask | null;
+  taskMode: CompositionMode;
   taskStyleId: string;
   taskTemplateName: string;
-  video: { taskId: string; styleId: string; templateName: string; videoUrl: string; durationSeconds: number } | null;
+  video: { mode: CompositionMode; taskId: string; styleId: string; templateName: string; videoUrl: string; durationSeconds: number } | null;
 };
 
 /** 每次返回独立空状态，尚未选择的模板不猜默认值。 */
 export function emptyPlayground(): PlaygroundState {
-  return { styleId: "", task: null, taskStyleId: "", taskTemplateName: "", video: null };
+  return { mode: "standard", styleId: "", task: null, taskMode: "standard", taskStyleId: "", taskTemplateName: "", video: null };
+}
+
+/** 旧记录没有样本字段时沿用 IP口播；未知模式视为损坏，保留原记录供用户重置。 */
+function restoredMode(value: unknown): CompositionMode {
+  if (value === undefined) return "standard";
+  if (value === "standard" || value === "materials_voice" || value === "materials_silent") return value;
+  throw new Error("操练场样本模式无效");
 }
 
 /** 内置后端用固定键，避免随机监听端口使重启后的记录失联。 */
@@ -26,7 +35,8 @@ export async function loadPlayground(address: string): Promise<{ key: string; st
   try {
     const saved = JSON.parse(String(serialized)) as PlaygroundState;
     if (typeof saved.styleId !== "string" || !("task" in saved) || !("video" in saved)) throw new Error();
-    return { key, state: saved };
+    return { key, state: { ...saved, mode: restoredMode(saved.mode), taskMode: restoredMode(saved.taskMode),
+      video: saved.video ? { ...saved.video, mode: restoredMode(saved.video.mode) } : null } };
   } catch {
     // 保留原始记录；只将已确定的作用域交给页面，供用户主动重置。
     throw Object.assign(new Error("操练场本地记录无法读取"), { key });

@@ -136,13 +136,72 @@ async def test_playground_freezes_template_and_resumes(upstreams, composition_ca
     assert upstreams["asr_calls"] == upstreams["segment_calls"] == 0
 
 
-def test_bundled_sample_needs_no_source_database(monkeypatch):
-    """实际封存的 IP口播样本中英文完整，换库部署无需任务 ID 配置，也不读取来源任务。"""
+@pytest.mark.parametrize("mode", ["standard", "materials_voice", "materials_silent"])
+def test_bundled_sample_needs_no_source_database(monkeypatch, mode):
+    """三个随包样本中英文完整，换库部署无需任务 ID 配置，也不读取来源任务。"""
     monkeypatch.setattr(playground, "SAMPLES", Path(playground.__file__).with_name("playground_samples"))
     monkeypatch.setattr(store, "get", lambda *args: pytest.fail("固定样本不应查询来源任务"))
     style_id = uuid4()
-    prepared = playground.prepared_sample(PlaygroundRequest(mode="standard", styleId=style_id))
+    prepared = playground.prepared_sample(PlaygroundRequest(mode=mode, styleId=style_id))
     assert prepared["request"]["styleId"] == str(style_id) and prepared["request"]["callbackUrl"] is None
-    assert prepared["segmentation"]["segments"] and prepared["segmentation"]["title_en"]
-    assert len(prepared["matches"]) == len(prepared["segmentation"]["segments"])
-    assert set(prepared) == {"request", "duration_ms", "segmentation", "matches", "playground"}
+    assert prepared["request"]["compositionMode"] == prepared["playground"]["mode"] == mode
+    assert prepared["segmentation"]["title_en"]
+    if mode == "standard":
+        assert len(prepared["matches"]) == len(prepared["segmentation"]["segments"]) > 0
+    else:
+        assert prepared["request"]["videoUrl"] is None
+        assert len(prepared["material_durations"]) == len(prepared["request"]["materials"]) > 0
+        assert sum(prepared["material_durations"]) >= prepared["duration_ms"] / 1000
+        assert bool(prepared["segmentation"]["segments"]) == (mode == "materials_voice")
+    assert set(prepared) == {"request", "duration_ms", "segmentation", "playground",
+                             "matches" if mode == "standard" else "material_durations"}
+
+
+@pytest.mark.parametrize("mode", ["materials_voice", "materials_silent"])
+def test_bundled_material_samples_render_through_playground(upstreams, client, composition_case, monkeypatch, mode):
+    """实际随包纯素材样本走 POST/GET、顺序铺满、裁尾与转存；隔离云服务并禁止重复内容准备。"""
+    monkeypatch.setattr(playground, "SAMPLES", Path(playground.__file__).with_name("playground_samples"))
+    prepared = playground.prepared_sample(PlaygroundRequest(mode=mode, styleId=composition_case["request"]["styleId"]))
+    duration = prepared["duration_ms"] / 1000
+    upstreams["render_duration"] = duration
+    monkeypatch.delenv("SEGMENT_MATCH_BASE_URL")
+    monkeypatch.delenv("IMV_LLM_API_KEY")
+
+    def unexpected(*args, **kwargs):
+        """初始化后的样本只允许走渲染，不重新请求翻译或媒体探测。"""
+        pytest.fail("随包样本不应重复内容准备")
+
+    monkeypatch.setattr(service, "translate", unexpected)
+    monkeypatch.setattr(service.media, "material_durations", unexpected)
+    monkeypatch.setattr(service.media, "video_duration", unexpected)
+    response = client.post(f"{BASE}/playground", json={"mode": mode, "styleId": composition_case["request"]["styleId"]})
+    assert response.status_code == 200, response.text
+    task_id = response.json()["data"]
+    assert task_id != prepared["playground"]["source_task_id"]
+    assert response.headers["Location"] == f"{BASE}/{task_id}"
+    result = finished(client, task_id)
+    assert result["status"] == "succeeded", result
+    assert result["result"]["durationSeconds"] == duration
+    assert result["result"]["videoUrl"].endswith(f"/imv/playground/{task_id}.mp4")
+    data = store.get(task_id)["data"]
+    assert data["request"] == prepared["request"] and data["segmentation"] == prepared["segmentation"]
+    assert data["playground"] == prepared["playground"]
+    timeline = data["timeline"]
+    assert json.loads(upstreams["submits"][0]["timeline"]) == timeline
+    assert len(timeline["VideoTracks"]) == 1
+    clips = timeline["VideoTracks"][0]["VideoTrackClips"]
+    assert [clip["MediaURL"] for clip in clips] == [item["fileUrl"] for item in prepared["request"]["materials"]]
+    assert clips[0]["TimelineIn"] == 0 and clips[-1]["TimelineOut"] == duration
+    assert all(first["TimelineOut"] == second["TimelineIn"] for first, second in zip(clips, clips[1:]))
+    assert all({"Type": "Volume", "Gain": 0} in clip["Effects"] for clip in clips)
+    audio = [clip for track in timeline["AudioTracks"] for clip in track["AudioTrackClips"]]
+    if mode == "materials_voice":
+        assert len(audio) == 1 and audio[0]["MediaURL"] == prepared["request"]["audioUrl"]
+        assert audio[0]["In"] == 0 and audio[0]["Out"] == duration
+        assert len(timeline["SubtitleTracks"]) == 3  # 标题、字幕及已有模板的气泡。
+    else:
+        assert len(clips) == 1 and audio == []
+        assert len(timeline["SubtitleTracks"]) == 2  # 只有模板标题及气泡，没有字幕。
+    assert upstreams["asr_calls"] == upstreams["segment_calls"] == 0
+    assert upstreams["posts"] == upstreams["gets"] == upstreams["audio_probes"] == []
+    assert "matches" not in data and data["request"]["callbackUrl"] is None

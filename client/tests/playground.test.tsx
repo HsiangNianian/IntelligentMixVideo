@@ -1,6 +1,6 @@
 /** 操练场行为测试：隔离 HTTP 与桌面存储，覆盖合成、持久化及查询/本地记录故障恢复；执行 bun run test playground.test.tsx。 */
 import { expect, jest, test } from "bun:test";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { PlaygroundWorkspace } from "@/features/video_composition/PlaygroundWorkspace";
 import { emptyPlayground, loadPlayground, savePlayground } from "@/features/video_composition/playgroundState";
 import { apiBase, setApiBase } from "@/lib/api-base";
@@ -43,8 +43,12 @@ function playgroundStorage(kind: "browser" | "desktop") {
   };
 }
 
-// 场景：模板下拉提交唯一请求、原 GET 取得成片，重新挂载恢复选择与视频，不再次合成。
-test("模板选择后只提交一次，完成后重开恢复视频", async () => {
+// 场景：三个样本都按所选模式只提交一次；浏览器与桌面重开恢复模式、模板和成片，不再次合成。
+test.each([
+  ["browser", "standard", "IP口播"], ["browser", "materials_voice", "情景展示"], ["browser", "materials_silent", "新闻体"],
+  ["desktop", "standard", "IP口播"], ["desktop", "materials_voice", "情景展示"], ["desktop", "materials_silent", "新闻体"],
+] as const)("样本选择、合成和重开恢复：%s / %s", async (kind, mode, label) => {
+  playgroundStorage(kind);
   const requests: { url: string; body?: string | null }[] = [];
   fetchMock.mockImplementation((async (url, init) => {
     requests.push({ url: String(url), body: init?.body as string });
@@ -53,21 +57,49 @@ test("模板选择后只提交一次，完成后重开恢复视频", async () =>
     return Response.json(completed());
   }) as typeof fetch);
   const view = render(<PlaygroundWorkspace />);
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: /情景展示/ }).disabled).toBe(true);
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: /新闻体/ }).disabled).toBe(true);
   await selectTemplate();
+  for (const name of ["IP口播", "情景展示", "新闻体"]) expect(screen.getByRole<HTMLButtonElement>("button", { name: new RegExp(name) }).disabled).toBe(false);
+  fireEvent.click(screen.getByRole("button", { name: new RegExp(label) }));
+  expect(screen.getByRole("button", { name: new RegExp(label) }).getAttribute("aria-pressed")).toBe("true");
   const submit = screen.getByRole("button", { name: "开始合成" });
   fireEvent.click(submit);
   fireEvent.click(submit);
   const player = await screen.findByLabelText<HTMLVideoElement>("合成视频播放器");
   expect(player.src).toBe(completed().result!.videoUrl);
   await waitFor(async () => expect((await loadPlayground(apiBase())).state.video?.taskId).toBe("task-1"));
-  expect(requests.filter((item) => item.body).map((item) => JSON.parse(item.body!))).toEqual([{ mode: "standard", styleId: savedTemplate().template_id }]);
+  expect(requests.filter((item) => item.body).map((item) => JSON.parse(item.body!))).toEqual([{ mode, styleId: savedTemplate().template_id }]);
+  const state = (await loadPlayground(apiBase())).state;
+  expect([state.mode, state.taskMode, state.video?.mode]).toEqual([mode, mode, mode]);
   view.unmount();
   render(<PlaygroundWorkspace />);
   expect((await screen.findByLabelText<HTMLVideoElement>("合成视频播放器")).src).toBe(player.src);
   await waitFor(async () => expect((await templateRadio()).checked).toBe(true));
+  expect(screen.getByRole("button", { name: new RegExp(label) }).getAttribute("aria-pressed")).toBe("true");
+  // 改选只改变下次合成的内容；已完成任务和成片保留各自的样本标签。
+  fireEvent.click(screen.getByRole("button", { name: /新闻体/ }));
+  expect(within(screen.getByRole("region", { name: "合成任务" })).getByText(label)).toBeTruthy();
+  expect(within(screen.getByRole("region", { name: "合成视频" })).getByText(`${label} · ${savedTemplate().name}`)).toBeTruthy();
   expect(requests.filter((item) => item.body)).toHaveLength(1);
+});
+
+// 场景：更新前的记录没有模式字段，浏览器和桌面均按 IP口播恢复，保留任务与成片。
+test.each(["browser", "desktop"] as const)("旧记录按 IP口播恢复：%s", async (kind) => {
+  const storage = playgroundStorage(kind);
+  const { key } = await loadPlayground(apiBase());
+  const old = completed();
+  const legacy = { styleId: savedTemplate().template_id, task: old,
+    taskStyleId: savedTemplate().template_id, taskTemplateName: savedTemplate().name,
+    video: { ...old.result!, taskId: old.taskId, styleId: savedTemplate().template_id, templateName: savedTemplate().name } };
+  storage.write(key, JSON.stringify(legacy));
+  fetchMock.mockImplementation((async (url) => {
+    expect(String(url)).toEndWith("/template");
+    return jsonListResponse([savedTemplate()]);
+  }) as typeof fetch);
+  render(<PlaygroundWorkspace />);
+  expect((await screen.findByLabelText<HTMLVideoElement>("合成视频播放器")).src).toBe(old.result!.videoUrl);
+  const restored = (await loadPlayground(apiBase())).state;
+  expect(restored).toEqual({ ...legacy, mode: "standard", taskMode: "standard", video: { ...legacy.video, mode: "standard" } });
+  expect(screen.getByRole("button", { name: /IP口播/ }).getAttribute("aria-pressed")).toBe("true");
 });
 
 // 场景：断线与 503 不允许清除任务，继续查询不重发 POST；任务失败仍保留上一条成片。
@@ -77,7 +109,7 @@ test.each(["network", "503"])("查询失败可继续查询，任务失败保留�
   await savePlayground(key, { ...emptyPlayground(), styleId: savedTemplate().template_id,
     taskStyleId: savedTemplate().template_id, taskTemplateName: savedTemplate().name,
     task: { ...previous, taskId: "pending", status: "processing", stage: "rendering", result: null },
-    video: { ...previous.result!, taskId: previous.taskId, styleId: savedTemplate().template_id, templateName: "之前的模板" } });
+    video: { ...previous.result!, mode: "standard", taskId: previous.taskId, styleId: savedTemplate().template_id, templateName: "之前的模板" } });
   let reads = 0;
   fetchMock.mockImplementation((async (url, init) => {
     expect(init?.method).not.toBe("POST");
@@ -103,13 +135,13 @@ test.each(["network", "503"])("查询失败可继续查询，任务失败保留�
   expect(screen.queryByText("上一条成片")).toBeNull();
 });
 
-// 场景：提交请求还没返回时，已有成片标为「上一条成片」，没有成片时空画框显示正在合成；返回后照常记录新任务。
+// 场景：新闻体提交和合成中锁定样本；已有成片保留原模式，没有成片时显示正在合成。
 test.each([["有旧成片", true], ["没有成片", false]] as const)("提交等待中画面显示新任务：%s", async (_name, hasVideo) => {
   const old = completed("old-task");
   const { key } = await loadPlayground(apiBase());
   await savePlayground(key, { ...emptyPlayground(), styleId: savedTemplate().template_id,
     ...(hasVideo ? { task: old, taskStyleId: savedTemplate().template_id, taskTemplateName: savedTemplate().name,
-      video: { ...old.result!, taskId: old.taskId, styleId: savedTemplate().template_id, templateName: savedTemplate().name } } : {}) });
+      video: { ...old.result!, mode: "standard", taskId: old.taskId, styleId: savedTemplate().template_id, templateName: savedTemplate().name } } : {}) });
   let respond!: (response: Response) => void;
   fetchMock.mockImplementation((async (url) => {
     if (String(url).endsWith("/template")) return jsonListResponse([savedTemplate()]);
@@ -120,14 +152,20 @@ test.each([["有旧成片", true], ["没有成片", false]] as const)("提交等
   const submit = await screen.findByRole<HTMLButtonElement>("button", { name: "开始合成" });
   await waitFor(() => expect(submit.disabled).toBe(false));
   expect(screen.queryByText(hasVideo ? "最新成片" : "还没有成片")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /新闻体/ }));
   fireEvent.click(submit);
   await screen.findByRole("button", { name: "正在提交…" });
+  for (const name of ["IP口播", "情景展示", "新闻体"]) expect(screen.getByRole<HTMLButtonElement>("button", { name: new RegExp(name) }).disabled).toBe(true);
   if (hasVideo) {
     expect(screen.getByText("上一条成片")).toBeTruthy();
     expect(screen.getByText("新视频合成中，完成后替换")).toBeTruthy();
   } else expect(screen.getByText("视频正在合成")).toBeTruthy();
   respond(Response.json({ code: 200, data: "new-task" }));
   await waitFor(async () => expect((await loadPlayground(apiBase())).state.task?.taskId).toBe("new-task"));
+  const state = (await loadPlayground(apiBase())).state;
+  expect([state.mode, state.taskMode]).toEqual(["materials_silent", "materials_silent"]);
+  if (hasVideo) expect(state.video?.mode).toBe("standard");
+  for (const name of ["IP口播", "情景展示", "新闻体"]) expect(screen.getByRole<HTMLButtonElement>("button", { name: new RegExp(name) }).disabled).toBe(true);
   expect(screen.getByText(hasVideo ? "上一条成片" : "视频正在合成")).toBeTruthy();
 });
 
@@ -155,7 +193,7 @@ test.each([
   playgroundStorage(kind);
   const template = savedTemplate();
   const { key } = await loadPlayground(apiBase());
-  const previous = { taskId: "previous", styleId: template.template_id, templateName: template.name,
+  const previous = { mode: "standard" as const, taskId: "previous", styleId: template.template_id, templateName: template.name,
     videoUrl: "https://media.test/previous.mp4", durationSeconds: 8 };
   await savePlayground(key, { ...emptyPlayground(), styleId: template.template_id,
     task: { ...completed("missing"), status, stage: status === "queued" ? "queued" : "rendering", result: null },
@@ -192,10 +230,13 @@ test.each([
   expect(posts).toBe(1);
 });
 
-// 场景：坏 JSON 或缺字段的记录一直保留到用户主动重置，重试不会删除；重置不影响其他服务和 IMS 设置。
+// 场景：坏 JSON、缺字段或未知模式的记录保留到用户主动重置；重试不删除，不影响其他服务和 IMS 设置。
 test.each([
   ["browser", "{"], ["browser", '{"styleId":"saved"}'],
   ["desktop", "{"], ["desktop", '{"styleId":"saved"}'],
+  ["browser", JSON.stringify({ ...emptyPlayground(), mode: "unknown" })],
+  ["desktop", JSON.stringify({ ...emptyPlayground(), taskMode: "unknown" })],
+  ["browser", JSON.stringify({ ...emptyPlayground(), video: { mode: "unknown" } })],
 ] as const)("损坏记录可主动重置：%s / %s", async (kind, serialized) => {
   const storage = playgroundStorage(kind);
   const { key } = await loadPlayground(apiBase());
@@ -313,16 +354,23 @@ test("展示 IMS 渲染进度，15 秒自动查询并支持手动刷新", async 
   }
 });
 
-// 场景：服务端样本未初始化时展示 detail，保留所选模板，允许修复配置后重新提交。
-test("未初始化提示保留模板选择", async () => {
-  fetchMock.mockImplementation((async (url) => String(url).endsWith("/template") ? jsonListResponse([savedTemplate()])
-    : Response.json({ detail: "该模式的操练场样本尚未初始化" }, { status: 409 })) as typeof fetch);
+// 场景：旧服务缺少新样本时展示 409，保留模式与模板，不回退到 IP口播或重发任务。
+test.each([["materials_voice", "情景展示"], ["materials_silent", "新闻体"]] as const)("未初始化保留选择：%s", async (mode, label) => {
+  const posts: unknown[] = [];
+  fetchMock.mockImplementation((async (url, init) => {
+    if (String(url).endsWith("/template")) return jsonListResponse([savedTemplate()]);
+    posts.push(JSON.parse(String(init?.body)));
+    return Response.json({ detail: "该模式的操练场样本尚未初始化" }, { status: 409 });
+  }) as typeof fetch);
   render(<PlaygroundWorkspace />);
   await selectTemplate();
+  fireEvent.click(screen.getByRole("button", { name: new RegExp(label) }));
   fireEvent.click(screen.getByRole("button", { name: "开始合成" }));
   await screen.findByText(/该模式的操练场样本尚未初始化/);
   expect((await templateRadio()).checked).toBe(true);
   expect((await loadPlayground(apiBase())).state.styleId).toBe(savedTemplate().template_id);
+  expect((await loadPlayground(apiBase())).state.mode).toBe(mode);
+  expect(posts).toEqual([{ mode, styleId: savedTemplate().template_id }]);
 });
 
 // 场景：桌面重启端口变化仍读取同一份原生记录，远程后端用独立记录，保存失败会被调用方看到。
@@ -338,10 +386,11 @@ test("桌面记录跨内置端口恢复并隔离远程服务", async () => {
     return structuredClone(settings);
   });
   const first = await loadPlayground("http://localhost:10001");
-  await savePlayground(first.key, { ...emptyPlayground(), styleId: "saved-style" });
-  expect((await loadPlayground("http://localhost:10002")).state.styleId).toBe("saved-style");
+  const saved = { ...emptyPlayground(), mode: "materials_voice" as const, styleId: "saved-style" };
+  await savePlayground(first.key, saved);
+  expect((await loadPlayground("http://localhost:10002")).state).toEqual(saved);
   settings.$client = { api_url: "https://remote.test" };
-  expect((await loadPlayground("https://remote.test")).state.styleId).toBe("");
+  expect((await loadPlayground("https://remote.test")).state).toEqual(emptyPlayground());
   fail = true;
   await expect(savePlayground(first.key, emptyPlayground())).rejects.toThrow("磁盘不可写");
 });
@@ -351,9 +400,10 @@ test("后端切换恢复各自的选择", async () => {
   const original = apiBase();
   fetchMock.mockImplementation((async (_url) => jsonListResponse([savedTemplate()])) as typeof fetch);
   const { key } = await loadPlayground(original);
-  await savePlayground(key, { ...emptyPlayground(), styleId: savedTemplate().template_id });
+  await savePlayground(key, { ...emptyPlayground(), mode: "materials_silent", styleId: savedTemplate().template_id });
   const view = render(<PlaygroundWorkspace />);
   await waitFor(async () => expect((await templateRadio()).checked).toBe(true));
+  expect(screen.getByRole("button", { name: /新闻体/ }).getAttribute("aria-pressed")).toBe("true");
   try {
     setApiBase("https://other-backend.test");
     view.rerender(<PlaygroundWorkspace />);
@@ -361,6 +411,7 @@ test("后端切换恢复各自的选择", async () => {
     const radio = await templateRadio();
     await waitFor(() => expect(radio.disabled).toBe(false));
     expect(radio.checked).toBe(false);
+    expect(screen.getByRole("button", { name: /IP口播/ }).getAttribute("aria-pressed")).toBe("true");
   } finally {
     setApiBase(original);
   }

@@ -13,8 +13,15 @@ import { Button, IconButton, Skeleton, Spinner } from "@/components/studio/ui";
 import { TemplateCover } from "@/components/studio/home/TemplateCard";
 import { listTemplates } from "@/features/templates/api";
 import type { TemplateSummary } from "@/features/templates/model";
-import { createPlayground, getComposition, type CompositionTask } from "./api";
+import { createPlayground, getComposition, type CompositionMode, type CompositionTask } from "./api";
 import { emptyPlayground, loadPlayground, savePlayground, type PlaygroundState } from "./playgroundState";
+
+/** 三种固定样本共用模板与合成流程；说明只描述本模式实际包含的内容。 */
+const samples: Record<CompositionMode, { label: string; description: string }> = {
+  standard: { label: "IP口播", description: "口播文案、数字人、配音与素材都用固定样本，只有模板不同。" },
+  materials_voice: { label: "情景展示", description: "固定配音与字幕，素材按顺序播放，不含数字人，只有模板不同。" },
+  materials_silent: { label: "新闻体", description: "固定单段素材与标题，无配音、无字幕、无数字人，只有模板不同。" },
+};
 
 /** 直接显示真实阶段，不根据等待时间编造完成比例。 */
 const stages: Record<string, string> = {
@@ -159,7 +166,7 @@ export function PlaygroundWorkspace({ active = true }: { active?: boolean }) {
         if (controller.signal.aborted) return;
         const next = { ...current.current, task };
         if (task.status === "succeeded" && task.result) {
-          next.video = { ...task.result, taskId, styleId: next.taskStyleId, templateName: next.taskTemplateName };
+          next.video = { ...task.result, mode: next.taskMode, taskId, styleId: next.taskStyleId, templateName: next.taskTemplateName };
         }
         if (JSON.stringify(next) !== JSON.stringify(current.current)) await persist(next, key);
         if (!controller.signal.aborted && (task.status === "queued" || task.status === "processing")) timer = setTimeout(poll, 15000);
@@ -184,9 +191,9 @@ export function PlaygroundWorkspace({ active = true }: { active?: boolean }) {
     setError("");
     const previous = current.current;
     try {
-      const taskId = await createPlayground("standard", previous.styleId, address);
+      const taskId = await createPlayground(previous.mode, previous.styleId, address);
       const task: CompositionTask = { taskId, status: "queued", stage: "queued", result: null, error: null, createdAt: "", updatedAt: "" };
-      await persist({ ...previous, task, taskStyleId: previous.styleId, taskTemplateName: selected.name }, key);
+      await persist({ ...previous, task, taskMode: previous.mode, taskStyleId: previous.styleId, taskTemplateName: selected.name }, key);
     } catch (reason) {
       if (mounted.current && key === currentKey.current) setError(message(reason));
     } finally {
@@ -209,10 +216,14 @@ export function PlaygroundWorkspace({ active = true }: { active?: boolean }) {
         <fieldset className="px-5 pb-5">
           <legend className="mb-2 text-[12px] font-medium text-fg-muted">内容样本</legend>
           <div className="grid grid-cols-3 gap-1.5">
-            <button type="button" aria-pressed="true" className="rounded-xl bg-brand/8 px-2 py-2.5 text-[13px] font-medium text-fg ring-1 ring-brand/45">IP口播<span className="mt-0.5 block text-[10.5px] font-normal text-brand">固定样本</span></button>
-            {["情景展示", "新闻体"].map((label) => <button key={label} type="button" disabled className="rounded-xl px-2 py-2.5 text-[13px] text-fg-subtle ring-1 ring-line ring-inset">{label}<span className="mt-0.5 block text-[10.5px]">待初始化</span></button>)}
+            {(Object.keys(samples) as CompositionMode[]).map((mode) => <button key={mode} type="button" aria-pressed={saved.mode === mode} disabled={pickDisabled}
+              onClick={() => { setError(""); void persist({ ...current.current, mode }); }}
+              className={cn("rounded-xl px-2 py-2.5 text-[13px] font-medium ring-1 disabled:cursor-not-allowed disabled:opacity-60",
+                saved.mode === mode ? "bg-brand/8 text-fg ring-brand/45" : "text-fg-muted ring-line ring-inset hover:bg-raised")}>
+              {samples[mode].label}<span className={cn("mt-0.5 block text-[10.5px] font-normal", saved.mode === mode ? "text-brand" : "text-fg-subtle")}>固定样本</span>
+            </button>)}
           </div>
-          <p className="mt-2.5 flex items-start gap-1.5 text-[11.5px] leading-relaxed text-fg-subtle"><Icon name="info-circle" className="mt-px size-3.5 shrink-0" />口播文案、配音与素材都用固定样本，只有模板不同。</p>
+          <p className="mt-2.5 flex items-start gap-1.5 text-[11.5px] leading-relaxed text-fg-subtle"><Icon name="info-circle" className="mt-px size-3.5 shrink-0" />{samples[saved.mode].description}</p>
         </fieldset>
 
         <TemplatePicker templates={templates} loading={loading} error={templateError} value={saved.styleId} disabled={pickDisabled}
@@ -246,7 +257,7 @@ export function PlaygroundWorkspace({ active = true }: { active?: boolean }) {
       <div className="flex flex-col lg:min-h-0 lg:overflow-y-auto xl:contents">
         <Stage saved={saved} busy={running || submitting} videoRef={video} mediaError={mediaError}
           onMediaError={() => setMediaError(true)} onRetryMedia={() => { setMediaError(false); video.current?.load(); }} />
-        <TaskPanel task={saved.task} templateName={saved.taskTemplateName} running={running} step={step} hasKey={!!key}
+        <TaskPanel task={saved.task} mode={saved.taskMode} templateName={saved.taskTemplateName} running={running} step={step} hasKey={!!key}
           querying={querying} queryError={queryError} onQuery={() => setQueryAttempt((value) => value + 1)}
           onClear={() => { setQueryError(null); void persist({ ...current.current, task: null, taskStyleId: "", taskTemplateName: "" }); }} />
       </div>
@@ -325,7 +336,7 @@ function Stage({ saved, busy, videoRef, mediaError, onMediaError, onRetryMedia }
     <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line bg-surface px-5">
       {shown ? <>
         <span className={cn("shrink-0 rounded-md px-1.5 text-[11px] font-medium leading-5", previous ? "bg-raised text-fg-muted" : "bg-success/12 text-success")}>{previous ? "上一条成片" : "最新成片"}</span>
-        <span className="truncate text-[13px] font-medium">{shown.templateName}</span>
+        <span className="truncate text-[13px] font-medium">{samples[shown.mode].label} · {shown.templateName}</span>
         <span className="shrink-0 text-[11.5px] tabular-nums text-fg-subtle">{duration(shown.durationSeconds)}</span>
         {previous && <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[11.5px] text-fg-muted"><Spinner className="size-3 text-brand" />新视频合成中，完成后替换</span>}
       </> : <span className="text-[13px] font-medium">合成视频</span>}
@@ -362,8 +373,8 @@ function useNow(ticking: boolean) {
  * 任务栏：状态标签、任务信息与用时、按阶段分段的进度条和逐步列表；失败原因写在失败的那一步下面。
  * 底部是查询进度按钮与自动查询说明，任务已不存在时可清除。
  */
-function TaskPanel({ task, templateName, running, step, hasKey, querying, queryError, onQuery, onClear }: {
-  task: CompositionTask | null; templateName: string; running: boolean; step: number; hasKey: boolean; querying: boolean;
+function TaskPanel({ task, mode, templateName, running, step, hasKey, querying, queryError, onQuery, onClear }: {
+  task: CompositionTask | null; mode: CompositionMode; templateName: string; running: boolean; step: number; hasKey: boolean; querying: boolean;
   queryError: { message: string; missing: boolean } | null; onQuery: () => void; onClear: () => void;
 }) {
   const now = useNow(running);
@@ -379,6 +390,7 @@ function TaskPanel({ task, templateName, running, step, hasKey, querying, queryE
     </header>
     <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
       {task && <dl className="mb-4 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-[12px]">
+        <dt className="text-fg-subtle">内容样本</dt><dd>{samples[mode].label}</dd>
         <dt className="text-fg-subtle">模板</dt><dd className="truncate">{templateName || "—"}</dd>
         <dt className="text-fg-subtle">{running ? "已用时" : "用时"}</dt><dd className="tabular-nums">{elapsed === null ? "—" : duration(elapsed)}</dd>
         <dt className="text-fg-subtle">任务</dt><dd className="truncate font-mono text-[11.5px] text-fg-muted" title={task.taskId}>{task.taskId}</dd>
