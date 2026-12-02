@@ -18,7 +18,7 @@ from typing import Any
 from PIL import Image, ImageChops
 from pydantic import ValidationError
 
-from ..categories import EFFECT_PARAMETER, FIXED_TITLES, HEX_COLOR, PARAMETER_GROUP, parameter_problems
+from ..categories import EFFECT_PARAMETER, FIXED_TITLES, HEX_COLOR, MAX_LINES, PARAMETER_GROUP, parameter_problems
 from ..fonts import DEFAULT_FAMILY
 from .compose import _bundle, compose_source, text_configuration
 from .contracts import EffectBounds, EffectManifest, EffectText, SpriteDraft, WorkspaceFile
@@ -151,7 +151,7 @@ def starter_files(kind: str | None, requested: set[str], family: str) -> dict[st
                             "font_size": 96, "fonts": fonts}
     if len(lines) > 1:
         text |= {"line_starts": [0] * len(lines), "line_gap": 24}
-    if len(lines) == 4:
+    if bilingual and len(lines) == 4:
         text["translation_gap"] = 8
     params = [_color_param("color", "#FFFFFF", "文字颜色", "文字")] if len(lines) == 1 else [
         _color_param(f"line{index}Color", "#FFFFFF", FIXED_TITLES[f"line{index}Color"], "文字") for index in range(1, len(lines) + 1)
@@ -186,15 +186,17 @@ def _clamp(value: float, bounds: tuple[float, float]) -> float:
 def _text_block(text: EffectText, fonts: list[str], requested: set[str], duration: int, layout: dict[str, Any], notes: list[str]) -> dict[str, Any]:
     """The text block `text_configuration` reads, from the manifest's sample content and configuration.
 
-    The shape comes from the sample: one line, two for 双栏 (or one bilingual pair), four for two bilingual groups. Values
-    the host can settle safely (fonts outside the library, weights, ratios, starts, gaps, keywords the sample lacks)
-    are corrected and noted; a sample that does not fit any shape, or misses a shape the user switched on, is refused.
+    The shape comes from the sample: 1 to 4 lines for a regular text effect (2 for 双栏), or 2/4 alternating lines for
+    a bilingual effect. Values the host can settle safely (fonts outside the library, weights, ratios, starts, gaps,
+    keywords the sample lacks) are corrected and noted; a sample that does not fit any shape, or misses a shape the
+    user switched on, is refused.
     """
     lines = text.sample.split("\n")
     count = len(lines)
-    if count not in ((2, 4) if text.bilingual else (1, 2)) or not all(line.strip() for line in lines):
+    allowed = (2, 4) if text.bilingual else tuple(range(1, MAX_LINES + 1))
+    if count not in allowed or not all(line.strip() for line in lines):
         raise ToolFault("INVALID_ARGUMENT", (
-            f"text.sample has {count} line(s): write one non-empty line, two for 双栏 (an upper and a lower tier), or with bilingual: true "
+            f"text.sample has {count} line(s): write 1 to {MAX_LINES} non-empty lines separated by \\n (two for 双栏), or with bilingual: true "
             "two or four lines alternating Chinese and its English translation (Chinese 1, English 1, Chinese 2, English 2)."), field="/text/sample")
     if text.bilingual and any(_CJK.search(line) for line in lines[1::2]):
         raise ToolFault("INVALID_ARGUMENT", "With bilingual: true every second line of text.sample is the English translation of the line before it.", field="/text/sample")
@@ -236,14 +238,14 @@ def _text_block(text: EffectText, fonts: list[str], requested: set[str], duratio
         starts[0] = 0
         for index in range(1, count):
             starts[index] = max(starts[index], starts[index - 1])
-        if count == 4:
+        if text.bilingual and count == 4:
             starts[1], starts[3] = starts[0], starts[2]
         starts = [min(value, duration - 1) for value in starts]
         if text.line_starts is not None and starts != text.line_starts:
             notes.append(f"text.line_starts became {starts}: one non-decreasing frame per line from 0, a bilingual pair starting together, before the end.")
         gap = 0.0 if text.arrangement == "overlap" else _clamp(text.line_gap if text.line_gap is not None else 24.0, LINE_GAP)
         block |= {"arrangement": text.arrangement, "line_gap": gap, "line_starts": starts}
-        if count == 4:
+        if text.bilingual and count == 4:
             block["translation_gap"] = _clamp(text.translation_gap if text.translation_gap is not None else 8.0, TRANSLATION_GAP)
     kept = [word for word in text.keywords if word in text.sample and len(word) <= SAMPLE_KEYWORD_LENGTH]
     if kept != text.keywords:

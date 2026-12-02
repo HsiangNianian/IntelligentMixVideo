@@ -148,17 +148,66 @@ def test_the_manifest_is_corrected_where_the_host_can_and_noted():
 
 @needs_bundler
 @pytest.mark.parametrize(("requested", "change", "field"), [
-    (set(), {"text": {"sample": "一\n二\n三"}}, "/text/sample"),
+    (set(), {"text": {"sample": "一\n二\n三\n四\n五"}}, "/text/sample"),
+    (set(), {"text": {"bilingual": True, "sample": "一\nOne\n二"}}, "/text/sample"),
     ({"two_tier"}, {"text": {"sample": "只有一行", "fonts": [{"family": "Noto Sans CJK SC"}]}}, "/text/sample"),
+    ({"two_tier"}, {"text": {"sample": "一\n二\n三\n四"}}, "/text/sample"),
     ({"bilingual"}, {"text": {"bilingual": False, "sample": "一行"}}, "/text/bilingual"),
     (set(), {"text": {"bilingual": True, "sample": "中文\n还是中文"}}, "/text/sample"),
 ])
 def test_a_sample_that_fits_no_shape_or_misses_a_switch_is_refused(requested, change, field):
-    """示例文字的行数对不上任何形状、缺用户打开的双栏或双语，或双语的第二行不是英文时才拒绝，并指出字段。"""
+    """示例文字的行数超过四行、双语为奇数行、缺用户打开的双栏或双语，或双语的第二行不是英文时才拒绝，并指出字段。"""
     files = starter_files("text", requested, "Noto Sans CJK SC")
     with pytest.raises(ToolFault) as caught:
         build(files, requested, **change)
     assert caught.value.error.field == field
+
+
+@needs_bundler
+def test_four_line_non_bilingual_title_assembles_without_bilingual_fields_and_round_trips():
+    """非双语四行标题支持四行独立颜色/字体/行起点与全宽底条布局，不混入双语的 textEn、translationGap 或强制配对起点。"""
+    from server.remotion_templates.agent import EXECUTOR_RULES
+    from server.remotion_templates.categories import category_problems
+    from server.remotion_templates.tools.effect_tools import _long_text
+
+    files = starter_files("text", set(), "Noto Sans CJK SC")
+    draft, notes = build(
+        files,
+        set(),
+        layout={"x": 0.0, "y": 260.0, "width": 1080, "height": 420},
+        text={
+            "sample": "翻身就两条路\n一个是干！一个是学！\n不会咱就学 有想法就干\n要么成功 要么成长",
+            "keywords": [],
+            "bilingual": False,
+            "keyword_look": False,
+            "font_size": 56,
+            "fonts": [{"family": "Noto Sans CJK SC", "weight": 700, "size_ratio": 1.0}] * 4,
+            "line_starts": [0, 10, 20, 30],
+            "line_gap": 12,
+        },
+        params=[
+            {"name": "line1Color", "schema": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$"}, "default": "#FFF3B0", "title": "第一行颜色", "group": "文字"},
+            {"name": "line2Color", "schema": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$"}, "default": "#FFF3B0", "title": "第二行颜色", "group": "文字"},
+            {"name": "line3Color", "schema": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$"}, "default": "#FFFFFF", "title": "第三行颜色", "group": "文字"},
+            {"name": "line4Color", "schema": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$"}, "default": "#FFFFFF", "title": "第四行颜色", "group": "文字"},
+        ],
+    )
+    properties = draft.parameter_schema["properties"]
+    values = draft.default_parameters
+    assert notes == []
+    assert "textEn" not in properties and "translationGap" not in properties
+    assert values["lineStartFrames"] == [0, 10, 20, 30]
+    assert draft.instances[0].layout.x == 0 and draft.instances[0].layout.width == 1080
+    assert [properties[f"line{i}FontFamily"]["title"] for i in range(1, 5)] == ["第一行字体", "第二行字体", "第三行字体", "第四行字体"]
+    assert category_problems(draft.kind, draft.parameter_schema, {item.name for item in draft.bindings}, values, fonts=set(LIBRARY)) == []
+    spec = contract_probes(draft)
+    assert spec["probe_lines"] == ["注入的第1行文字", "注入的第2行文字", "注入的第3行文字", "注入的第4行文字"]
+    assert "textEn" not in spec["probe"]
+    long_values = _long_text(values)
+    assert len(long_values["text"]) == 100 and len(long_values["text"].split("\n")) == 4
+    again, again_notes = build(restore_files(draft, values), set())
+    assert again_notes == [] and again.default_parameters == values
+    assert "1 to 4 non-empty lines" in EXECUTOR_RULES and "x: 0, width: 1080" in EXECUTOR_RULES
 
 
 def test_manifest_errors_name_the_json_position_or_the_field():
@@ -373,7 +422,7 @@ def test_workspace_edits_are_exact_and_a_broken_manifest_is_not_written(tmp_path
     with pytest.raises(ToolFault):
         asyncio.run(current.execute("workspace.write", {"path": "effect.json", "content": "{"}, available()))
     assert current.files[MANIFEST] == before
-    current.files[MANIFEST] = json.dumps(manifest(current.files, text={"sample": "一\n二\n三"}), ensure_ascii=False)
+    current.files[MANIFEST] = json.dumps(manifest(current.files, text={"sample": "一\n二\n三\n四\n五"}), ensure_ascii=False)
     checked = asyncio.run(current.execute("validate.check", {}, available()))
     assert checked["problems"][0]["check"] == "manifest"
 

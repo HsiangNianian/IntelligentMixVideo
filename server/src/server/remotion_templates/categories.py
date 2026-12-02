@@ -44,7 +44,7 @@ TIER_LAYOUTS = ("stack", "overlap")
 BILINGUAL_PROP = "textEn"
 # 四行双栏双语的组内中英间距；lineGap 仍控制两组之间的距离。
 TRANSLATION_GAP_PROP = "translationGap"
-# 普通双栏固定两行；双栏双语使用四行，更早发布的多行资产仍按封存的行数显示。
+# 双栏开关固定两行；非双语多行支持 2～MAX_LINES 行，双语使用两行或四行。
 TIERS = 2
 # 双栏字效每栏的字号是两栏共用的 fontSize 乘以该栏的比例，比例范围固定。
 TIER_SIZE_RATIO = (0.4, 2)
@@ -220,7 +220,7 @@ LINE_STARTS = Rule(
     LINE_STARTS_PROP,
     # The example is a two-line text; minItems and maxItems are both the number of lines.
     {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": LINE_START_MAX_FRAMES}, "minItems": 2, "maxItems": 2},
-    f"多行字效每行出现的帧，整数数组（minItems 与 maxItems 都等于行数，新生成的双栏为 {TIERS}），首项为 0 且不递减", _line_starts,
+    f"多行字效每行出现的帧，整数数组（minItems 与 maxItems 都等于行数，2～{MAX_LINES} 行），首项为 0 且不递减", _line_starts,
 )
 # 数组参数不合规时附给 Agent 的说明：逐栏样式是固定名称的标量参数，不能做成数组。
 _ARRAY_HINT = (
@@ -288,9 +288,9 @@ EFFECT_PARAMETER = re.compile(r"^effect[1-9][0-9]*(?:Target|Seconds|Delay|Stagge
 
 
 def _tier_rules(tier: int) -> tuple[Rule, ...]:
-    """双栏字效第 ``tier`` 栏（1 为上栏）自己的样式参数：颜色、相对 fontSize 的字号比例、字体与字重，名称与 Schema 固定。"""
+    """多行字效第 ``tier`` 行（双栏时 1 为上栏）自己的样式参数：颜色、相对 fontSize 的字号比例、字体与字重，名称与 Schema 固定。"""
     low, high = TIER_SIZE_RATIO
-    name = FIXED_TITLES[f"line{tier}Color"][:2]
+    name = FIXED_TITLES[f"line{tier}Color"].removesuffix("颜色")
     return (
         Rule(f"line{tier}Color", _COLOR, f"{name}文字颜色，十六进制颜色", _color),
         Rule(f"line{tier}SizeRatio", {"type": "number", "minimum": low, "maximum": high},
@@ -399,7 +399,7 @@ def category_problems(
     """列出某分类缺少、形状不符或默认值不合约定的必备参数；``bound`` 是作为顶层参数暴露的名称，``defaults`` 是默认参数。
 
     ``fonts`` 是字体库里的家族名：生成路径传入时，字效还必须暴露 `fontFamily` 枚举（取值都在字体库里），默认值是枚举之一；
-    多行字效在生成路径为两行或四行双语，并以每行固定的颜色、字号比例、字体与字重代替整段共用的
+    多行字效在生成路径为非双语 2～4 行或双语 2/4 行，并以每行固定的颜色、字号比例、字体与字重代替整段共用的
     颜色、字重与字体；画了关键词字效的字效必须暴露默认开启的 `keywordEffect` 开关，文字颜色还必须不透明（透明由带可调
     数字参数的 `role=effect` 特效实现）。``requested`` 是新会话里用户打开的
     开关（`two_tier`、`keyword_effect`、`bilingual`），生成路径据此要求双栏、关键词字效或双语字效。发布更早的版本时都不传，
@@ -428,7 +428,7 @@ def category_problems(
         problems += _opaque_colours(defaults, tuple(f"line{i}Color" for i in range(1, line_count(schema) + 1)) if tiered else ("color",))
         if {"two_tier", "bilingual"} <= set(requested) and (not bilingual_sprite or line_count(schema) != 4):
             problems.append(Problem(LINE_STARTS_PROP, LINE_STARTS, "双栏 + 双语字幕 requires two bilingual groups (four tiers: Chinese, English, Chinese, English); do not omit the second group"))
-        if "two_tier" in requested and not tiered:
+        if "two_tier" in requested and "bilingual" not in requested and (not tiered or line_count(schema) != TIERS):
             problems.append(Problem(LINE_STARTS_PROP, LINE_STARTS, "missing: the user switched on 双栏 (original_request.two_tier), so make a two-tier "
                                     f"text whose default text has exactly {TIERS} lines and bind {LINE_STARTS_PROP}, {LINE_GAP_PROP} and the tier parameters"))
         if "bilingual" in requested and not bilingual_sprite:
@@ -449,9 +449,10 @@ def category_problems(
         # A text that defaults to several lines is a multi-line text: without bound line starts the host would show the
         # lines as one, in one input and at one time.
         lines = len(defaults["text"].split("\n"))
-        problems.append(Problem(LINE_STARTS_PROP, LINE_STARTS, f"missing: the default text has {lines} lines, so make it a two-tier text "
-                                f"(双栏) with exactly {TIERS} lines and bind {LINE_STARTS_PROP} (minItems and maxItems {TIERS}), {LINE_GAP_PROP} "
-                                "and the tier parameters as top-level parameters, or make the default text one line"))
+        expected = lines if 2 <= lines <= MAX_LINES else TIERS
+        problems.append(Problem(LINE_STARTS_PROP, LINE_STARTS, f"missing: the default text has {lines} lines, so make it a multi-line text "
+                                f"(2-{MAX_LINES} lines) and bind {LINE_STARTS_PROP} (minItems and maxItems {expected}), {LINE_GAP_PROP} "
+                                "and the per-line parameters as top-level parameters, or make the default text one line"))
     return problems
 
 
@@ -491,15 +492,18 @@ def _keyword_effect_problems(properties: dict, bound: set[str], defaults: dict, 
 
 
 def _tier_problems(properties: dict, bound: set[str], defaults: dict, fonts: Collection[str]) -> list[Problem]:
-    """生成的普通双栏为两行，双语为两行或四行；每行固定样式参数齐全，不暴露整段共用的颜色、字重与字体。"""
+    """生成的非双语多行为 2～4 行，双语为 2 行或 4 行；每行固定样式参数齐全，不暴露整段共用的颜色、字重与字体。"""
     problems = []
     definition = properties.get(LINE_STARTS_PROP)
     count = line_count({"properties": properties})
-    allowed = (2, 4) if BILINGUAL_PROP in bound else (2,)
+    bilingual_sprite = BILINGUAL_PROP in bound
+    allowed = (2, 4) if bilingual_sprite else tuple(range(2, MAX_LINES + 1))
     if isinstance(definition, dict) and _line_starts(definition) and count not in allowed:
-        problems.append(Problem(LINE_STARTS_PROP, LINE_STARTS, f"has {definition['maxItems']} lines: a multi-line text is a two-tier text (双栏) "
-                                f"with exactly {TIERS} lines, minItems and maxItems both {TIERS}; put any further text into one of the two tiers"))
-    rules = (*TIER_STYLES, *(_tier_rules(3) + _tier_rules(4) if count == 4 and BILINGUAL_PROP in bound else ()))
+        reason = (f"has {definition['maxItems']} lines: a bilingual text needs 2 or 4 lines (one or two Chinese/English pairs)"
+                  if bilingual_sprite else
+                  f"has {definition['maxItems']} lines: a multi-line text supports 2 to {MAX_LINES} lines, with minItems and maxItems equal to the line count")
+        problems.append(Problem(LINE_STARTS_PROP, LINE_STARTS, reason))
+    rules = tuple(rule for tier in range(1, count + 1) for rule in _tier_rules(tier)) if count in allowed else TIER_STYLES
     for rule in rules:
         if rule.name in FONT_PARAMETERS:
             problems += _font_problems(rule, properties, bound, defaults, fonts)
@@ -509,7 +513,7 @@ def _tier_problems(properties: dict, bound: set[str], defaults: dict, fonts: Col
             problems.append(Problem(rule.name, rule, "has the wrong schema"))
     for name in SHARED_STYLES:
         if name in bound:
-            problems.append(Problem(name, None, f"must not be bound for a two-tier text: each tier has its own line1{name[0].upper()}{name[1:]} "
+            problems.append(Problem(name, None, f"must not be bound for a multi-line text: each line has its own line1{name[0].upper()}{name[1:]} "
                                     f"and line2{name[0].upper()}{name[1:]} (fontSize stays the shared base size)"))
     return problems
 

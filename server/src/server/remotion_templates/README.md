@@ -33,8 +33,8 @@ all historical versions open through `restore_version_files` in the same task-lo
   and a host configuration name is left out)
   and bundles the single instance `effect` with `compose_source`, which inlines the runtime. The Sprite stores the
   manifest in `SpriteDraft.effect`; its code still imports only React and Remotion, so publication, templates, the
-  bus and video composition are unchanged. A sample that fits no shape (one line; two for 双栏; two or four
-  alternating Chinese/English lines for 双语) or misses a switch the user turned on is refused with its field.
+  bus and video composition are unchanged. A sample that fits no shape (1 to 4 non-empty lines for regular text, 2
+  for 双栏, or 2/4 alternating Chinese/English lines for 双语) or misses a switch the user turned on is refused with its field.
 - **Runtime.** `useTextContent` splits `text`/`textEn` into the lines the bus fills (by `lineStartFrames`, pairing a
   bilingual effect's lines), cuts each line at the first literal hit of each keyword and gives each line's start,
   font and size; `TextRoot` lays the lines out (stack or overlap, `lineGap`, `translationGap`), sets the fonts, keeps
@@ -503,8 +503,8 @@ long text whenever it is shown at full size is not; it also fails when the fille
 size and the fix: wrap the text inside a bounded width of about 90 % of the canvas, no fixed-height `overflow: hidden` box, and use `fontSize` as given instead of deriving a size from the character count; `text.maxLength` must remain exactly 100, so text that still cannot fit requires layout and wrapping fixes, never a lower limit). The check fills the text to `maxLength` at the smallest size the host shrinks to (the declared `fontSize` minimum, at least 24), and then measures the default text at the default `fontSize`, which a user sees first and which must fit without the host's help. It is a geometric measurement, not a visual review; like the transparency
 measurement it only applies to generation, and already published versions are not re-checked.
 
-Text configuration comes from the manifest: one line, two tiers, one bilingual pair or two bilingual pairs.
-`text` and `textEn` retain the two languages, with per-line fonts and size ratios, `lineGap`, `translationGap` and
+Text configuration comes from the manifest: 1 to 4 non-bilingual lines (2 for 双栏), one bilingual pair, or two bilingual pairs.
+`text` and `textEn` retain the two languages, with per-line fonts and size ratios, `lineGap`, `translationGap` (four-line bilingual only) and
 `lineStartFrames`. Every requested content group must exist. Lines may animate independently but cannot shift when
 another line starts; each line must render fully on the bus freeze frame. The shared `effect_contract` probes also
 check injected content, keywords, font scaling and parameter wiring (see Free-form effects).
