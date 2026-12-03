@@ -121,7 +121,7 @@ jobs:
     needs: scope
     if: needs.scope.outputs.server == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v6
       - uses: astral-sh/setup-uv@v7
@@ -136,6 +136,10 @@ jobs:
       - uses: oven-sh/setup-bun@v2
         with:
           bun-version-file: client/package.json
+      - uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-${{ runner.arch }}-bun-remotion-${{ hashFiles('server/src/server/remotion/bun.lock', 'server/src/server/remotion/package.json') }}
       # 常规合成测试也会用 esbuild 打包封存资产；不需要启动浏览器或安装媒体工具。
       - name: Install locked renderer dependencies
         working-directory: server/src/server/remotion
