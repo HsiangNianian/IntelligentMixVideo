@@ -29,11 +29,12 @@ from server.remotion_templates.harness import Harness
 from server.remotion_templates.managed_fonts import bundled_font
 from server.remotion_templates.models import GenerateTemplateRequest, JobInput
 from server.remotion_templates.object_store import ObjectStoreError, ZosObjects
+from server.remotion_templates import runtime as remotion_runtime
 from server.remotion_templates.provider import Budget
 from server.remotion_templates.publication import PREVIEW_PROTOCOL, current_bundle
 from server.remotion_templates.settings import Settings
 from server.remotion_templates.sprite_router import sprite_runtime
-from server.remotion_templates.store import Store
+from server.remotion_templates.store import NotFound, Store
 from server.remotion_templates.tables import versions
 from server.remotion_templates.tools.contracts import SpriteDraft
 from server.video_composition import zos
@@ -605,6 +606,126 @@ def test_published_sprite_survives_deleting_its_source_version(client: TestClien
     assert preview.status_code == 200
     assert "// rebuilt" in preview.text
     assert "sandbox allow-scripts" in preview.headers["content-security-policy"]
+
+
+def test_published_sprite_imports_verified_source_without_executor(client: TestClient, published, tmp_path) -> None:
+    """A search hit copies verified source artifacts into a new job without calling Executor."""
+    summary = published_sprite(client, published.version.id)
+    match = remotion_runtime.SpriteMatch(summary.sprite_id, summary.name, "description", 0.01, 0.95, str(published.version.id))
+    candidate, spec, report, directory = asyncio.run(
+        remotion_runtime.import_published_sprite(match, published.store, tmp_path)
+    )
+    assert (candidate, spec, report) == (
+        published.version.candidate, published.version.spec, published.version.validation
+    )
+    assert {path.name for path in directory.iterdir()} == set(report.artifacts)
+
+
+def test_publication_pages_bound_source_loading(client: TestClient, published):
+    """分页按稳定 ID 读取，不能漏项或重复，单页源码数量受限制。"""
+    summary = published_sprite(client, published.version.id)
+    engine = sprite_store.initialize_schema()
+    with engine.begin() as connection:
+        row = dict(connection.execute(select(sprite_store.sprites)).mappings().one())
+        for _ in range(4):
+            connection.execute(sprite_store.sprites.insert().values(
+                **{**row, "sprite_id": str(uuid4()), "source_version_id": str(uuid4())}))
+    pages = list(sprite_store.pages(size=2))
+    ids = [key for page in pages for key, _ in page]
+    assert [len(page) for page in pages] == [2, 2, 1]
+    assert len(set(ids)) == 5 and ids == sorted(ids) and summary.sprite_id in ids
+
+
+def test_import_refuses_overwrite_after_search(client: TestClient, published, tmp_path) -> None:
+    """检索后同 ID 被覆盖，导入拒绝新版且不创建拷贝目录。"""
+    summary = published_sprite(client, published.version.id)
+    match = remotion_runtime.SpriteMatch(summary.sprite_id, summary.name, "description", 0.01, 0.95,
+                                        str(published.version.id))
+    newer = another_version(published, defaults={"text": "新的标题"}, same_work=True)
+    published_sprite(client, newer.id, target_sprite_id=summary.sprite_id)
+    with pytest.raises(remotion_runtime.Conflict, match="changed since selection"):
+        asyncio.run(remotion_runtime.import_published_sprite(match, published.store, tmp_path))
+    assert not list(tmp_path.glob("reuse-*"))
+
+
+@pytest.mark.parametrize("importable", [True, False])
+def test_runtime_reuse_and_generation_fallback(client: TestClient, published, tmp_path, importable):
+    """运行完整任务，校验复用来源，以及导入失败后历史版本和恢复回调的传递。"""
+    summary = published_sprite(client, published.version.id)
+    match = remotion_runtime.SpriteMatch(summary.sprite_id, summary.name, "description", 0.01, 0.95,
+                                        str(published.version.id) if importable else str(uuid4()))
+    calls = []
+
+    class ReuseHarness:
+        """Return a searched asset first, then answer after inspecting fallback inputs."""
+
+        async def generate(self, spec, budget, directory, images, stage, **options):
+            """Capture runtime handoffs without making external model or rendering calls."""
+            calls.append(options)
+            if len(calls) == 1:
+                return match
+            assert [version.id for version in options["versions"]] == [published.version.id]
+            assert callable(options["on_checkpoint"])
+            options["on_checkpoint"](None)
+            assert options.get("checkpoint") is None
+            assert options["intent"]["skip_sprite_search"]
+            return remotion_runtime.DialogueOutput(answer="重新生成路径已接管")
+
+    job = asyncio.run(published.store.enqueue(
+        published.version.project_id, JobInput(mode="edit", instruction="复用"), published.version.id))
+    published.store.claim()
+    service = remotion_runtime.Runtime(published.store, ReuseHarness(), published.settings)
+    asyncio.run(service._execute(job.id))
+    result = published.store.job(job.id)
+    if importable:
+        assert len(calls) == 1
+        version = next(item for item in published.store.versions(published.version.project_id)
+                       if item.id != published.version.id)
+        assert version.source == "sprite_reuse" and version.reused_sprite_id == summary.sprite_id
+        assert version.id != published.version.id
+    else:
+        assert len(calls) == 2 and result.status == "answered"
+
+
+def test_import_refuses_mismatched_publication_kind(client: TestClient, published, tmp_path, monkeypatch):
+    """目录类型与封存源类型不同则拒绝直接复制，避免导入后分类改变。"""
+    summary = published_sprite(client, published.version.id)
+    publication = sprites.get(summary.sprite_id)
+    publication.kind = pb.SPRITE_KIND_TRANSITION_OVERLAY
+    monkeypatch.setattr(sprites, "get", lambda _: publication)
+    match = remotion_runtime.SpriteMatch(summary.sprite_id, summary.name, "description", 0.01, 0.95,
+                                        str(published.version.id))
+    with pytest.raises(remotion_runtime.Conflict, match="kind differs"):
+        asyncio.run(remotion_runtime.import_published_sprite(match, published.store, tmp_path))
+    assert not list(tmp_path.glob("reuse-*"))
+
+
+def test_reused_sprite_version_records_source_and_id(client: TestClient, published, tmp_path) -> None:
+    """A copied publication becomes a new editable version with its source Sprite recorded."""
+    summary = published_sprite(client, published.version.id)
+    match = remotion_runtime.SpriteMatch(summary.sprite_id, summary.name, "description", 0.01, 0.95, str(published.version.id))
+    candidate, spec, report, directory = asyncio.run(
+        remotion_runtime.import_published_sprite(match, published.store, tmp_path)
+    )
+    job = asyncio.run(published.store.enqueue(
+        published.version.project_id, JobInput(mode="edit", instruction="复用这个效果"), published.version.id,
+    ))
+    published.store.claim()
+    version = published.store.publish(job.id, candidate, spec, report, directory,
+                                      reused_sprite_id=summary.sprite_id)
+    assert version.source == "sprite_reuse"
+    assert version.reused_sprite_id == summary.sprite_id
+    assert version.id != published.version.id
+
+
+def test_published_sprite_without_source_falls_back_to_generation(client: TestClient, published, tmp_path) -> None:
+    """A publication whose source version was deleted cannot bypass current validation."""
+    summary = published_sprite(client, published.version.id)
+    with published.store.transaction() as db:
+        db.execute(versions.delete())
+    match = remotion_runtime.SpriteMatch(summary.sprite_id, summary.name, "description", 0.01, 0.95, str(published.version.id))
+    with pytest.raises(NotFound):
+        asyncio.run(remotion_runtime.import_published_sprite(match, published.store, tmp_path))
 
 
 @pytest.mark.parametrize(("overwrite", "same_work"), [(False, True), (True, True), (True, False)])

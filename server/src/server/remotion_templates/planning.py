@@ -106,10 +106,10 @@ def default_plan(edit: bool) -> Plan:
 
 
 class PlanAction(Contract):
-    """Host-owned control shared by Outer (answer/ask/delegate/plan/stop) and Plan ReAct (step changes)."""
+    """Host-owned control shared by Outer (answer/ask/delegate/plan/reuse/stop) and Plan ReAct (step changes)."""
 
     action: Literal[
-        "answer", "ask", "delegate", "plan", "update_plan", "continue", "advance", "complete", "stop"
+        "answer", "ask", "delegate", "plan", "reuse", "update_plan", "continue", "advance", "complete", "stop"
     ]
     plan: PlanDraft | None = Field(
         default=None,
@@ -119,20 +119,28 @@ class PlanAction(Contract):
     reason: str = Field(default="", max_length=2000)
     answer: Text | None = Field(default=None, description="answer only: the reply to a factual question.")
     questions: list[Text] = Field(default_factory=list, max_length=5, description="ask only: necessary clarification questions.")
+    sprite_ids: list[str] = Field(
+        default_factory=list, max_length=10,
+        description="Outer ask only: retrieved Sprite IDs to offer in order as numbered import options; omit for ordinary questions.",
+    )
 
     @model_validator(mode="after")
     def action_arguments(self):
         """Require exactly the payload consumed by the selected control transition."""
+        if self.sprite_ids and (self.action != "ask" or len(set(self.sprite_ids)) != len(self.sprite_ids)):
+            raise ValueError("sprite_ids requires ask and distinct retrieved Sprite IDs")
         if self.action == "update_plan" and self.plan is None:
             raise ValueError(f"{self.action} requires a plan")
         if self.action != "update_plan" and self.plan is not None:
             # delegate runs the host's standard plan and plan hands the design to the Plan ReAct; a carried plan is ignored.
             raise ValueError("Only update_plan accepts a plan; delegate (standard plan) and plan (Plan ReAct designs it) start it themselves")
-        if self.sprite_id is not None and self.action != "complete":
+        if self.sprite_id is not None and self.action not in {"complete", "reuse"}:
             raise ValueError(
-                f"sprite_id is only valid with action=complete; omit it for {self.action} "
+                f"sprite_id is only valid with action=complete or reuse; omit it for {self.action} "
                 "(Preset IDs are not Sprite IDs)"
             )
+        if self.action == "reuse" and not self.sprite_id:
+            raise ValueError("reuse requires the exact Sprite ID returned by sprite_search")
         if (self.action == "answer") != (self.answer is not None):
             raise ValueError("answer requires the answer text, and only answer accepts it")
         if (self.action == "ask") != bool(self.questions):

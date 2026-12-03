@@ -13,8 +13,9 @@ committed write wakes the open catalog streams (`sprite_events`), so template ed
 from collections.abc import Iterable
 from datetime import UTC, datetime
 from threading import Lock
+from contextlib import contextmanager
 
-from sqlalchemy import JSON, Column, MetaData, SmallInteger, String, Table, UniqueConstraint, delete, select, update
+from sqlalchemy import JSON, Column, MetaData, SmallInteger, String, Table, UniqueConstraint, delete, select, text, update
 from sqlalchemy.dialects.mysql import DATETIME
 
 from ..database import get_engine
@@ -38,6 +39,37 @@ sprites = Table(
 )
 _schema_lock = Lock()
 _ready_engine = None
+_index_lock = Lock()
+
+
+@contextmanager
+def index_lock():
+    """Serialize CLI/background index writes across processes; do not hold publication row locks."""
+    engine = initialize_schema()
+    if engine.dialect.name != "mysql":
+        with _index_lock:
+            yield True
+        return
+    with engine.connect() as connection:
+        acquired = connection.execute(text("SELECT GET_LOCK('imv_sprite_index', 0)")).scalar() == 1
+        try:
+            yield acquired
+        finally:
+            if acquired:
+                connection.execute(text("SELECT RELEASE_LOCK('imv_sprite_index')"))
+
+
+def pages(size: int = 100):
+    """Read bounded keyset pages of source JSON, closing each connection before embedding work."""
+    after = ""
+    while True:
+        with initialize_schema().connect() as connection:
+            rows = connection.execute(select(sprites.c.sprite_id, sprites.c.data)
+                .where(sprites.c.sprite_id > after).order_by(sprites.c.sprite_id).limit(size)).all()
+        if not rows:
+            return
+        yield [(row.sprite_id, row.data) for row in rows]
+        after = rows[-1].sprite_id
 
 
 def initialize_schema():

@@ -142,3 +142,18 @@ def load_settings() -> Settings:
     if not settings.data_dir.is_absolute():
         settings.data_dir = Path(__file__).parent / settings.data_dir
     return settings
+
+
+class SpriteSearchSettings(CommonSettings):
+    """Server-only local model and Chroma settings for published Sprite retrieval."""
+
+    model_config = SettingsConfigDict(env_prefix="IMV_SPRITE_", extra="ignore")
+    chroma_url: str = "http://127.0.0.1:8000"
+    collection: str = "published_sprites_bge_m3_v1"
+    embedding_model: str = "BAAI/bge-m3"
+    embedding_model_path: str = ""
+    description_base_url: str = ""
+    description_model: str = ""
+    description_api_key: SecretStr = SecretStr("")
+    min_similarity_score: float = Field(default=0.7, ge=0, le=1)
+    similarity_score_gap: float = Field(default=0.1, ge=0, le=1)

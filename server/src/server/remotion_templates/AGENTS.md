@@ -17,12 +17,15 @@
 | `effect.save` 的透明度检查、`text_fit`、回看帧、多行字效 | README「Creating a Sprite」 |
 | 三层 ReAct、空转判断、步骤产出、调用参数解析、公开的轮次记录 | README「Loop rounds」 |
 | 资产发布、覆盖、删除、改名、目录 SSE、边界样本、单 Sprite 渲染、叠加预览协议 | README「Sprite assets」 |
+| 已发布 Sprite 的语义索引、Outer 复用判断与当前作品版本导入 | README「Sprite assets」 |
 | 总线叠加渲染：时长、排版预检、准入、执行、性能 | README「Overlay renders for the bus」 |
 | 成功版本诊断接口 | README「Code diagnostics」 |
 | 工具入参、绑定规则、分类必备参数与回执的完整契约 | `docs/remotion-agent-tool-contracts.md` |
 | 视频合成如何使用 Remotion 资产 | `docs/remotion-video-composition.md` |
 
 ## 运行与存储
+
+- Sprite 索引在运行时启动时对账一次，后续由目录变更唤醒；重命名入口也初始化运行时。后台与 CLI 写索引共用 MySQL advisory lock，源目录和向量按页读取；描述完成后再核对源修订，删除向量前再核对当前 MySQL。
 
 - 只按单实例部署：作品、任务、版本、待送达事件与叠加渲染任务在共享 MySQL（8.0 及以上，`tables.py`），租约行 `remotion_instance` 保证同一数据库只有一个实例领取任务；后端不创建 SQLite 或运行锁。
 - Outer 模型窗口由客户端本地会话库保存，终态 `job.updated.context` 与状态同事务送达，客户端落盘后才 ACK，后续消息/重试原样带回；服务端只在活动任务输入及待送达事件中暂存，终态等待最后恢复点写完再交付，ACK/过期清输入、原始请求与事件。入队事务校验作品及最新任务绑定；丢失窗口明确报错，不静默重置。旧 `remotion_conversations` 只供迁移读取，客户端回传后删除旧行，不再写入新窗口。原文、工具参数与顺序保持不变以免存储迁移破坏缓存前缀；窗口长度与任务内缓存策略不变。该窗口中的 Outer 工具回执仅向所属设备交付供模型重放，不作为聊天内容展示；其余私有审计和任务内窗口的公开边界不变。协议需前后端一起升级，详见 README「Storage」。
@@ -70,7 +73,9 @@
 - 工具调用与检查共用 `registry.get_tool`，执行时只在当前层可用的工具中解析。
 - 生成任务默认先按合理的选择做出 Sprite，用户之后再改；真正的歧义允许提问：Outer 的 `ask`、Executor 的 `needs_input` 与 Plan 的 `ask` 都以 `needs_input` 结束任务并保留问题，用户答复后续做同一作品。已委派（或已保存）的任务仍不能以普通回答结束。字效的文字与关键词由模板每次渲染时传入，生成只需要预览用的示例文字，不为这些文案、关键词或其语言追问。
 - Outer 可用 `plan` 动作把任务交给 Plan ReAct 自行设计步骤（宿主不建默认计划）；Plan 在被交付设计、步骤受阻或整批无新观察时唤醒。
+- 新特效可在 Outer 委派前检索已发布 Sprite；Chroma 召回最多十条，按配置的余弦相似度门槛（默认 0.7）与有效第一名分差（默认不超过 0.1）筛选候选。资产查询按候选描述回答，即使当前作品已有版本也允许主动检索；新建需求命中候选时先展示 ID、名称和效果并询问用户选择：原样导入所选资产，或参考候选描述生成新效果。Outer decides whether follow-up requests need retrieval; the host never forces search on delegation or reuse. User choices use prior candidate receipts; import checks only the selected asset ID and source version；用户选择生成时直接进入生成流程，不重复询问。未命中或用户要求新建时继续原生成流程；来源版本已删除或产物缺失时也回退生成；编辑已有作品不自动检索，带参考图的请求跳过检索。
 - Executor 窗口开头的交接消息带上用户需求 `user_intent` 与基线（含源码，`session.task_facts`）；Outer、Plan 的快照把需求放在最前。
+- 只有 Outer 的 `ask` 明确携带 `sprite_ids` 时才生成编号导入选项，按提供的候选 ID 顺序展示；普通澄清不因上下文有检索结果而被替换，Plan 不接受导入选项。
 - 缓存命中靠前缀不变：固定系统规则与工具列表，Executor 窗口只追加，变化快照放窗口之后；超过字节或图片预算才整体压缩，保留需求、当前文件与最新交换。参考图与字体库只在窗口开头读取一次，观察图按路径追加一次。
 - 编辑任务只改用户要求的部分：用 `workspace.edit` 精确替换相关代码或清单，不重排其余源码。历史组合版本先由 `restore_version_files` 静默转为完整组件和 `contract`，保留 Schema、当前默认值、嵌套参数、示例关键词与内容边界，不重跑旧组合器、不改写历史。
 - 新会话的 `line_count` 指定 1～4 个物理行，省略或 null 表示自动；开启双语时仅接受 2/4 行。它约束初始工作区、恢复、组装与保存，不追溯编辑和发布。旧客户端 `two_tier: true` 仍表示两组内容，按生成结果实际是否双语要求两行或四行，不能与显式 `line_count` 同传。
