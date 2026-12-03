@@ -3,6 +3,63 @@
 本项目的版本变更由发布工作流根据 Conventional Commits 自动生成。
 推送正式版本 tag 后，成功发布的版本记录会自动写入此文件。
 
+## [v0.9.23] - 2026-12-03
+### New Features
+- [`511b21a`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/511b21ad595903d7d572bc9a163defb093063371) - **diagnostics**: trace client actions through requests and tasks *(PR [#334](https://github.com/HsiangNianian/IntelligentMixVideo/pull/334) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`ff6db0b`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/ff6db0bb1587c927ccb9d4712eed0e6a4b92320c) - **remotion**: add multiline selection and full-width backdrops *(PR [#339](https://github.com/HsiangNianian/IntelligentMixVideo/pull/339) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`9a12415`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/9a12415822884f6074d3c05bdb5c2db287f802ad) - **playground**: enable material scene and news samples *(PR [#340](https://github.com/HsiangNianian/IntelligentMixVideo/pull/340) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`dee9875`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/dee9875108ab917061e826c8bfb7e85cbfee2911) - **client**: refine layout and update IMV branding *(PR [#342](https://github.com/HsiangNianian/IntelligentMixVideo/pull/342) by [@zjq-yl](https://github.com/zjq-yl))*
+
+### Bug Fixes
+- [`a0ba82a`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/a0ba82abd1cd64d5dff488f6c37b451ab76e0cf1) - **remotion**: refresh GPU sessions after slow host probes *(PR [#330](https://github.com/HsiangNianian/IntelligentMixVideo/pull/330) by [@IT-coder-Yy](https://github.com/IT-coder-Yy))*
+- [`e98b391`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/e98b39175a3c6ff037590fd9af75597bbb7954ac) - **templates**: backfill complete one-second covers in the client *(PR [#331](https://github.com/HsiangNianian/IntelligentMixVideo/pull/331) by [@IT-coder-Yy](https://github.com/IT-coder-Yy))*
+- [`f794f90`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/f794f909a22f055e0d46cec8cf61c933f7234f98) - **client**: recover desktop updates and resolve drafts before download *(PR [#332](https://github.com/HsiangNianian/IntelligentMixVideo/pull/332) by [@IT-coder-Yy](https://github.com/IT-coder-Yy))*
+- [`5c5762f`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/5c5762f63cdb377c11ca29600201d86e1cfd1d5b) - **composition**: place standard-mode materials by the matcher's playback interval *(PR [#336](https://github.com/HsiangNianian/IntelligentMixVideo/pull/336) by [@HsiangNianian](https://github.com/HsiangNianian))*
+  - *fixes issue [#335](https://github.com/HsiangNianian/IntelligentMixVideo/issues/335) opened by [@HsiangNianian](https://github.com/HsiangNianian)*
+- [`f7dadf7`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/f7dadf791f0440996aa184bf9bb918e63d4ea15c) - **composition**: 同屏字幕在素材区间边界处切开（[#336](https://github.com/HsiangNianian/IntelligentMixVideo/pull/336) 评审跟进） *(PR [#337](https://github.com/HsiangNianian/IntelligentMixVideo/pull/337) by [@HsiangNianian](https://github.com/HsiangNianian))*
+- [`7efeeeb`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/7efeeeb2151b519024a0793189c4d350a0d99791) - **remotion**: fix multiline cue-hold validation and tighten agent rules *(PR [#341](https://github.com/HsiangNianian/IntelligentMixVideo/pull/341) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`6b92abe`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/6b92abe4c6ea92b2d254142b68310df76a0e8527) - **release**: resolve MSI desktop names without cross-component references *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+
+### Performance Improvements
+- [`802e53b`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/802e53bf7d9a364e4610bfa48553eecc6bd50f08) - **remotion**: deduplicate validation workers, fix batched image_inspect, and harden provider transport *(PR [#344](https://github.com/HsiangNianian/IntelligentMixVideo/pull/344) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+
+### Documentation Changes
+- [`b36d6b8`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/b36d6b88693ac0d72313772b7a3049d3871812e9) - update CHANGELOG.md for v0.9.22 [skip ci] *(commit by [@github-actions[bot]](https://github.com/apps/github-actions))*
+
+### Chores
+- [`135a3ae`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/135a3ae83dd5b02dba458cd63eef672ea72a0cee) - **release**: merge main into the v0.9.23 release branch *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`fccfcd4`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/fccfcd4635d68ab6eeb9a850034f34158fa59fa0) - **release**: prepare v0.9.23 *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`44b52ca`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/44b52ca4d6f74d913596d4b4a417e1d8f89f092a) - **release**: promote dev to main for v0.9.23 *(PR [#345](https://github.com/HsiangNianian/IntelligentMixVideo/pull/345) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+
+### Other Changes
+- [`1e76ff4`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/1e76ff4e937420fc96a1e232411673a7b3cb7fa4) - [ImgBot] Optimize images
+
+*Total -- 2,357.72kb -> 2,179.10kb (7.58%)
+
+/client/src/features/templates/font-previews/Alibaba PuHuiTi.png -- 5.36kb -> 2.66kb (50.38%)
+/client/src/features/templates/font-previews/HappyZcool-2016.png -- 6.73kb -> 3.46kb (48.67%)
+/client/src/features/templates/font-previews/FZKai-Z03S.png -- 6.80kb -> 3.51kb (48.32%)
+/client/src/features/templates/font-previews/FZHei-B01S.png -- 6.03kb -> 3.13kb (48.01%)
+/client/src/features/templates/font-previews/FZFangSong-Z02S.png -- 7.64kb -> 4.01kb (47.49%)
+/client/src/features/templates/font-previews/Source Han Sans CN.png -- 4.48kb -> 2.42kb (46.12%)
+/client/src/features/templates/font-previews/FZShuSong-Z01S.png -- 6.34kb -> 3.42kb (46.08%)
+/client/src/features/templates/font-previews/Microsoft YaHei.png -- 5.41kb -> 2.94kb (45.57%)
+/client/src/features/templates/font-previews/Source Han Serif CN.png -- 4.99kb -> 2.72kb (45.37%)
+/client/src/features/templates/font-previews/KaiTi.png -- 3.05kb -> 1.73kb (43.27%)
+/client/src/features/templates/font-previews/SimSun.png -- 2.64kb -> 1.56kb (40.93%)
+/docs/images/template-management/edit.png -- 137.84kb -> 114.03kb (17.27%)
+/docs/images/remotion-local-video-picker.png -- 24.10kb -> 19.98kb (17.11%)
+/docs/images/template-management/delete.png -- 119.49kb -> 100.70kb (15.73%)
+/docs/images/remotion-video-composition/composition-example-1.png -- 752.78kb -> 711.71kb (5.46%)
+/docs/images/remotion-video-composition/composition-example-2.png -- 790.41kb -> 749.55kb (5.17%)
+/docs/images/template-management/home.png -- 395.41kb -> 375.34kb (5.07%)
+/docs/images/remotion-local-preview.png -- 78.23kb -> 76.22kb (2.57%)
+
+Signed-off-by: ImgBotApp <ImgBotHelp@gmail.com> *(commit by [@ImgBotApp](https://github.com/ImgBotApp))*
+- [`66a3c01`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/66a3c019fff4709c1d5cc0f227f68ecb6df06488) - Merge pull request [#324](https://github.com/HsiangNianian/IntelligentMixVideo/pull/324) from HsiangNianian/imgbot
+
+[ImgBot] Optimize images *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+
 ## [v0.9.22] - 2026-11-18
 ### BREAKING CHANGES
 - due to [`651a0e3`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/651a0e37efe9f8e7cc488c25638decbcac5e0668) - localize private state and share accepted sources *(PR [#326](https://github.com/HsiangNianian/IntelligentMixVideo/pull/326) by [@YUZHEthefool](https://github.com/YUZHEthefool))*:
@@ -1993,3 +2050,5 @@ feat(client): 在模板工作区页头添加时钟 *(commit by [@HsiangNianian](
 [v0.9.21]: https://github.com/HsiangNianian/IntelligentMixVideo/compare/v0.9.20...v0.9.21
 
 [v0.9.22]: https://github.com/HsiangNianian/IntelligentMixVideo/compare/v0.9.21...v0.9.22
+
+[v0.9.23]: https://github.com/HsiangNianian/IntelligentMixVideo/compare/v0.9.22...v0.9.23
