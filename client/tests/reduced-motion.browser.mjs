@@ -13,7 +13,7 @@ try {
   await page.route((target) => target.pathname.startsWith("/api/settings/"), (route) => route.fulfill({ json: [] }));
   await page.route((target) => target.pathname === "/template", (route) => route.fulfill({ status: 503, json: { detail: "离线" } }));
   await page.goto(url);
-  await page.getByRole("button", { name: "设置" }).click();
+  await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "设置", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await dialog.waitFor();
   // 展开动画仍存在但时长压缩到 0.01ms 以内，不再出现 200ms 的缩放淡入。
