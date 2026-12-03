@@ -166,7 +166,7 @@ def test_a_sample_that_fits_no_shape_or_misses_a_switch_is_refused(requested, ch
 @needs_bundler
 def test_four_line_non_bilingual_title_assembles_without_bilingual_fields_and_round_trips():
     """非双语四行标题支持四行独立颜色/字体/行起点与全宽底条布局，不混入双语的 textEn、translationGap 或强制配对起点。"""
-    from server.remotion_templates.agent import EXECUTOR_RULES
+    from server.remotion_templates.agent import EXECUTOR_RULES, OUTER_RULES
     from server.remotion_templates.categories import category_problems
     from server.remotion_templates.tools.effect_tools import _long_text
 
@@ -208,6 +208,8 @@ def test_four_line_non_bilingual_title_assembles_without_bilingual_fields_and_ro
     again, again_notes = build(restore_files(draft, values), set())
     assert again_notes == [] and again.default_parameters == values
     assert "1 to 4 non-empty lines" in EXECUTOR_RULES and "x: 0, width: 1080" in EXECUTOR_RULES
+    assert "still effect" in OUTER_RULES and "translucent band" in OUTER_RULES
+    assert "edge-to-edge full-width band" in EXECUTOR_RULES and "batch workspace_write/workspace_edit and effect_save" in EXECUTOR_RULES
 
 
 def test_manifest_errors_name_the_json_position_or_the_field():
@@ -765,6 +767,43 @@ def test_a_refused_completion_can_resume_save_and_publish_the_current_files(monk
     assert harness.published == [result["published"]]
     assert run.session.saved_sprites[result["published"]].default_parameters["color"] == "#FF0000"
     assert run.session.saved_hash == run.session.workspace_hash()
+
+
+@needs_bundler
+@pytest.mark.parametrize(("mutation", "arguments"), [
+    ("workspace_edit", {"path": MANIFEST, "edits": [{"old_str": "#000000_MISSING", "new_str": "#FF0000"}]}),
+    ("workspace_write", {"path": MANIFEST, "content": "{invalid json"}),
+], ids=["failed-edit", "failed-write"])
+def test_failed_workspace_mutation_stops_batched_effect_save_and_prevents_stale_publish(monkeypatch, tmp_path, mutation, arguments):
+    """同批中 workspace_edit/workspace_write 失败时，后续 effect_save 不执行（返回 NOT_EXECUTED），不能保存旧工作区或让 step_done 发布过期效果；修复后同批写入并保存可正常发布。"""
+    bad_batch = AssistantMessage(tool_calls=[
+        {"id": "bad-mut", "type": "function", "function": {"name": mutation, "arguments": json.dumps(arguments)}},
+        {"id": "skip-save", "type": "function", "function": {"name": "effect_save", "arguments": "{}"}},
+    ])
+    good_batch = AssistantMessage(tool_calls=[
+        {"id": "good-edit", "type": "function", "function": {"name": "workspace_edit", "arguments": json.dumps({"path": MANIFEST, "edits": [{"old_str": "#FFFFFF", "new_str": "#FF0000"}]})}},
+        {"id": "real-save", "type": "function", "function": {"name": "effect_save", "arguments": "{}"}},
+    ])
+    run, harness, budget = free_run(monkeypatch, tmp_path, [
+        call("outer", "tools_plan_execute", {"action": "delegate"}),
+        bad_batch,
+        report("premature-done"),
+        good_batch,
+        report("final-done"),
+    ])
+    recorded_rounds: list[dict] = []
+    budget.audit_path = tmp_path / "audit.jsonl"
+    budget.on_round = recorded_rounds.append
+    result = asyncio.run(run.plan_execute())
+    events = [json.loads(line) for line in budget.audit_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    skipped = [item for item in events if item.get("event") == "tool_result" and item.get("call_id") == "skip-save"]
+    assert len(skipped) == 1 and skipped[0]["result"]["ok"] is False and skipped[0]["result"]["error"]["code"] == "NOT_EXECUTED"
+    assert any(item["tool"] == "effect.save" and item["error_code"] == "NOT_EXECUTED" for r in recorded_rounds for item in r["calls"])
+    premature = [item for item in events if item.get("event") == "tool_result" and item.get("call_id") == "premature-done"]
+    assert len(premature) == 1 and premature[0]["result"]["ok"] is False and "no effect_save succeeded" in premature[0]["result"]["error"]["message"]
+    assert harness.published == [result["published"]]
+    assert len(run.session.saved_sprites) == 1
+    assert run.session.saved_sprites[result["published"]].default_parameters["color"] == "#FF0000"
 
 
 @needs_bundler

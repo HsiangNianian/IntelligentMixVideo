@@ -82,7 +82,14 @@ all historical versions open through `restore_version_files` in the same task-lo
   completion and automatic completion at the tool limit; an exhausted task with unsaved edits fails instead of delivering
   an older candidate. Steps with the `effect` module can supply `steps.<id>.outputs.sprite` to later steps.
   A step the Plan layer designs without the effect module
-  is done when `validate.check` passed on the files as they stand. Outer gets low-detail images. Once a candidate is saved, `needs_input` and `ask` are refused through both tool calls and text-protocol replies:
+  is done when `validate.check` passed on the files as they stand. Outer gets low-detail images and relays the user's
+  intent without inventing unrequested motion, staggered timing or keyword highlighting (requests that name no motion
+  stay still) or guessing fine visual details; it separates the underlying video scene from text-attached translucent
+  or full-width backdrops, while Executor inspects full-resolution references for text backdrops (using `x: 0, width:
+  1080` when a band spans the canvas width, with horizontal text padding inside `Effect.tsx`). Executor may batch
+  `workspace.write`/`workspace.edit` directly with `effect.save` when extra preview frames are not needed; if a
+  workspace write or edit fails inside a batch, the host stops subsequent valid tool calls in that batch with
+  `NOT_EXECUTED` so `effect.save` cannot save stale workspace contents. Once a candidate is saved, `needs_input` and `ask` are refused through both tool calls and text-protocol replies:
   the last step's `tools_report_step` carries `choices` and `suggestions`, stored as `GenerationJob.reply` and shown
   as the assistant message (suggestions as options) instead of the fixed success text.
 - **Prefix cache.** Model providers bill cached input far lower, and a cache hit needs an identical prefix, so every

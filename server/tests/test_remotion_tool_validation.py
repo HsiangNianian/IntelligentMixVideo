@@ -1,4 +1,14 @@
-"""Offline tests for PR76 validation report semantics using a fake sandbox worker."""
+"""Tests for PR76 Remotion tool validation: offline report-semantics checks with FakeRenderer,
+real-worker Node/TypeScript compile checks, and optional Linux sandboxed browser integration tests.
+
+Run offline and Node worker tests from ``server/``:
+    uv run --locked pytest tests/test_remotion_tool_validation.py -v
+
+Enable Linux real-browser integration tests (requires locked ``server/src/server/remotion/node_modules``,
+``bwrap``/``prlimit``/``taskset``, and a Chrome/Chromium binary):
+    IMV_TEST_RENDERER=1 IMV_BROWSER_EXECUTABLE=/opt/google/chrome/chrome \\
+        uv run --locked pytest tests/test_remotion_tool_validation.py -v
+"""
 
 import asyncio
 import json
@@ -1016,7 +1026,10 @@ export default function Title(props: { text: string; fontSize: number }) {
 """
 
 
-def browser_text_validate(tmp_path: Path, code: str, max_length: int, *, minimum: int = 24, defaults: dict | None = None, extra: dict | None = None):
+def browser_text_validate(
+    tmp_path: Path, code: str, max_length: int, *, minimum: int = 24, defaults: dict | None = None,
+    extra: dict | None = None, text_fit_parameters: dict[str, bool] | None = None,
+):
     """Mount a text effect with the generation-path measurements in the real sandboxed browser; ``extra`` adds properties."""
     settings = Settings(_env_file=None, data_dir=tmp_path, **BROWSER)
     properties = {"text": {"type": "string", "minLength": 1, "maxLength": max_length}, "fontSize": {"type": "number", "minimum": minimum, "maximum": 240}, **(extra or {})}
@@ -1032,7 +1045,7 @@ def browser_text_validate(tmp_path: Path, code: str, max_length: int, *, minimum
     )
     validator = ToolValidator(Renderer(settings), tmp_path)
     request = RenderValidationInput(component=component_, duration_frames=30)
-    return asyncio.run(validator.validate_render(request, transparency=True, text_fit=True))
+    return asyncio.run(validator.validate_render(request, transparency=True, text_fit=True, text_fit_parameters=text_fit_parameters))
 
 
 @needs_node
@@ -1184,6 +1197,37 @@ def test_real_browser_measures_every_line_of_a_multi_line_text(tmp_path, code, p
     assert (check.status == "passed") is passed, check.message
     assert reason in check.message
     assert not passed or "over 2 lines" in check.message
+
+
+# 倒置的 cue/hold：后续行尚未出现前把第一行隐藏掉，用于确认 3/4 行字效下 cueHoldProblem 真正执行并拦截。
+HIDDEN_HOLD_MULTI_LINE_TEXT = MULTI_LINE_TEXT.replace(
+    "opacity: frame >= (props.lineStartFrames[index] ?? Infinity) ? 1 : 0",
+    "opacity: index === 0 ? (frame >= (props.lineStartFrames[1] ?? Infinity) ? 1 : 0) : (frame >= (props.lineStartFrames[index] ?? Infinity) ? 1 : 0)",
+)
+
+
+# 场景：3/4 行非双语自由组件字效（text_fit_parameters={}）进入 cueHoldProblem 时，lineStartFrames 必须按实际行数填充，
+# 否则会被参数 Schema 的 minItems 拒绝并误报成 VALIDATION_UNAVAILABLE；同时仍能拦截等待期间隐藏第一行的错误写法。
+@needs_node
+@needs_browser
+@pytest.mark.parametrize(("line_count", "code", "passed"), [
+    (3, MULTI_LINE_TEXT, True),
+    (4, MULTI_LINE_TEXT, True),
+    (4, HIDDEN_HOLD_MULTI_LINE_TEXT, False),
+], ids=["3-lines-pass", "4-lines-pass", "4-lines-hidden-hold-fail"])
+def test_real_browser_runs_cue_hold_check_for_three_and_four_line_texts(tmp_path, line_count, code, passed):
+    """3/4 行非双语字效传入 text_fit_parameters={} 时按实际行数填充 lineStartFrames，正常写法通过、等待期隐藏首行被拒。"""
+    sample_lines = ["第一行示例", "第二行示例", "第三行示例", "第四行示例"][:line_count]
+    schema = {"lineStartFrames": {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 3600}, "minItems": line_count, "maxItems": line_count}}
+    defaults = {"text": "\n".join(sample_lines), "fontSize": 72, "lineStartFrames": [index * 5 for index in range(line_count)]}
+    report = browser_text_validate(tmp_path, code, 100, defaults=defaults, extra=schema, text_fit_parameters={})
+    check = next(item for item in report.checks if item.name == "text_fit")
+    assert (check.status == "passed") is passed, check.message
+    if passed:
+        assert f"over {line_count} lines" in check.message
+    else:
+        assert "With every later line starting on the last frame" in check.message
+        assert "not shown in full around frame" in check.message
 
 
 # 双栏字效：每栏按 fontSize × line{i}SizeRatio 渲染，上栏是小字引导语。
