@@ -497,7 +497,7 @@ class ImageInspectInput(ContractModel):
 
 
 class ImageInspectOutput(ContractModel):
-    """裁出的局部在随后观察消息内的序号（固定为 1）、像素尺寸，以及原图尺寸。"""
+    """裁出的局部在随后观察消息内从 1 开始的序号（同批多次裁剪按顺序递增）、像素尺寸，以及原图尺寸。"""
 
     image: PositiveInteger
     width: PositiveInteger

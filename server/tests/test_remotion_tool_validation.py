@@ -105,6 +105,59 @@ def test_render_validation_runs_named_scripts_and_preserves_composition(tmp_path
     assert report.tests[0].assertions[0].passed is True
 
 
+def test_validate_render_runs_single_worker_and_caches_repeated_code_checks(tmp_path):
+    """validate_render 只启动一次 mode=render worker（不再先跑一遍重复的 mode=code），能直接透传源码阶段失败，且 validate_code 按内容缓存。"""
+    modes: list[str] = []
+
+    class RecordingRenderer(FakeRenderer):
+        """Record every worker invocation mode and optionally fail source_policy in render mode."""
+
+        def __init__(self, *, fail_code: bool = False):
+            """Toggle whether mode=render stops early at source_policy."""
+            self.fail_code = fail_code
+
+        async def run_worker(self, directory: Path, *, worker: str, timeout_seconds=None):
+            """Record mode and return either normal report or an early source_policy failure."""
+            payload_req = json.loads((directory / "request.json").read_text())
+            modes.append(payload_req["mode"])
+            if self.fail_code:
+                return {
+                    "passed": False,
+                    "checks": [{"name": "source_policy", "status": "failed", "message": "Import not permitted: node:fs"}],
+                    "diagnostics": [{"source": "contract", "severity": "error", "message": "Import not permitted: node:fs"}],
+                }
+            return await super().run_worker(directory, worker=worker, timeout_seconds=timeout_seconds)
+
+    validator = ToolValidator(RecordingRenderer(), tmp_path)
+    report = asyncio.run(validator.validate_render(RenderValidationInput(component=component(), duration_frames=30, tests=[])))
+    assert report.passed is True and modes == ["render"]
+    # 同一组件随后调用 validate_code 直接命中缓存，不额外启动 worker。
+    cached = asyncio.run(validator.validate_code(component()))
+    assert cached.passed is True and modes == ["render"]
+
+    modes.clear()
+    failing = ToolValidator(RecordingRenderer(fail_code=True), tmp_path)
+    failed = asyncio.run(failing.validate_render(RenderValidationInput(
+        component=component(), duration_frames=30,
+        tests=[TestScript(name="title", code="export default async function run(ctx) { ctx.assert(true, 'ok'); }")],
+    )))
+    assert failed.passed is False and modes == ["render"]
+    assert failed.code_validation.passed is False
+    assert any("Import not permitted: node:fs" in d.message for d in failed.code_validation.diagnostics)
+    assert [c.status for c in failed.checks] == ["failed", "not_run", "not_run", "not_run"]
+    assert failed.tests[0].status == "not_run" and failed.custom_tests_executed == 0
+
+
+def test_invalid_merged_parameters_report_code_validation_as_not_run(tmp_path):
+    """合并参数未通过 Schema 校验提前返回时，不得把未运行的代码校验误报为 passed。"""
+    request = RenderValidationInput(component=component(), duration_frames=30, parameters={"title": 3}, tests=[])
+    report = asyncio.run(ToolValidator(FakeRenderer(), tmp_path).validate_render(request))
+    assert report.passed is False
+    assert report.code_validation.passed is False
+    status = {item.name: item.status for item in report.checks}
+    assert status == {"code_contract": "not_run", "parameters": "failed", "default_render": "not_run", "configured_render": "not_run"}
+
+
 def test_invalid_defaults_stop_custom_tests(tmp_path):
     """Schema-invalid defaults fail parameters and mark scripts not_run."""
     invalid = component().model_copy(update={"default_parameters": {"title": 3}})

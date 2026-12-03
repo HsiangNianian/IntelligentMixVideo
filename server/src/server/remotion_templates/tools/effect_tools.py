@@ -348,7 +348,12 @@ class EffectTools:
         path = self.directory / "inspect" / f"{uuid4().hex}.png"
         path.parent.mkdir(parents=True, exist_ok=True)
         region.save(path)
-        self.observations = [(path, f"reference image {request.image}, region x {request.x:g} y {request.y:g} width {request.width:g} height {request.height:g}")]
+        entry = (path, f"reference image {request.image}, region x {request.x:g} y {request.y:g} width {request.width:g} height {request.height:g}")
+        # Keep earlier unshown crops from the same batch instead of overwriting them before the model sees them.
+        if self.observations_fresh and self.pending_sheet is None:
+            self.observations = [*self.observations, entry]
+        else:
+            self.observations = [entry]
         self.observations_fresh = True
         self.pending_sheet = None
-        return ImageInspectOutput(image=1, width=region.width, height=region.height, source_width=width, source_height=height)
+        return ImageInspectOutput(image=len(self.observations), width=region.width, height=region.height, source_width=width, source_height=height)

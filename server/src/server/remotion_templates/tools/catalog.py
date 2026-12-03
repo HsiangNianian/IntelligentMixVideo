@@ -210,7 +210,7 @@ async def library_read(owner, request: SourceReadInput) -> ToolResult[WorkspaceF
 
 @tool(
     "image.inspect",
-    constraints=["Crops a region of a reference image (fractions of its width and height) and enlarges it as image 1 of the next observation message."],
+    constraints=["Crops a region of a reference image (fractions of its width and height) and appends it to the next observation message, returning its 1-based image number."],
     side_effects=["local reference image read and PNG write"],
     error_codes=["INVALID_ARGUMENT", "IMAGE_DECODE_FAILED"],
     examples=[{"input": {"image": 1, "x": 0.1, "y": 0.6, "width": 0.8, "height": 0.2}, "output": {"ok": True, "data": {"image": 1, "width": 1024, "height": 256, "source_width": 1080, "source_height": 1920}}}],
