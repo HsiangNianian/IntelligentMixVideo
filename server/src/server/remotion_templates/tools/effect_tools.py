@@ -75,6 +75,8 @@ class EffectTools:
     """
 
     files: dict[str, str]
+    # The initial physical line choice, released once editing an accepted version.
+    requested_lines: int | None
     # This work's versions by number, as (spec, candidate), for restoring any earlier version on demand.
     versions: dict[int, tuple]
     # Images the latest image-producing tool returned, attached to the next Executor turns as (path, label).
@@ -158,7 +160,8 @@ class EffectTools:
             trusted = [None, *(text_fit_parameters(spec.sprite) for spec in accepted if spec is not None)]
             if manifest.contract.text_fit_parameters not in trusted:
                 raise ToolFault("INVALID_ARGUMENT", "contract.text_fit_parameters is host-owned: preserve the accepted version's layout check.", field="/contract/text_fit_parameters")
-        return await asyncio.to_thread(assemble, files, fonts=self._fonts(), requested=set(self.requested), duration=duration or self._duration())
+        return await asyncio.to_thread(assemble, files, fonts=self._fonts(), requested=set(self.requested), duration=duration or self._duration(),
+                                       requested_lines=self.requested_lines)
 
     async def _gate(self, draft: SpriteDraft, notes: list[str], capture=None) -> tuple[list[EffectProblem], SpriteDraft | None]:
         """Return blocking problems or the stored Sprite; append advisory parameter-sampling messages to ``notes``."""
@@ -180,7 +183,7 @@ class EffectTools:
                 if isinstance(definition := properties.get(name), dict) and definition.get("type") == "string" and "enum" not in definition
             }}}
         missing = category_problems(draft.kind, schema, {item.name for item in draft.bindings}, draft.default_parameters,
-                                    fonts=set(fonts), requested=set(self.requested), allow_disabled_keyword_effect=True)
+                                    fonts=set(fonts), requested=set(self.requested), allow_disabled_keyword_effect=True, requested_lines=self.requested_lines)
         if missing:
             hint = ("Edit contract.parameter_schema and contract.default_parameters in effect.json, preserving the existing controls."
                     if (draft.effect or {}).get("contract") else
@@ -345,7 +348,12 @@ class EffectTools:
         path = self.directory / "inspect" / f"{uuid4().hex}.png"
         path.parent.mkdir(parents=True, exist_ok=True)
         region.save(path)
-        self.observations = [(path, f"reference image {request.image}, region x {request.x:g} y {request.y:g} width {request.width:g} height {request.height:g}")]
+        entry = (path, f"reference image {request.image}, region x {request.x:g} y {request.y:g} width {request.width:g} height {request.height:g}")
+        # Keep earlier unshown crops from the same batch instead of overwriting them before the model sees them.
+        if self.observations_fresh and self.pending_sheet is None:
+            self.observations = [*self.observations, entry]
+        else:
+            self.observations = [entry]
         self.observations_fresh = True
         self.pending_sheet = None
-        return ImageInspectOutput(image=1, width=region.width, height=region.height, source_width=width, source_height=height)
+        return ImageInspectOutput(image=len(self.observations), width=region.width, height=region.height, source_width=width, source_height=height)

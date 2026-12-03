@@ -31,6 +31,7 @@ from ..remotion_templates.sprite_router import sprite_runtime
 from ..remotion_templates.render_resources import RenderCapacityTimeout
 from . import execution_log
 from .errors import CompositionError
+from .playback import material_intervals
 from .schema import CompositionRequest, Segment
 from .settings import ZosSettings
 from .text_events import bilingual_blocks, subtitle_blocks, subtitle_events
@@ -165,17 +166,16 @@ def plan(data: dict, max_seconds: float, *, timeline: dict | None = None, transi
     layout = SplitScreen.model_validate(template["split_screen"]) if request.composition_mode == "standard" and (template.get("split_screen") or {}).get("enabled") else None
     intervals = []
     if layout and not (layout.layout == "circle" and not data.get("avatar_opening")):
-        matched_ids = {item["segment_id"] for item in data.get("matches", []) if item.get("matched_candidate_url")}
-        for segment in segments:
-            if segment.segment_id in matched_ids:
-                a, b = to_frames(segment.start_time, fps), to_frames(segment.end_time, fps)
-                a = max(a, to_frames((data.get("avatar_opening") or {}).get("duration", 0), fps))
-                if a >= b:
-                    continue
-                if intervals and intervals[-1][1] == a:
-                    intervals[-1] = (intervals[-1][0], b)
-                else:
-                    intervals.append((a, b))
+        # 与 IMS 时间线一致，同屏区间跟随素材播放区间。
+        for start, end in material_intervals(data.get("matches", []), duration).values():
+            a, b = to_frames(start, fps), to_frames(end, fps)
+            a = max(a, to_frames((data.get("avatar_opening") or {}).get("duration", 0), fps))
+            if a >= b:
+                continue
+            if intervals and intervals[-1][1] == a:
+                intervals[-1] = (intervals[-1][0], b)
+            else:
+                intervals.append((a, b))
     english_subtitle = any(track.get("target") == "subtitle" and track.get("language") == "en" and track.get("enabled", True)
                            for track in template.get("tracks", []))
     # 双语字效（双语字幕）自己显示中英两种语言，它所作用对象的英文字效不再单独渲染，否则英文会出现两次。

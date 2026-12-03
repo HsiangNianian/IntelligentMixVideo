@@ -59,7 +59,7 @@ def _record(row) -> dict:
 
 
 def create(request: dict, output: dict, callback_base_url: str | None = None, raw_request: dict | None = None, *, task_id: str | None = None, prepared: dict | None = None) -> dict:
-    """事务保存请求的基础地址供后台生成回调 URL；旧任务可缺省，重复 POST 使用新 ID。"""
+    """事务保存请求及准备快照；指定 ID 由主键约束唯一性，未指定时分配新 ID。"""
     now = datetime.now(BEIJING)
     record = dict(
         task_id=task_id or str(uuid4()), status="queued", stage="queued", version=0,

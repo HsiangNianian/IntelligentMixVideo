@@ -1,12 +1,74 @@
 /** 验证固定 PNG 地址、版本重新读取及内存重传。运行 bun run test tests/template-cover.test.tsx。 */
-import { expect, mock, test } from "bun:test";
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { act, render, waitFor } from "@testing-library/react";
 import { Tooltip } from "radix-ui";
 import { TemplateCard, TemplateCover } from "@/components/studio/home/TemplateCard";
+import { TemplateCollection } from "@/features/templates/TemplateHome";
 import { hasCoverBlob, publishCover, readTemplateCover } from "@/features/templates/api";
-import { prepareCoverFrame } from "@/features/templates/coverCapture";
+import { captureCoverFrame } from "@/features/templates/coverCapture";
 import { fetchMock } from "./setup";
 import { savedTemplate, templateSummary } from "./fixtures";
+
+const originalObserver = globalThis.IntersectionObserver;
+afterEach(() => { globalThis.IntersectionObserver = originalObserver; });
+
+// 场景：连续网格仅下载临近视口的封面，离开后释放 URL，迟到响应不恢复图片；返回复用下载缓存。
+test("连续网格按可见性加载和释放封面", async () => {
+  const observers: { callback: IntersectionObserverCallback; element?: Element; disconnected: boolean }[] = [];
+  /** 手动驱动每张封面的可见性，并记录卸载是否清理观察者。 */
+  globalThis.IntersectionObserver = class {
+    private entry: (typeof observers)[number];
+    constructor(callback: IntersectionObserverCallback) { this.entry = { callback, disconnected: false }; observers.push(this.entry); }
+    observe(element: Element) { this.entry.element = element; }
+    disconnect() { this.entry.disconnected = true; }
+  } as unknown as typeof IntersectionObserver;
+  const created = spyOn(URL, "createObjectURL");
+  const revoked = spyOn(URL, "revokeObjectURL");
+  const templates = Array.from({ length: 36 }, (_, index) => ({ ...templateSummary(savedTemplate()),
+    template_id: `lazy-${index}`, name: `滚动 ${index}`,
+    cover: { url: "https://images.test/lazy.png", source: "builtin", revision: "a", publishedRevision: "a" },
+  }));
+  const collection = { templates, loading: false, error: "", refresh() {} };
+  const props = { collection, query: "滚动", onCreate() {}, onSelect() {} };
+  const view = render(<TemplateCollection {...props} />);
+  expect(fetchMock).not.toHaveBeenCalled();
+  expect(observers).toHaveLength(36);
+  /** 只推进指定卡片的可见性，避免把所有卡片当成同时进入视口。 */
+  const intersect = (index: number, visible: boolean) => act(async () => observers[index].callback([
+    { isIntersecting: visible, target: observers[index].element } as IntersectionObserverEntry,
+  ], {} as IntersectionObserver));
+  fetchMock.mockResolvedValueOnce(new Response("first PNG"));
+  await intersect(0, true);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  const firstUrl = view.container.querySelector("img")!.src;
+  await intersect(0, false);
+  expect(view.container.querySelector("img")).toBeNull();
+  expect(revoked).toHaveBeenCalledWith(firstUrl);
+  await intersect(0, true);
+  expect(view.container.querySelector("img")).toBeTruthy();
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+
+  let finish!: (value: Response) => void;
+  fetchMock.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }));
+  await intersect(1, true);
+  await intersect(1, false);
+  const count = created.mock.calls.length;
+  await act(async () => finish(new Response("late PNG")));
+  expect(created).toHaveBeenCalledTimes(count);
+
+  await intersect(0, false);
+  view.rerender(<TemplateCollection {...props} collection={{ ...collection, templates: templates.map(item => ({
+    ...item, cover: { ...item.cover, revision: "b", publishedRevision: "b" },
+  })) }} />);
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+  fetchMock.mockResolvedValueOnce(new Response("new PNG"));
+  await intersect(0, true);
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+  expect(view.container.querySelector("img")).toBeTruthy();
+  view.unmount();
+  expect(observers.every(entry => entry.disconnected)).toBe(true);
+  expect(revoked.mock.calls).toHaveLength(created.mock.calls.length);
+});
 
 // 模拟 SDK 报告定位完成后逐层绘制。前一帧及仅画完一层都不能放行截图。
 test("预览已到一秒仍须等同一次绘制中的标题和字幕", async () => {
@@ -20,16 +82,31 @@ test("预览已到一秒仍须等同一次绘制中的标题和字幕", async ()
   const clear = mock(() => {}), draw = mock(() => {});
   const ctx = { clearRect: clear, drawImage: draw };
   Object.defineProperty(canvas, "getContext", { value: () => ctx });
-  let finished = false;
-  const seeking = prepareCoverFrame(frame, seconds => { frame.parentElement!.dataset.coverTime = String(seconds); })
-    .then(() => { finished = true; });
+  const snapshot = mock(async () => "PNG");
+  const seeking = captureCoverFrame(frame, seconds => { frame.parentElement!.dataset.coverTime = String(seconds); }, snapshot);
   await waitFor(() => expect(frame.parentElement!.dataset.coverTime).toBe("1"));
   ctx.drawImage(); ctx.clearRect(); ctx.drawImage();
-  await new Promise(done => setTimeout(done, 100));
-  expect(finished).toBe(false);
-  ctx.drawImage(); await seeking;
+  // 冷启动超过 60 秒，只有第二层的实际位图到达后才能返回 PNG。
+  const clock = spyOn(performance, "now").mockReturnValue(performance.now() + 65_000);
+  try {
+    await new Promise(done => setTimeout(done, 100));
+    expect(snapshot).not.toHaveBeenCalled();
+    ctx.drawImage();
+    expect(await seeking).toBe("PNG");
+  } finally { clock.mockRestore(); }
   expect(ctx.drawImage).toBe(draw);
   expect(ctx.clearRect).toBe(clear);
+});
+
+// 操作系统异步读取 WebView；在此期间时间线变动，刚返回的图片不能发布。
+test("原生快照返回时仍须位于完整的目标帧", async () => {
+  const view = render(<div data-cover-ready="true" data-cover-time="0" data-cover-text-layers="0" data-cover-layers="0"><div /></div>);
+  const stage = view.container.firstElementChild as HTMLElement;
+  const frame = stage.firstElementChild as HTMLElement;
+  await expect(captureCoverFrame(frame, t => { stage.dataset.coverTime = String(t); }, async () => {
+    stage.dataset.coverTime = "0";
+    return "过期 PNG";
+  })).rejects.toThrow("截图期间预览已变化");
 });
 
 // 服务端重建旧包失败时可能继续提供旧播放器；它已经画好的参数不能充当封面帧回执。
@@ -38,7 +115,7 @@ test("旧字效宿主无法确认定位时保留旧封面", async () => {
     <div className="template-preview-frame"><iframe sandbox="allow-scripts" data-cover-at="1" data-cover-painted="true" data-cover-seek-supported="false" /></div>
   </div>);
   const frame = view.container.querySelector<HTMLElement>(".template-preview-frame")!;
-  await expect(prepareCoverFrame(frame, seconds => { frame.parentElement!.dataset.coverTime = String(seconds); }))
+  await expect(captureCoverFrame(frame, seconds => { frame.parentElement!.dataset.coverTime = String(seconds); }, async () => {}))
     .rejects.toThrow("字效预览包不支持封面定位");
 });
 

@@ -251,10 +251,11 @@ def audit_line(name, arguments, result, identifier):
                        "call_id": identifier, "result": result}) + "\n"
 
 
-def test_pre_upgrade_failure_recovers_only_successful_edits(store, monkeypatch):
-    """旧版本已删除工作区：从成功 write/edit 回执还原最后源码和校验结果，失败调用与截断日志不能污染恢复点。"""
-    work, job = store.create(GenerateTemplateRequest(description="标题"), DEVICE)
-    initial = starter_files("text", set(), "Noto Sans CJK SC")
+@pytest.mark.parametrize("count", [None, 3])
+def test_pre_upgrade_failure_recovers_only_successful_edits(store, monkeypatch, count):
+    """从成功回执恢复源码与校验结果，沿用初始行数；失败调用与截断日志不能污染恢复点。"""
+    work, job = store.create(GenerateTemplateRequest(description="标题", line_count=count), DEVICE)
+    initial = starter_files("text", set(), "Noto Sans CJK SC", requested_lines=count)
     source = initial[CODE] + "\n// keep this animation\n"
     path = store.audit_path(work.id, job.id)
     path.parent.mkdir(parents=True)
@@ -272,6 +273,7 @@ def test_pre_upgrade_failure_recovers_only_successful_edits(store, monkeypatch):
     retried = asyncio.run(runtime.retry(job.id))
     checkpoint = store.inputs(retried.id).checkpoint
     assert checkpoint["files"][CODE] == source.replace("keep this", "keep finished")
+    assert len(json.loads(checkpoint["files"][MANIFEST])["text"]["sample"].splitlines()) == (count or 1)
     assert json.loads(checkpoint["history"][-1][-1]["content"])["data"]["passed"] is True
     assert not store.job_dir(job.id).exists()
 

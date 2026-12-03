@@ -33,8 +33,10 @@ all historical versions open through `restore_version_files` in the same task-lo
   and a host configuration name is left out)
   and bundles the single instance `effect` with `compose_source`, which inlines the runtime. The Sprite stores the
   manifest in `SpriteDraft.effect`; its code still imports only React and Remotion, so publication, templates, the
-  bus and video composition are unchanged. A sample that fits no shape (one line; two for 双栏; two or four
-  alternating Chinese/English lines for 双语) or misses a switch the user turned on is refused with its field.
+  bus and video composition are unchanged. A sample that fits no shape (1 to 4 non-empty lines for regular text,
+  or 2/4 alternating Chinese/English lines for 双语), differs from the selected physical `line_count`, or misses a
+  switch the user turned on is refused with its field. Legacy 双栏 requests require two content groups, so both
+  assembly and the save gate require four physical lines when the generated effect is bilingual, otherwise two.
 - **Runtime.** `useTextContent` splits `text`/`textEn` into the lines the bus fills (by `lineStartFrames`, pairing a
   bilingual effect's lines), cuts each line at the first literal hit of each keyword and gives each line's start,
   font and size; `TextRoot` lays the lines out (stack or overlap, `lineGap`, `translationGap`), sets the fonts, keeps
@@ -80,7 +82,14 @@ all historical versions open through `restore_version_files` in the same task-lo
   completion and automatic completion at the tool limit; an exhausted task with unsaved edits fails instead of delivering
   an older candidate. Steps with the `effect` module can supply `steps.<id>.outputs.sprite` to later steps.
   A step the Plan layer designs without the effect module
-  is done when `validate.check` passed on the files as they stand. Outer gets low-detail images. Once a candidate is saved, `needs_input` and `ask` are refused through both tool calls and text-protocol replies:
+  is done when `validate.check` passed on the files as they stand. Outer gets low-detail images and relays the user's
+  intent without inventing unrequested motion, staggered timing or keyword highlighting (requests that name no motion
+  stay still) or guessing fine visual details; it separates the underlying video scene from text-attached translucent
+  or full-width backdrops, while Executor inspects full-resolution references for text backdrops (using `x: 0, width:
+  1080` when a band spans the canvas width, with horizontal text padding inside `Effect.tsx`). Executor may batch
+  `workspace.write`/`workspace.edit` directly with `effect.save` when extra preview frames are not needed; if a
+  workspace write or edit fails inside a batch, the host stops subsequent valid tool calls in that batch with
+  `NOT_EXECUTED` so `effect.save` cannot save stale workspace contents. Once a candidate is saved, `needs_input` and `ask` are refused through both tool calls and text-protocol replies:
   the last step's `tools_report_step` carries `choices` and `suggestions`, stored as `GenerationJob.reply` and shown
   as the assistant message (suggestions as options) instead of the fixed success text.
 - **Prefix cache.** Model providers bill cached input far lower, and a cache hit needs an identical prefix, so every
@@ -503,8 +512,13 @@ long text whenever it is shown at full size is not; it also fails when the fille
 size and the fix: wrap the text inside a bounded width of about 90 % of the canvas, no fixed-height `overflow: hidden` box, and use `fontSize` as given instead of deriving a size from the character count; `text.maxLength` must remain exactly 100, so text that still cannot fit requires layout and wrapping fixes, never a lower limit). The check fills the text to `maxLength` at the smallest size the host shrinks to (the declared `fontSize` minimum, at least 24), and then measures the default text at the default `fontSize`, which a user sees first and which must fit without the host's help. It is a geometric measurement, not a visual review; like the transparency
 measurement it only applies to generation, and already published versions are not re-checked.
 
-Text configuration comes from the manifest: one line, two tiers, one bilingual pair or two bilingual pairs.
-`text` and `textEn` retain the two languages, with per-line fonts and size ratios, `lineGap`, `translationGap` and
+New requests may specify `line_count: 1..4` for an exact physical line count; omitted/null means automatic.
+With `bilingual: true` only 2 or 4 are accepted. The initial workspace, recovery, assembly and save gate all retain
+that choice; edits follow their accepted base and new instruction. Legacy `two_tier: true` remains supported and
+cannot be combined with an explicit `line_count`.
+
+Text configuration comes from the manifest: 1 to 4 non-bilingual lines, one bilingual pair, or two bilingual pairs.
+`text` and `textEn` retain the two languages, with per-line fonts and size ratios, `lineGap`, `translationGap` (four-line bilingual only) and
 `lineStartFrames`. Every requested content group must exist. Lines may animate independently but cannot shift when
 another line starts; each line must render fully on the bus freeze frame. The shared `effect_contract` probes also
 check injected content, keywords, font scaling and parameter wiring (see Free-form effects).
@@ -902,7 +916,13 @@ message (also the callback's `errorMessage`); the renderer's output and other ro
 
 The backend first tries GPU drawing and two H.264 NVENC outputs when the host FFmpeg provides `h264_nvenc` and the color and mask filters. IMS receives the color file as `MediaURL` and the full-range grayscale alpha file as `MaskVideoUrl`. Both must match the requested frame clock exactly. If hardware encoding cannot be admitted, GPU drawing can still feed the fast CPU VP9 encoder. If drawing also cannot be admitted, SwiftShader and CPU VP9 produce the same transparent WebM contract. Both WebM routes use the FFmpeg shipped with Remotion. A host without NVIDIA follows the software path. A canvas outside NVENC's supported dimensions falls back to WebM for that task, so the same card can still encode the next compatible canvas.
 
-Admission consults live device memory, external processes and the outstanding part of existing reservations. After adding the candidate's peak estimate, usage must remain at or below 85% of physical VRAM. There is no per-card task count. One 1080p, four-page chunk initially reserves `IMV_OVERLAY_GPU_PAIR_MB=768` or `IMV_OVERLAY_GPU_WEBM_MB=256` MiB. Each double-stream chunk needs two of the host's ten NVENC sessions. GPU selection skips physical index 4. The host budget (`NVENC_SESSION_LIMIT`) and additional exclusions (`EXCLUDED_GPU_UUIDS`) live in `gpu_resources.py`. Adding a board's full UUID there keeps it excluded across index changes. All processes serving the same machine share a local lease directory (`IMV_OVERLAY_GPU_LEASE_DIR`, default under the service account's temporary directory).
+Admission consults live device memory, external processes and the outstanding part of existing reservations. After adding the candidate's peak estimate, usage must remain at or below 85% of physical VRAM. There is no per-card task count. One 1080p, four-page chunk initially reserves `IMV_OVERLAY_GPU_PAIR_MB=768` or `IMV_OVERLAY_GPU_WEBM_MB=256` MiB. Each double-stream chunk needs two slots from the host's configured NVENC budget of ten. Physical GPU 4 is excluded from both task assignment and encoder accounting: this deployment requires that no process, including external programs, uses that disabled card. Other UUID-excluded cards still count toward the host budget. The host budget (`NVENC_SESSION_LIMIT`) and additional exclusions (`EXCLUDED_GPU_UUIDS`) live in `gpu_resources.py`. Adding a board's full UUID there keeps it excluded across index changes. All processes serving the same machine share a local lease directory (`IMV_OVERLAY_GPU_LEASE_DIR`, default under the service account's temporary directory).
+
+The full-host `nvidia-smi -q -x` snapshot has an eight-second timeout. If the initial index query is incomplete, the backend reconciles the XML with `nvidia-smi -L`. It accepts a missing or unidentified GPU 4 when every other physical index has a matching UUID and memory reading and the device counts agree. If the inventory remains incomplete, per-card recovery shares a two-second deadline and healthy cards can still draw WebM.
+
+Concurrent claims share inventory and FFmpeg capability checks. Each claim that can use NVENC takes the host lease lock, reads current session counts and owner PIDs for every enabled index, then chooses a route and records its reservation before releasing the lock. The session query includes idle and UUID-excluded cards and can succeed when the XML count is unknown. Waiting for the lock is cancellable.
+
+A separate process runs the NVML query with a two-second deadline for initialization, all cards and shutdown. A timeout, missing driver function or incomplete session list sends claims sharing that inventory to GPU WebM when drawing capacity is available. A new inventory retries the query. An external encoder can still start after sampling, so confirmed encoding failures retain the render fallback.
 
 Routes run on the machine that accepted the task. Each sandbox receives only its selected card. A confirmed graphics failure excludes that card for both GPU routes, while an encoder failure still permits GPU WebM. The private `remotion_video` step records `route_selected` with the GPU, route, chunk count and reason. A confirmed failure records `route_retry` before the next selection. The CPU/RAM admission timeout still applies independently. Local media validation, uploads and IMS submission retain their existing error handling.
 

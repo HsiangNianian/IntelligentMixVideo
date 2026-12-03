@@ -120,7 +120,7 @@
 .studio-source-tab[aria-selected="true"] { border-bottom-color: var(--color-fg); color: var(--color-fg); }
 .template-workspace .template-preview-stage { background: var(--color-canvas); }
 .template-workspace .template-preview-controls { margin-top: 16px; padding: 10px; border-top: 1px solid var(--border); border-radius: 0; background: transparent; }
-.template-workspace .template-category-pill { height: 32px; border-radius: 8px; font-size: 12px; }
+.template-workspace .template-category-pill { height: 28px; border-radius: 6px; font-size: 10px; }
 .template-workspace .template-category-pill[data-state="on"] { color: var(--color-brand); border-color: color-mix(in oklch, var(--color-brand) 25%, transparent); background: color-mix(in oklch, var(--color-brand) 8%, transparent); }
 .template-workspace .template-asset-card { border: 1px solid var(--border); border-radius: 10px; padding: 6px; background: var(--color-surface); }
 .template-workspace .template-asset-card.is-selected { color: var(--color-brand); border-color: var(--color-brand); background: color-mix(in oklch, var(--color-brand) 6%, var(--color-surface)); }
@@ -146,4 +146,6 @@
 /* 支持整页快照的平台在视口右侧采样，主页和焦点始终留在原位。 */
 html:has(.home-cover-capture[data-offscreen]) { overflow: hidden; }
 .home-cover-capture[data-offscreen]:has([data-snapshot]) { position: absolute; inset: 0 auto auto 100vw; width: 432px; height: 768px; }
-.home-cover-capture[data-offscreen] [data-snapshot] { position: absolute; inset: 0; width: 432px; height: 768px; }
+/* 定位和采样使用同一尺寸，移动到视口外时保留字效已确认的布局。 */
+.home-cover-capture[data-offscreen] [data-capturing] { width: 432px; height: 768px; }
+.home-cover-capture[data-offscreen] [data-snapshot] { position: absolute; inset: 0; }

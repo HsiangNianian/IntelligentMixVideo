@@ -1,5 +1,4 @@
 /** 当前会话的聊天展示与输入；每条消息最多附 4 张参考图（点击选择、拖入或粘贴），只作为生成参考，预览 URL 随组件卸载释放。 */
-import { useUpdateBlocker } from "@/lib/update-guard";
 import { cn } from "@/lib/utils";
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { ArrowUp, ImagePlus, Square, Sparkles, X } from "lucide-react";
@@ -10,6 +9,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { image as localImage } from "./localSessions";
 import { FIXED_COMPOSITION } from "./composition";
 import { DurationPicker } from "./DurationPicker";
+import { LineCountPicker } from "./LineCountPicker";
 import { LoopRounds } from "./LoopRounds";
 import { TaskStatus } from "./TaskStatus";
 import { VersionCard } from "./VersionCard";
@@ -63,10 +63,11 @@ interface Props {
   disabledReason?: string;
   canStop: boolean;
   first: boolean;
-  /** 首条消息另带预览时长与「关键词字效」「双栏」选择；之后的消息不带。 */
+  /** 首条消息另带预览时长、行数、关键词字效和双语选择；之后的消息不带。 */
   onSend: (text: string, images: File[], start?: NewWork) => void;
   onStop: () => void;
   draft?: Draft | null;
+  workTitle?: string;
   job?: Job | SessionJob | null;
   jobs?: Record<string, SessionJob>;
   hasOlder?: boolean;
@@ -82,6 +83,8 @@ interface Props {
   onPreviewVersion?: (id: string) => void;
   /** 用户改选过的资产分类（按版本 ID）；未改选的版本卡片显示 Agent 判断的分类。 */
   versionKinds?: Record<string, SpriteKind>;
+  /** 已保存的分类用于区分尚未发布的选择，更新清单可定位对应版本。 */
+  savedVersionKinds?: Record<string, SpriteKind>;
   onVersionKindChange?: (id: string, kind: SpriteKind) => void;
   versionNotice?: ReactNode;
 }
@@ -96,6 +99,7 @@ export function ChatPanel({
   onSend,
   onStop,
   draft,
+  workTitle = "新会话",
   job,
   jobs = {},
   hasOlder,
@@ -110,6 +114,7 @@ export function ChatPanel({
   previewDisabled = false,
   onPreviewVersion,
   versionKinds,
+  savedVersionKinds,
   onVersionKindChange,
   versionNotice,
 }: Props) {
@@ -118,10 +123,9 @@ export function ChatPanel({
   const [error, setError] = useState("");
   const [frames, setFrames] = useState<number | null>(FIXED_COMPOSITION.duration_in_frames);
   const [keywordEffect, setKeywordEffect] = useState(false);
-  const [twoTier, setTwoTier] = useState(false);
+  const [lineCount, setLineCount] = useState<NewWork["lineCount"]>(null);
   const [bilingual, setBilingual] = useState(false);
   const switchId = useId();
-  useUpdateBlocker("聊天中还有未发送的内容或参考图", !!text || images.length > 0);
   const [dragging, setDragging] = useState(false);
   const end = useRef<HTMLDivElement>(null);
   const following = useRef(true);
@@ -166,6 +170,7 @@ export function ChatPanel({
         previewDisabled={previewDisabled}
         onPreview={() => onPreviewVersion?.(version.id)}
         kind={versionKinds?.[version.id]}
+        savedKind={savedVersionKinds?.[version.id]}
         onKindChange={(kind) => onVersionKindChange?.(version.id, kind)}
       />
     );
@@ -189,10 +194,15 @@ export function ChatPanel({
   /** 按钮与 Enter 共用防重复入口；等待期间保留文字草稿。 */
   function send() {
     if (disabled || (!text.trim() && !images.length) || (first && frames === null)) return;
-    onSend(text, images, first ? { durationInFrames: frames!, keywordEffect, twoTier, bilingual } : undefined);
+    onSend(text, images, first ? { durationInFrames: frames!, keywordEffect, lineCount, bilingual } : undefined);
     setText("");
     setImages([]);
     setError("");
+  }
+  /** 开启双语时将奇数行补成完整的中英组；自动选择和已有偶数行保持不变。 */
+  function changeBilingual(enabled: boolean) {
+    setBilingual(enabled);
+    if (enabled) setLineCount((count) => count === 1 ? 2 : count === 3 ? 4 : count);
   }
   return (
     <section
@@ -231,8 +241,8 @@ export function ChatPanel({
         )}
         {!messages.length && (
           <div className="flex flex-col items-center justify-center gap-3 pt-4 text-center text-sm">
-            <LogoMark className="mb-2 size-11" />
-            <h2 aria-label="把想法，变成画面" className="sketch-text text-[28px]">把想法，变成画面</h2>
+            <LogoMark className="mb-2 size-14" />
+            <h2 aria-label="把想法，变成画面" className="sketch-text text-[22px]">把想法，变成画面</h2>
             <p className="max-w-72 leading-6 text-muted-foreground">
               描述文字、颜色、位置和出场方式，也可以上传、拖入或粘贴参考图片。
             </p>
@@ -415,6 +425,8 @@ export function ChatPanel({
           </div>
         )}
         <Textarea
+          data-update-draft={text || images.length || (first && (frames !== FIXED_COMPOSITION.duration_in_frames || keywordEffect || lineCount !== null || bilingual)) ? `聊天 · ${workTitle}（未发送）` : undefined}
+          data-update-panel="chat"
           aria-label="字效描述"
           placeholder="描述你想要的字效，或继续提出修改要求…"
           value={text}
@@ -483,21 +495,13 @@ export function ChatPanel({
                 <label htmlFor={`${switchId}-keyword`}>关键词字效</label>
               </div>
             )}
+            {first && <LineCountPicker value={lineCount} bilingual={bilingual} disabled={disabled} onChange={setLineCount} />}
             {first && (
               <div
-                title="生成上下两栏、各自样式的字效（如上栏小字引导语、下栏大字标题）；未打开时由 Agent 按描述与参考图判断"
+                title="每组文字带中文与英文；行数按中英文合计，可选两行或四行；未打开时由 Agent 按描述与参考图判断"
                 className="flex items-center gap-1.5 px-2 text-xs text-muted-foreground"
               >
-                <Switch id={`${switchId}-tiers`} checked={twoTier} disabled={disabled} onCheckedChange={setTwoTier} />
-                <label htmlFor={`${switchId}-tiers`}>双栏</label>
-              </div>
-            )}
-            {first && (
-              <div
-                title="每组文字带中文与英文；同时开启双栏时生成上下两组、共四行，保留各组样式；未打开时由 Agent 按描述与参考图判断"
-                className="flex items-center gap-1.5 px-2 text-xs text-muted-foreground"
-              >
-                <Switch id={`${switchId}-bilingual`} checked={bilingual} disabled={disabled} onCheckedChange={setBilingual} />
+                <Switch id={`${switchId}-bilingual`} checked={bilingual} disabled={disabled} onCheckedChange={changeBilingual} />
                 <label htmlFor={`${switchId}-bilingual`}>双语字幕</label>
               </div>
             )}

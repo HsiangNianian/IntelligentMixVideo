@@ -1,0 +1,37 @@
+{
+  "task_id": "254bac95-3fed-44c9-8a39-a58681d00747",
+  "status": "succeeded",
+  "data": {
+    "request": {
+      "text": null,
+      "title": "中国造出全球首台\n相控阵CT清晰度堪比",
+      "styleId": "596df03f-41de-4399-b820-338b0e7d4056",
+      "audioUrl": null,
+      "videoUrl": null,
+      "materials": [
+        {
+          "type": "video",
+          "fileUrl": "https://focus.jdword.com/feisu/assets-library/api/v1/media/b3dc1487-4358-4811-a757-11dff8333191?v=1792811513264&user_id=101175"
+        }
+      ],
+      "packRules": {
+        "backgroundMusic": null
+      },
+      "callbackUrl": null,
+      "processRules": {
+        "videoDuration": 3
+      },
+      "compositionMode": "materials_silent"
+    },
+    "duration_ms": 3000,
+    "segmentation": {
+      "title_keyword": "相控阵CT",
+      "title_keyword_en": "phased-array CT",
+      "title_en": "China builds the world's first\nphased-array CT with clarity comparable to",
+      "segments": []
+    },
+    "material_durations": [
+      3.1
+    ]
+  }
+}

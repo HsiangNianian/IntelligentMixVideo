@@ -117,8 +117,9 @@ def text_configuration(block: dict[str, Any], fonts: list[str]) -> tuple[dict[st
     font = {"type": "string", "enum": fonts}
     weight = rules["fontWeight"].example
     tiers = block["tiers"]
+    bilingual = bool(block.get("bilingual"))
     # 双语字效的默认文字是「中文\n英文」两行：上栏取第一行，下栏的英文另以 `textEn` 交给宿主，合成时按切片注入。
-    lines = block["text"].split("\n") if block.get("bilingual") else None
+    lines = block["text"].split("\n") if bilingual else None
     entries: list[tuple[str, dict[str, Any], Any]] = [
         ("text", rules["text"].example, "\n".join(lines[::2]) if lines else block["text"]),
     ]
@@ -137,15 +138,20 @@ def text_configuration(block: dict[str, Any], fonts: list[str]) -> tuple[dict[st
             ]
         entries += [(TIER_LAYOUT, {"type": "string", "enum": list(TIER_LAYOUTS)}, block.get("arrangement", "stack")), (LINE_GAP.name, LINE_GAP.example, block.get("line_gap", 0)),
                     (LINE_STARTS.name, {**LINE_STARTS.example, "minItems": len(tiers), "maxItems": len(tiers)}, block["line_starts"])]
-    if len(tiers) == 4:
+    if bilingual and len(tiers) == 4:
         entries.append((TRANSLATION_GAP.name, TRANSLATION_GAP.example, block.get("translation_gap", 8)))
     entries += [(rule.name, rule.example, rule.off) for rule in TEXT_KEYWORDS]
     if block.get("keyword") is not None:
         entries.append((KEYWORD_EFFECT_PROP, {"type": "boolean"}, block.get("keyword_enabled", True)))
     titles = dict(FIXED_TITLES)
-    if len(tiers) == 4:
+    if bilingual and len(tiers) == 4:
         # 四个物理行分成上下两组，面板明确每行的语言，避免将英文误称为第二组。
         for index, name in enumerate(("上栏中文", "上栏英文", "下栏中文", "下栏英文"), 1):
+            for suffix, label in (("FontFamily", "字体"), ("FontWeight", "字重"), ("SizeRatio", "字号比例")):
+                titles[f"line{index}{suffix}"] = name + label
+    elif not bilingual and len(tiers) > 2:
+        # 3～4 行非双语字效按物理行号统一命名，避免前两行叫「上栏/下栏」而后两行叫「第三行/第四行」。
+        for index, name in enumerate(("第一行", "第二行", "第三行", "第四行")[:len(tiers)], 1):
             for suffix, label in (("FontFamily", "字体"), ("FontWeight", "字重"), ("SizeRatio", "字号比例")):
                 titles[f"line{index}{suffix}"] = name + label
     schemas = {name: {**deepcopy(definition), "title": titles[name]} for name, definition, _ in entries}
