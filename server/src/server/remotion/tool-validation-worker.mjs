@@ -1096,7 +1096,7 @@ async function cueHoldProblem(page, line, lineCount = 2) {
       const verdict = await textFitProblems(page, line, UNPLACED);
       if (verdict && !verdict.problems.length) return null;
     }
-    return `With the lower tier starting on the last frame, so a cue effect stays at its start for the whole hold, the first line `
+    return `With every later line starting on the last frame, so a cue effect stays at its start for the whole hold, the first line `
       + `"${line}" of the default text is not shown in full around frame ${middle}. `
       + "A cue runs from its start state at progress 0 to its final state at 1 and may remove text only as it rises: it must not hide "
       + "its tier while that tier waits. Draw the removal in the cue's final state; an effect that is already transformed at progress 0 "

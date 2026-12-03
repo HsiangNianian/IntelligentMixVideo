@@ -1,4 +1,14 @@
-"""Offline tests for PR76 validation report semantics using a fake sandbox worker."""
+"""Tests for PR76 Remotion tool validation: offline report-semantics checks with FakeRenderer,
+real-worker Node/TypeScript compile checks, and optional Linux sandboxed browser integration tests.
+
+Run offline and Node worker tests from ``server/``:
+    uv run --locked pytest tests/test_remotion_tool_validation.py -v
+
+Enable Linux real-browser integration tests (requires locked ``server/src/server/remotion/node_modules``,
+``bwrap``/``prlimit``/``taskset``, and a Chrome/Chromium binary):
+    IMV_TEST_RENDERER=1 IMV_BROWSER_EXECUTABLE=/opt/google/chrome/chrome \\
+        uv run --locked pytest tests/test_remotion_tool_validation.py -v
+"""
 
 import asyncio
 import json
@@ -1216,6 +1226,7 @@ def test_real_browser_runs_cue_hold_check_for_three_and_four_line_texts(tmp_path
     if passed:
         assert f"over {line_count} lines" in check.message
     else:
+        assert "With every later line starting on the last frame" in check.message
         assert "not shown in full around frame" in check.message
 
 
