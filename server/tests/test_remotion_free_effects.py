@@ -166,7 +166,7 @@ def test_a_sample_that_fits_no_shape_or_misses_a_switch_is_refused(requested, ch
 @needs_bundler
 def test_four_line_non_bilingual_title_assembles_without_bilingual_fields_and_round_trips():
     """非双语四行标题支持四行独立颜色/字体/行起点与全宽底条布局，不混入双语的 textEn、translationGap 或强制配对起点。"""
-    from server.remotion_templates.agent import EXECUTOR_RULES
+    from server.remotion_templates.agent import EXECUTOR_RULES, OUTER_RULES
     from server.remotion_templates.categories import category_problems
     from server.remotion_templates.tools.effect_tools import _long_text
 
@@ -208,6 +208,8 @@ def test_four_line_non_bilingual_title_assembles_without_bilingual_fields_and_ro
     again, again_notes = build(restore_files(draft, values), set())
     assert again_notes == [] and again.default_parameters == values
     assert "1 to 4 non-empty lines" in EXECUTOR_RULES and "x: 0, width: 1080" in EXECUTOR_RULES
+    assert "still effect" in OUTER_RULES and "translucent band" in OUTER_RULES
+    assert "edge-to-edge full-width band" in EXECUTOR_RULES and "batch workspace_write/workspace_edit and effect_save" in EXECUTOR_RULES
 
 
 def test_manifest_errors_name_the_json_position_or_the_field():
