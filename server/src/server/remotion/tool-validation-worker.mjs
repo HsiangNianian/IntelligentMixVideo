@@ -877,7 +877,7 @@ async function textFitCheck(page) {
     // every effect on: a cue that is already transformed at progress 0 would hide its tier for the whole hold. Only the
     // first line waits the whole hold, so a text that opens with an empty line has no tier to measure here.
     const hold = !bilingual && multi && defaultLines.length === lines && request.text_fit_parameters !== undefined && defaultLines[0].trim()
-      ? await cueHoldProblem(page, defaultLines[0]) : null;
+      ? await cueHoldProblem(page, defaultLines[0], physicalLines) : null;
     if (hold) return { name: "text_fit", status: "failed", message: hold };
     // Templates pass keywords at render time, so the keyword hit (and any keyword effect drawn on it) must keep the text
     // whole: up to two characters opening the first non-empty default line are a hit every text effect can show
@@ -1076,15 +1076,18 @@ const LINE_JUMP_TOLERANCE = 6;
  * A cue effect runs from its own start state at progress 0 to its final state at 1, which may remove the text, so an
  * inverted cue (transformed at 0, intact at 1) hides its tier for the whole hold: the same mistake an exit cannot make.
  * The host's layout measurement switches cue wrappers off (`text_fit_parameters`), so this mounts the default lines
- * with the lower tier starting on the last frame, which keeps every cue at its start, and requires the first line to
+ * with every later line starting on the last frame, which keeps every cue at its start, and requires the first line to
  * still show in full around the middle of the preview, where entrances have finished and the exit has not started
  * (a looping effect may blink on that exact frame, so its two neighbours are accepted as well). Returns the failure
  * message, or null.
  */
-async function cueHoldProblem(page, line) {
+async function cueHoldProblem(page, line, lineCount = 2) {
   const last = request.composition.duration_frames - 1;
   const middle = Math.floor(last / 2);
-  await page.evaluate((values) => window.__imvTool.setParameters(values), { lineStartFrames: [0, last] });
+  await page.evaluate(
+    (values) => window.__imvTool.setParameters(values),
+    { lineStartFrames: [0, ...Array(Math.max(1, lineCount - 1)).fill(last)] },
+  );
   try {
     for (const frame of [middle, middle - 2, middle + 2]) {
       if (frame < 0 || frame > last) continue;
