@@ -106,13 +106,26 @@ class Runtime:
                 logger.exception("Remotion queue lease renewal failed")
 
     async def close(self) -> None:
-        """Stop the background tasks and release the queue lease; called when the application shuts down."""
+        """Stop background tasks and any active job before closing the shared provider and releasing the lease."""
+        self.fenced = True
         for task in (self.maintenance, self.heartbeat, self.fonts):
             if task is not None:
                 task.cancel()
-        self.fenced = True
-        with suppress(Exception):
-            await self.harness.provider.close()
+        active, done, worker = self.active, self.active_done, self.worker
+        if active is not None and not active.done():
+            active.cancel()
+        if worker is not None and not worker.done():
+            worker.cancel()
+        for task in (active, worker):
+            if task is not None:
+                with suppress(asyncio.CancelledError, Exception):
+                    await task
+        if done is not None:
+            with suppress(asyncio.CancelledError, Exception):
+                await done.wait()
+        if self.harness is not None:
+            with suppress(Exception):
+                await self.harness.provider.close()
         with suppress(Exception):
             await asyncio.to_thread(self.store.release_lease)
 
