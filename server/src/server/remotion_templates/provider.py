@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import json
+import logging
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -250,6 +251,38 @@ class Budget:
         return remaining
 
 
+# Maximum raw bytes read from a non-200 error response for private diagnostics.
+_ERROR_BODY_READ_LIMIT = 2048
+# Maximum characters stored in private audit / server logs for an upstream HTTP error detail.
+_ERROR_DETAIL_LIMIT = 300
+
+
+def _sanitize_error_body(raw: bytes, secret: str) -> str:
+    """Extract a short, credential-free error summary from an upstream non-200 body for private logs."""
+    text = raw.decode("utf-8", errors="replace").strip()
+    if not text:
+        return ""
+    detail = text
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        parsed = None
+    if isinstance(parsed, dict):
+        err = parsed.get("error")
+        if isinstance(err, dict):
+            parts = [str(err[k]).strip() for k in ("type", "code", "message") if err.get(k)]
+            if parts:
+                detail = " | ".join(parts)
+        elif isinstance(err, str) and err.strip():
+            detail = err.strip()
+        elif isinstance(parsed.get("message"), str) and parsed["message"].strip():
+            detail = parsed["message"].strip()
+    detail = " ".join(detail.split())
+    if secret:
+        detail = detail.replace(secret, "[redacted]")
+    return detail[:_ERROR_DETAIL_LIMIT]
+
+
 class Provider:
     """Cancellation closes the active HTTP request; no hidden retry extends the runtime budget."""
 
@@ -259,6 +292,25 @@ class Provider:
         """Allow tests to inject an offline transport, never credentials supplied by API users."""
         self.settings = settings
         self.transport = transport
+        self._client: httpx.AsyncClient | None = None
+        self._client_loop: asyncio.AbstractEventLoop | None = None
+
+    def _get_client(self) -> httpx.AsyncClient:
+        """Reuse one pooled HTTPX client on the active event loop to avoid repeating TLS handshakes."""
+        loop = asyncio.get_running_loop()
+        if self._client is not None and not self._client.is_closed and self._client_loop is loop:
+            return self._client
+        self._client = httpx.AsyncClient(transport=self.transport, follow_redirects=False)
+        self._client_loop = loop
+        return self._client
+
+    async def close(self) -> None:
+        """Close the pooled HTTPX client when this provider's owning job or runtime finishes."""
+        client, loop = self._client, self._client_loop
+        self._client = None
+        self._client_loop = None
+        if client is not None and not client.is_closed and loop is asyncio.get_running_loop():
+            await client.aclose()
 
     async def ask(
         self,
@@ -416,26 +468,42 @@ class Provider:
             budget.record(event, **data)
 
         try:
-            async with httpx.AsyncClient(
+            client = self._get_client()
+            async with client.stream(
+                "POST",
+                base.rstrip("/") + "/chat/completions",
+                headers={"Authorization": "Bearer " + key.get_secret_value()},
+                json=body,
                 timeout=settings.model_timeout_seconds,
-                transport=self.transport,
-                follow_redirects=False,
-            ) as client:
-                async with client.stream(
-                    "POST",
-                    base.rstrip("/") + "/chat/completions",
-                    headers={"Authorization": "Bearer " + key.get_secret_value()},
-                    json=body,
-                ) as response:
-                    if response.status_code != 200:
-                        message = (
-                            f"Model endpoint returned HTTP {response.status_code}; "
-                            "check server model configuration or retry later."
-                        )
-                        if response.status_code in _RETRYABLE_STATUS:
-                            raise RetryableRequest(message)
-                        raise ModelFailure(message)
-                    return await read_completion(response, record_response)
+            ) as response:
+                if response.status_code != 200:
+                    raw = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        raw.extend(chunk)
+                        if len(raw) >= _ERROR_BODY_READ_LIMIT:
+                            break
+                    detail = _sanitize_error_body(bytes(raw[:_ERROR_BODY_READ_LIMIT]), key.get_secret_value())
+                    budget.record(
+                        "model_http_error",
+                        phase=budget.active_phase,
+                        status_code=response.status_code,
+                        model=body.get("model"),
+                        detail=detail,
+                    )
+                    logging.getLogger("uvicorn.error").warning(
+                        "Model endpoint HTTP %s model=%s detail=%s",
+                        response.status_code,
+                        body.get("model"),
+                        detail,
+                    )
+                    message = (
+                        f"Model endpoint returned HTTP {response.status_code}; "
+                        "check server model configuration or retry later."
+                    )
+                    if response.status_code in _RETRYABLE_STATUS:
+                        raise RetryableRequest(message)
+                    raise ModelFailure(message)
+                return await read_completion(response, record_response)
         except (httpx.UnsupportedProtocol, httpx.LocalProtocolError, httpx.InvalidURL) as exc:
             raise ModelFailure("Model endpoint configuration is invalid.") from exc
         except httpx.TimeoutException as exc:
@@ -449,6 +517,8 @@ class Provider:
         except httpx.HTTPError as exc:
             raise ModelFailure("Model response could not be read.") from exc
         except StreamFailure as exc:
+            if exc.retryable:
+                raise RetryableRequest(str(exc), exc) from exc
             raise ModelFailure(str(exc)) from exc
 
     async def _request(

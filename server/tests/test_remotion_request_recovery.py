@@ -273,3 +273,60 @@ def test_content_after_a_real_finish_reason_is_still_rejected():
     completion.accept({"choices": [{"index": 0, "delta": {"role": "assistant", "content": "a"}, "finish_reason": "stop"}]})
     with pytest.raises(ValueError, match="after its finish reason"):
         completion.accept({"choices": [{"index": 0, "delta": {"content": "b"}, "finish_reason": None}]})
+
+
+def test_stream_ending_without_finish_reason_retries_and_recovers(retry_waits, tmp_path):
+    """网关以 [DONE] 结束流但缺少 finish_reason 时未接受任何半截输出，按既有退避策略自动重试并恢复。"""
+    no_finish = sse(
+        {"choices": [{"index": 0, "delta": {"role": "assistant", "content": '{"answer":'}}]},
+    )
+    requests = []
+
+    def respond(request):
+        """首次缺少 finish_reason，第二次返回完整回答。"""
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx.Response(200, content=no_finish, headers={"content-type": "text/event-stream"})
+        return answer()
+
+    budget = Budget(audit_path=tmp_path / "audit.jsonl")
+    result = asyncio.run(provider(respond).ask(DialogueOutput, "s", "u", budget))
+    assert result.answer == "完成"
+    assert len(requests) == 2 and retry_waits == [2.0] and budget.calls == 1
+    assert '"event": "model_retry"' in budget.audit_path.read_text(encoding="utf-8")
+
+
+def test_non_200_error_detail_is_sanitized_into_private_audit_and_client_is_reused(retry_waits, tmp_path):
+    """非 200 响应在私有审计里记录脱敏后的错误摘要（去除密钥）同时对外保持固定文案；同事件循环内复用 HTTPX 连接池并在 close() 后关闭。"""
+    requests = []
+
+    def respond(request):
+        """首次返回带密钥回显的 400 错误体，后续返回正常回答。"""
+        requests.append(request)
+        if len(requests) == 1:
+            return httpx.Response(400, json={"error": {"type": "MissingSessionID", "code": "bad_req", "message": "key PRIVATE_KEY rejected"}})
+        return answer()
+
+    p = provider(respond)
+    budget = Budget(audit_path=tmp_path / "audit.jsonl")
+
+    async def scenario():
+        """在同一事件循环内先后触发失败与两次成功请求，验证连接池复用与关闭。"""
+        with pytest.raises(ModelFailure, match="HTTP 400") as failure:
+            await p.ask(DialogueOutput, "s", "u", budget)
+        assert "PRIVATE_KEY" not in str(failure.value) and "MissingSessionID" not in str(failure.value)
+        first_client = p._client
+        assert first_client is not None and not first_client.is_closed
+        assert (await p.ask(DialogueOutput, "s", "u", Budget())).answer == "完成"
+        assert p._client is first_client
+        assert (await p.ask(DialogueOutput, "s", "u", Budget())).answer == "完成"
+        assert p._client is first_client
+        await p.close()
+        assert first_client.is_closed and p._client is None
+
+    asyncio.run(scenario())
+    events = [json.loads(line) for line in budget.audit_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    http_err = next(e for e in events if e["event"] == "model_http_error")
+    assert http_err["status_code"] == 400
+    assert "MissingSessionID" in http_err["detail"] and "bad_req" in http_err["detail"]
+    assert "PRIVATE_KEY" not in http_err["detail"] and "[redacted]" in http_err["detail"]

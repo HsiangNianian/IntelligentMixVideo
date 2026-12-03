@@ -112,6 +112,8 @@ class Runtime:
                 task.cancel()
         self.fenced = True
         with suppress(Exception):
+            await self.harness.provider.close()
+        with suppress(Exception):
             await asyncio.to_thread(self.store.release_lease)
 
     async def _maintain(self) -> None:
@@ -611,6 +613,9 @@ class Runtime:
                 ),
             )
         finally:
+            if harness is not self.harness:
+                with suppress(Exception):
+                    await harness.provider.close()
             # Candidates and renders are scratch; the audit log lives outside the job folder until it expires.
             shutil.rmtree(self.store.job_dir(job_id), ignore_errors=True)
             final = self.store.job(job_id)
