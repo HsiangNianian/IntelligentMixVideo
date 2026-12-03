@@ -309,9 +309,9 @@ class ToolValidator:
         parameters = _merge(request.component.default_parameters, request.parameters)
         parameter_errors = _parameter_errors(request.component.parameter_schema, parameters)
         if parameter_errors:
-            code = CodeValidationReport(passed=True, diagnostics=[])
+            code = CodeValidationReport(passed=False, diagnostics=[])
             checks = [
-                CheckResult(name="code_contract", status="passed"),
+                CheckResult(name="code_contract", status="not_run", message="Parameters are invalid."),
                 CheckResult(name="parameters", status="failed", message="; ".join(parameter_errors)[:6000]),
                 CheckResult(name="default_render", status="not_run", message="Parameters are invalid."),
                 CheckResult(name="configured_render", status="not_run", message="Parameters are invalid."),

@@ -148,6 +148,16 @@ def test_validate_render_runs_single_worker_and_caches_repeated_code_checks(tmp_
     assert failed.tests[0].status == "not_run" and failed.custom_tests_executed == 0
 
 
+def test_invalid_merged_parameters_report_code_validation_as_not_run(tmp_path):
+    """合并参数未通过 Schema 校验提前返回时，不得把未运行的代码校验误报为 passed。"""
+    request = RenderValidationInput(component=component(), duration_frames=30, parameters={"title": 3}, tests=[])
+    report = asyncio.run(ToolValidator(FakeRenderer(), tmp_path).validate_render(request))
+    assert report.passed is False
+    assert report.code_validation.passed is False
+    status = {item.name: item.status for item in report.checks}
+    assert status == {"code_contract": "not_run", "parameters": "failed", "default_render": "not_run", "configured_render": "not_run"}
+
+
 def test_invalid_defaults_stop_custom_tests(tmp_path):
     """Schema-invalid defaults fail parameters and mark scripts not_run."""
     invalid = component().model_copy(update={"default_parameters": {"title": 3}})

@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import logging
+import re
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -11,6 +12,7 @@ from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
 from typing import TypeVar
+from weakref import WeakKeyDictionary
 
 import httpx
 from PIL import Image
@@ -255,10 +257,12 @@ class Budget:
 _ERROR_BODY_READ_LIMIT = 2048
 # Maximum characters stored in private audit / server logs for an upstream HTTP error detail.
 _ERROR_DETAIL_LIMIT = 300
+# ANSI CSI/OSC terminal escape sequences stripped before writing upstream errors to server logs.
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")
 
 
 def _sanitize_error_body(raw: bytes, secret: str) -> str:
-    """Extract a short, credential-free error summary from an upstream non-200 body for private logs."""
+    """Extract a short, credential-free, control-character-free summary from an upstream non-200 body."""
     text = raw.decode("utf-8", errors="replace").strip()
     if not text:
         return ""
@@ -277,6 +281,12 @@ def _sanitize_error_body(raw: bytes, secret: str) -> str:
             detail = err.strip()
         elif isinstance(parsed.get("message"), str) and parsed["message"].strip():
             detail = parsed["message"].strip()
+    detail = _ANSI_ESCAPE.sub("", detail)
+    detail = "".join(
+        " " if ch in "\r\n\t" else ch
+        for ch in detail
+        if ch in "\r\n\t" or (ord(ch) >= 0x20 and not 0x7F <= ord(ch) <= 0x9F)
+    )
     detail = " ".join(detail.split())
     if secret:
         detail = detail.replace(secret, "[redacted]")
@@ -292,25 +302,40 @@ class Provider:
         """Allow tests to inject an offline transport, never credentials supplied by API users."""
         self.settings = settings
         self.transport = transport
-        self._client: httpx.AsyncClient | None = None
-        self._client_loop: asyncio.AbstractEventLoop | None = None
+        # Track pooled clients per event loop so switching loops never orphans an earlier loop's client.
+        self._clients: WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = WeakKeyDictionary()
+
+    @property
+    def _client(self) -> httpx.AsyncClient | None:
+        """Return the pooled client bound to the current running event loop, if any."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return None
+        return self._clients.get(loop)
 
     def _get_client(self) -> httpx.AsyncClient:
-        """Reuse one pooled HTTPX client on the active event loop to avoid repeating TLS handshakes."""
+        """Reuse one pooled HTTPX client per event loop to avoid repeating TLS handshakes."""
         loop = asyncio.get_running_loop()
-        if self._client is not None and not self._client.is_closed and self._client_loop is loop:
-            return self._client
-        self._client = httpx.AsyncClient(transport=self.transport, follow_redirects=False)
-        self._client_loop = loop
-        return self._client
+        client = self._clients.get(loop)
+        if client is not None and not client.is_closed:
+            return client
+        client = httpx.AsyncClient(transport=self.transport, follow_redirects=False)
+        self._clients[loop] = client
+        return client
 
     async def close(self) -> None:
-        """Close the pooled HTTPX client when this provider's owning job or runtime finishes."""
-        client, loop = self._client, self._client_loop
-        self._client = None
-        self._client_loop = None
-        if client is not None and not client.is_closed and loop is asyncio.get_running_loop():
+        """Close this loop's pooled client and schedule cleanup on any other still-running loops."""
+        current = asyncio.get_running_loop()
+        client = self._clients.pop(current, None)
+        if client is not None and not client.is_closed:
             await client.aclose()
+        for loop, other in list(self._clients.items()):
+            if loop.is_closed() or other.is_closed:
+                self._clients.pop(loop, None)
+            elif loop.is_running():
+                self._clients.pop(loop, None)
+                loop.call_soon_threadsafe(loop.create_task, other.aclose())
 
     async def ask(
         self,
@@ -479,10 +504,13 @@ class Provider:
                 if response.status_code != 200:
                     raw = bytearray()
                     async for chunk in response.aiter_bytes():
-                        raw.extend(chunk)
+                        remaining_bytes = _ERROR_BODY_READ_LIMIT - len(raw)
+                        if remaining_bytes <= 0:
+                            break
+                        raw.extend(chunk[:remaining_bytes])
                         if len(raw) >= _ERROR_BODY_READ_LIMIT:
                             break
-                    detail = _sanitize_error_body(bytes(raw[:_ERROR_BODY_READ_LIMIT]), key.get_secret_value())
+                    detail = _sanitize_error_body(bytes(raw), key.get_secret_value())
                     budget.record(
                         "model_http_error",
                         phase=budget.active_phase,

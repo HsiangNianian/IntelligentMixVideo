@@ -330,3 +330,49 @@ def test_non_200_error_detail_is_sanitized_into_private_audit_and_client_is_reus
     assert http_err["status_code"] == 400
     assert "MissingSessionID" in http_err["detail"] and "bad_req" in http_err["detail"]
     assert "PRIVATE_KEY" not in http_err["detail"] and "[redacted]" in http_err["detail"]
+
+
+def test_non_200_strips_terminal_control_sequences_and_caps_chunk_reads(retry_waits, tmp_path):
+    """非 200 响应剥离 ANSI 转义与终端控制字符防日志注入，且单块超大错误体按剩余字节上限截断读取。"""
+    chunks_yielded = 0
+
+    class OversizedErrorStream(httpx.AsyncByteStream):
+        """先发出带控制序列的 4 KiB 单块，若继续拉取再发出第二块以验证早停。"""
+
+        async def __aiter__(self):
+            """Yield an oversized chunk with ANSI escapes and control characters."""
+            nonlocal chunks_yielded
+            chunks_yielded += 1
+            yield b"\x1b[31mFORGED\x1b[0m\x07\r\nline2 " + (b"A" * 4096)
+            chunks_yielded += 1
+            yield b"SHOULD_NOT_BE_READ"
+
+    budget = Budget(audit_path=tmp_path / "audit.jsonl")
+    p = provider(lambda _req: httpx.Response(400, stream=OversizedErrorStream()))
+    with pytest.raises(ModelFailure, match="HTTP 400"):
+        asyncio.run(p.ask(DialogueOutput, "s", "u", budget))
+    assert chunks_yielded == 1
+    events = [json.loads(line) for line in budget.audit_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    detail = next(e["detail"] for e in events if e["event"] == "model_http_error")
+    assert "\x1b" not in detail and "\x07" not in detail and "\r" not in detail and "\n" not in detail
+    assert detail.startswith("FORGED line2 ") and len(detail) <= 300
+
+
+def test_provider_tracks_pooled_clients_per_event_loop(retry_waits):
+    """同一 Provider 在两个事件循环上使用时分别跟踪各自连接池，互不覆盖且可在各自循环独立关闭。"""
+    p = provider(lambda _req: answer())
+    loop_a = asyncio.new_event_loop()
+    loop_b = asyncio.new_event_loop()
+    try:
+        assert loop_a.run_until_complete(p.ask(DialogueOutput, "s", "u", Budget())).answer == "完成"
+        client_a = p._clients[loop_a]
+        assert loop_b.run_until_complete(p.ask(DialogueOutput, "s", "u", Budget())).answer == "完成"
+        client_b = p._clients[loop_b]
+        assert client_a is not client_b and loop_a in p._clients and loop_b in p._clients
+        loop_b.run_until_complete(p.close())
+        assert client_b.is_closed and not client_a.is_closed and loop_a in p._clients
+        loop_a.run_until_complete(p.close())
+        assert client_a.is_closed and len(p._clients) == 0
+    finally:
+        loop_a.close()
+        loop_b.close()
