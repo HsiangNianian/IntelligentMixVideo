@@ -75,6 +75,7 @@
 - Outer 可用 `plan` 动作把任务交给 Plan ReAct 自行设计步骤（宿主不建默认计划）；Plan 在被交付设计、步骤受阻或整批无新观察时唤醒。
 - 新特效可在 Outer 委派前检索已发布 Sprite；Chroma 召回最多十条，按配置的余弦相似度门槛（默认 0.7）与有效第一名分差（默认不超过 0.1）筛选候选。资产查询按候选描述回答，即使当前作品已有版本也允许主动检索；新建需求命中候选时先展示 ID、名称和效果并询问用户选择：原样导入所选资产，或参考候选描述生成新效果。Outer decides whether follow-up requests need retrieval; the host never forces search on delegation or reuse. User choices use prior candidate receipts; import checks only the selected asset ID and source version；用户选择生成时直接进入生成流程，不重复询问。未命中或用户要求新建时继续原生成流程；来源版本已删除或产物缺失时也回退生成；编辑已有作品不自动检索，带参考图的请求跳过检索。
 - Executor 窗口开头的交接消息带上用户需求 `user_intent` 与基线（含源码，`session.task_facts`）；Outer、Plan 的快照把需求放在最前。
+- 只有 Outer 的 `ask` 明确携带 `sprite_ids` 时才生成编号导入选项，按提供的候选 ID 顺序展示；普通澄清不因上下文有检索结果而被替换，Plan 不接受导入选项。
 - 缓存命中靠前缀不变：固定系统规则与工具列表，Executor 窗口只追加，变化快照放窗口之后；超过字节或图片预算才整体压缩，保留需求、当前文件与最新交换。参考图与字体库只在窗口开头读取一次，观察图按路径追加一次。
 - 编辑任务只改用户要求的部分：用 `workspace.edit` 精确替换相关代码或清单，不重排其余源码。历史组合版本先由 `restore_version_files` 静默转为完整组件和 `contract`，保留 Schema、当前默认值、嵌套参数、示例关键词与内容边界，不重跑旧组合器、不改写历史。
 - 新会话的 `line_count` 指定 1～4 个物理行，省略或 null 表示自动；开启双语时仅接受 2/4 行。它约束初始工作区、恢复、组装与保存，不追溯编辑和发布。旧客户端 `two_tier: true` 仍表示两组内容，按生成结果实际是否双语要求两行或四行，不能与显式 `line_count` 同传。

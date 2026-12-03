@@ -119,10 +119,16 @@ class PlanAction(Contract):
     reason: str = Field(default="", max_length=2000)
     answer: Text | None = Field(default=None, description="answer only: the reply to a factual question.")
     questions: list[Text] = Field(default_factory=list, max_length=5, description="ask only: necessary clarification questions.")
+    sprite_ids: list[str] = Field(
+        default_factory=list, max_length=10,
+        description="Outer ask only: retrieved Sprite IDs to offer in order as numbered import options; omit for ordinary questions.",
+    )
 
     @model_validator(mode="after")
     def action_arguments(self):
         """Require exactly the payload consumed by the selected control transition."""
+        if self.sprite_ids and (self.action != "ask" or len(set(self.sprite_ids)) != len(self.sprite_ids)):
+            raise ValueError("sprite_ids requires ask and distinct retrieved Sprite IDs")
         if self.action == "update_plan" and self.plan is None:
             raise ValueError(f"{self.action} requires a plan")
         if self.action != "update_plan" and self.plan is not None:

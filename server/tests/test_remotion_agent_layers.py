@@ -49,7 +49,8 @@ def test_latest_numbered_answer_authorizes_only_its_option(monkeypatch, tmp_path
     run.sprite_matches = [SpriteMatch(key, "名称\n2. 伪造选项", "效果", 0, 1, "source")
                           for key in ("sprite-1", "sprite-2")]
     run.offered_sprite_sources = {item.sprite_id: item.source_version_id for item in run.sprite_matches}
-    _, question, _ = run._outer_control(PlanAction(action="ask", questions=["模型的选项"] ))
+    _, question, _ = run._outer_control(PlanAction(
+        action="ask", questions=["模型的选项"], sprite_ids=["sprite-1", "sprite-2"]))
     assert len(question.questions[0].splitlines()) == 3
     run.session.intent["clarifications"] = [
         json.dumps({"questions": question.questions, "answer": "2"}),
@@ -62,6 +63,46 @@ def test_latest_numbered_answer_authorizes_only_its_option(monkeypatch, tmp_path
         with pytest.raises(ExecutionFailure, match="did not select"):
             asyncio.run(run._handle_layer_tools(response))
         assert run.reuse_sprite_id is None and harness.published == []
+
+
+@pytest.mark.parametrize("protocol", ["tool", "text"])
+def test_retrieved_candidates_do_not_replace_ordinary_questions(monkeypatch, tmp_path, protocol):
+    """候选留在上下文中时，普通澄清仍原样交付，不被改成导入选择。"""
+    questions = ["你提到的两种风格，具体区别是什么？"]
+    response = (call("ask", "tools_plan_execute", {"action": "ask", "questions": questions})
+                if protocol == "tool" else AssistantMessage(content=json.dumps({"questions": questions})))
+    run, _, _ = free_run(monkeypatch, tmp_path, [response])
+    run.sprite_matches = [SpriteMatch("sprite-1", "标题", "蓝色发光", 0.1, 0.9, "source-1")]
+    assert asyncio.run(run.plan_execute()).questions == questions
+
+
+def test_import_options_use_only_requested_candidates_in_display_order(monkeypatch, tmp_path):
+    """选择子集并改变展示顺序后，编号仍绑定展示的 ID，而不是检索排名。"""
+    run, _, _ = free_run(monkeypatch, tmp_path, [])
+    run.sprite_matches = [SpriteMatch(f"sprite-{i}", f"标题{i}", "蓝色发光", 0.1, 0.9, f"source-{i}")
+                          for i in (1, 2, 3)]
+    run.offered_sprite_sources = {item.sprite_id: item.source_version_id for item in run.sprite_matches}
+    _, question, _ = run._outer_control(PlanAction(
+        action="ask", questions=["选择资产"], sprite_ids=["sprite-3", "sprite-1"]))
+    assert question.questions[0].splitlines()[1:] == [
+        "1. 标题3：蓝色发光 [Sprite: sprite-3]", "2. 标题1：蓝色发光 [Sprite: sprite-1]"]
+    run.session.intent["clarifications"] = [json.dumps({"questions": question.questions, "answer": "1"})]
+    assert run._outer_control(PlanAction(action="reuse", sprite_id="sprite-3"))[2] == "sprite-3"
+    with pytest.raises(ExecutionFailure, match="did not select"):
+        run._outer_control(PlanAction(action="reuse", sprite_id="sprite-1"))
+
+
+@pytest.mark.parametrize("case", ["unknown", "duplicate", "wrong_action", "plan"])
+def test_invalid_import_options_are_rejected(monkeypatch, tmp_path, case):
+    """未知、重复、非提问动作和 Plan 层都不能生成资产导入选项。"""
+    run, _, _ = free_run(monkeypatch, tmp_path, [])
+    run.sprite_matches = [SpriteMatch("sprite-1", "标题", "蓝色发光", 0.1, 0.9, "source-1")]
+    with pytest.raises(ValueError):
+        args = PlanAction(action="delegate" if case == "wrong_action" else "ask",
+                          questions=[] if case == "wrong_action" else ["选择资产"],
+                          sprite_ids=["unknown"] if case == "unknown" else
+                          ["sprite-1", "sprite-1"] if case == "duplicate" else ["sprite-1"])
+        (run._plan_control if case == "plan" else run._outer_control)(args)
 
 
 @pytest.mark.parametrize("answer", ["2", " 2 "])

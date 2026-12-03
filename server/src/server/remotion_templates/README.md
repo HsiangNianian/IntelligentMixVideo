@@ -660,7 +660,9 @@ Search rechecks that kind against the current MySQL publication in addition to t
 For questions about published assets, Outer summarizes
 relevant candidates from their descriptions. For a new effect, Outer presents matching candidates with their IDs,
 names and described looks, then asks which one to import or whether to generate a new effect from their descriptions.
-When asking after retrieval, the host displays numbered candidate lines with their Sprite IDs. The user replies
+Only Outer `ask` calls with explicit `sprite_ids` display host-numbered candidate lines, in the requested order.
+IDs must be distinct retrieved candidates; ordinary questions omit this field and remain unchanged even after retrieval.
+Plan cannot offer import options. The user replies
 with one positive number to import, or 0 to generate instead. Reuse checks the latest answer against its displayed
 option line, not current retrieval order; refusal, ambiguous text and a different ID cannot authorize import.
 Only the explicit reuse route can import a searched asset. No additional confirmation or interpretation model is used.

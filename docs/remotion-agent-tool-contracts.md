@@ -154,6 +154,7 @@ Executor 在整个任务内使用固定工具列表。Outer 执行 `tools.plan_e
 `sprite.search`（wire 名 `sprite_search`）接收 `{query: string, kind?: string | null}`，kind 直接使用资产现有的分类值，不另建分类。每任务最多一次，返回当前候选的 ID、名称、描述、分数和源版本 ID；失败返回 `SEARCH_UNAVAILABLE`，可继续生成。
 Outer 根据用户需求判断 `kind`：字效和字幕使用 `SPRITE_KIND_TEXT`，滤镜、视频特效和转场分别使用 `SPRITE_KIND_FILTER_OVERLAY`、`SPRITE_KIND_VIDEO_OVERLAY`、`SPRITE_KIND_TRANSITION_OVERLAY`。无法确定时省略或传 null，检索所有类型；不能把请求默认的 `sprite_kind` 当成用户意图。首次需求由 Outer 检索，后续是否检索由 Outer 判断，query 使用模型针对当前需求提供的描述。宿主不在 delegate/plan/reuse 时补查；用户选择复用或新建时使用上一轮回执中的候选，导入前仅按所选 ID 核对来源版本。
 `reuse {sprite_id}` 必须与用户最新回复的正整数编号所对应的资产 ID 一致，编号与 ID 的对应关系以宿主生成的提问选项为准。回复 0 表示不导入，其他文本不能授权复用。仍须检查资产属于候选列表且来源版本未改变；`complete` 不能直接导入检索到的资产。
+Outer 只有通过 `ask {questions, sprite_ids}` 明确提供本次供选的候选 ID 时，宿主才按该顺序生成编号选项；ID 必须来自检索结果且不能重复。普通澄清省略 `sprite_ids`，问题原样保留；Plan 不接受此字段。
 用户拒绝、询问或要求参考后生成不等于同意原样导入；普通对话仍由 Outer 理解，导入授权只接受明确的选项编号，没有额外解析模型。
 Plan 可 `update_plan`、`continue`、`advance`、`complete`、`ask` 或 `stop`；只提交未完成步骤，已完成步骤由宿主保留。
 

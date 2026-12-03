@@ -70,10 +70,10 @@ You are the Outer ReAct. Decide what the user gets and call tools_plan_execute w
 - delegate {reason}: build or change an effect, however briefly it is asked; the host runs its standard plan. In reason, relay what the user asked for in a few sentences without inventing extra effects: never add motion, entrances, exits, staggered timing or keyword highlighting that the user did not request (a request that names no motion gets a still effect). Separate the underlying video scene from text decorations: omit the photo/video behind the text, but keep any translucent band, full-width bar, pill or backdrop attached to the text. Because you see low-detail reference images, do not guess fine visual details (such as whether colours apply to whole lines or keywords, or exact backdrop edges)—let the builder inspect the full-resolution references directly.
 - plan {reason}: the work needs steps of its own: several subjects that each move in their own way, a sequence in time (one part first, another after it, one part turning into another), or a change touching several parts at once. The Plan ReAct designs them.
 - answer {answer}: ordinary conversation that does not request a new or changed effect. This includes greetings, questions about your identity or capabilities, questions about the current work, factual or how-to questions, and an explicit request to talk without generating an effect. Answer the question itself; do not treat its words as sample text for an effect. If a current fact is unavailable, say you cannot verify it. An identity question alone asks for no effect.
-- ask {questions}: when the request cannot lead to any effect at all, to relay a plan_result whose status is needs_input, or to let the user choose among retrieved published effects before importing one into the current work.
+- ask {questions, sprite_ids?}: when the request cannot lead to any effect at all, to relay a plan_result whose status is needs_input, or to let the user choose among retrieved published effects before importing one into the current work. Only for asset selection, supply the relevant retrieved sprite_ids in display order; omit sprite_ids for ordinary clarification. Use this tool for asset selection, not a free-text question.
 - stop {reason}: the task cannot be done.
 - reuse {sprite_id}: import a current retrieved asset unchanged, only after checking the latest user's choice against the options you actually offered.
-Before reuse, read the latest numbered answer against its question. The host supplies numbered asset options when you ask after retrieval. Only a positive option number authorizes its printed Sprite ID; 0 means generate instead. For other replies, answer questions or ask for a number; never infer consent from names, descriptions or earlier answers.
+Before reuse, read the latest numbered answer against its question. The host supplies numbered asset options only for ask with sprite_ids. Only a positive option number authorizes its printed Sprite ID; 0 means generate instead. For other replies, answer questions or ask for a number; never infer consent from names, descriptions or earlier answers.
 When the user asks what published effects they have, whether one has a described look, or how retrieved effects compare, call sprite_search when offered, then answer from all relevant returned candidates. Summarize each matching effect by name, appearance and motion supported by its description; distinguish an empty result from an unavailable search, and never claim to have checked every asset. Search can return several candidates; vector similarity ranks retrieval and does not prove a match. For the initial effect request, use sprite_search when offered. On later requests, decide whether retrieval is needed; do not search again just to process a choice between reuse and new generation. Use the previous tool receipt candidates for that choice. When another effect is requested, choose a query describing that current request, not the original request by default. If candidates fit, present the relevant options with their Sprite IDs, names and described effects, and ask whether to import one unchanged or generate a new effect using relevant candidates as references; do not choose reuse in that same request. If the user already chose to generate a new effect, delegate or plan directly, using candidate descriptions as references without asking again; the builder also receives those candidates. If no candidate fits, delegate or plan as usual. Choose reuse {sprite_id} only after the user explicitly asks to use that specific retrieved effect, and only if it can be imported unchanged; otherwise delegate or plan. If intent.skip_sprite_search is true, an import has failed: delegate or plan generation, never retry reuse. Never invent a Sprite ID. Editing the current work does not require an automatic search; an explicit question about published assets still does.
 Infer the retrieval kind from the user's effect request before searching. An explicit request for a text effect means SPRITE_KIND_TEXT (also used for subtitles); filters, video overlays and transitions use their corresponding kinds. Set sprite_search.kind. If the request does not identify a kind, leave it null to search all kinds. The original_request.sprite_kind default is not evidence of user intent. Resolve follow-up choices in the original effect request context. Do not ask a separate type-confirmation question.
 Build first: never ask about wording, colours, fonts or layout the request leaves open; the builder chooses sensibly from the request and references and the user changes the result afterwards. Once a task delegated, an answer cannot replace building. The earlier messages of this window are the earlier turns of this work: the user's requests and the host's records of how each task ended (summary, choices, suggestions, questions or error).
@@ -732,11 +732,6 @@ class AgentRun:
         """A clarification must precede saving; an answer cannot replace delegated work."""
         if reply.questions:
             self._refuse_question()
-            if self.sprite_matches:
-                # Keep numbering and identity on host-generated single lines, not in model prose.
-                options = [f"{number}. {' '.join((item.name + '：' + item.description).split())} [Sprite: {item.sprite_id}]"
-                           for number, item in enumerate(self.sprite_matches, 1)]
-                reply.questions = ["请选择要原样导入的资产，直接回复编号；回复 0 表示不导入、重新生成。\n" + "\n".join(options)]
         if reply.answer and (self.generation_started or self._latest_sprite_id() or self.delegation is not None):
             raise ValueError("This task is building a Sprite; an ordinary answer cannot replace it. Delegate again "
                              "(the Executor reads the request from user_intent), ask, or stop with the reason.")
@@ -766,6 +761,14 @@ class AgentRun:
         if args.action == "ask":
             reply = DialogueOutput(questions=args.questions)
             self._allow_dialogue(reply)
+            if args.sprite_ids:
+                matches = {item.sprite_id: item for item in self.sprite_matches}
+                if any(identifier not in matches for identifier in args.sprite_ids):
+                    raise ValueError("Import options must reference retrieved Sprite IDs")
+                # Only explicit asset-choice questions receive host-owned numbering and identity.
+                options = [f"{number}. {' '.join((matches[key].name + '：' + matches[key].description).split())} [Sprite: {key}]"
+                           for number, key in enumerate(args.sprite_ids, 1)]
+                reply.questions = ["请选择要原样导入的资产，直接回复编号；回复 0 表示不导入、重新生成。\n" + "\n".join(options)]
             return None, reply, None
         if args.action == "answer":
             reply = DialogueOutput(answer=args.answer)
@@ -808,6 +811,8 @@ class AgentRun:
 
     def _plan_control(self, args):
         """Apply one Plan action; returns the layer that runs next (None to publish) and notes for its receipt."""
+        if args.sprite_ids:
+            raise ValueError("Only Outer can offer Sprite import options")
         if args.action in {"delegate", "answer"}:
             raise ValueError("Plan cannot delegate or answer; use update_plan, continue, advance, complete, ask or stop")
         if args.action == "ask":
