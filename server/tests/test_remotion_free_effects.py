@@ -210,6 +210,7 @@ def test_four_line_non_bilingual_title_assembles_without_bilingual_fields_and_ro
     assert "1 to 4 non-empty lines" in EXECUTOR_RULES and "x: 0, width: 1080" in EXECUTOR_RULES
     assert "still effect" in OUTER_RULES and "translucent band" in OUTER_RULES
     assert "edge-to-edge full-width band" in EXECUTOR_RULES and "batch workspace_write/workspace_edit and effect_save" in EXECUTOR_RULES
+    assert 'Exports of "imv"' in EXECUTOR_RULES and "fontStack(family: string)" in EXECUTOR_RULES
 
 
 def test_manifest_errors_name_the_json_position_or_the_field():
@@ -616,6 +617,23 @@ def test_image_inspect_enlarges_a_region_of_a_reference(tmp_path):
     assert max(shown["width"], shown["height"]) == 400
     with pytest.raises(ToolFault):
         asyncio.run(current.execute("image.inspect", {"image": 2}, available()))
+
+
+def test_batched_image_inspect_preserves_every_crop_until_consumed(tmp_path):
+    """同批连续调用多次 image.inspect 时按顺序追加观察图并递增编号，消费后再调用重新从 1 开始，避免后者覆盖前者。"""
+    reference = tmp_path / "ref.png"
+    Image.new("RGB", (400, 800), (10, 20, 30)).save(reference)
+    current = free_session(tmp_path)
+    current.images = [reference]
+    first = asyncio.run(current.execute("image.inspect", {"image": 1, "x": 0.0, "y": 0.0, "width": 0.5, "height": 0.5}, available()))
+    second = asyncio.run(current.execute("image.inspect", {"image": 1, "x": 0.5, "y": 0.5, "width": 0.5, "height": 0.5}, available()))
+    assert (first["image"], second["image"]) == (1, 2)
+    assert len(current.observations) == 2 and current.observations_fresh is True
+    assert "x 0 y 0" in current.observations[0][1] and "x 0.5 y 0.5" in current.observations[1][1]
+    # 模拟新一轮开始前消费观察图，下一轮的裁剪应重新从 1 开始并替换旧图。
+    current.observations_fresh = False
+    third = asyncio.run(current.execute("image.inspect", {"image": 1, "x": 0.2, "y": 0.2, "width": 0.4, "height": 0.4}, available()))
+    assert third["image"] == 1 and len(current.observations) == 1
 
 
 @needs_bundler
