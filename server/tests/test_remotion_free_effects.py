@@ -148,17 +148,66 @@ def test_the_manifest_is_corrected_where_the_host_can_and_noted():
 
 @needs_bundler
 @pytest.mark.parametrize(("requested", "change", "field"), [
-    (set(), {"text": {"sample": "一\n二\n三"}}, "/text/sample"),
+    (set(), {"text": {"sample": "一\n二\n三\n四\n五"}}, "/text/sample"),
+    (set(), {"text": {"bilingual": True, "sample": "一\nOne\n二"}}, "/text/sample"),
     ({"two_tier"}, {"text": {"sample": "只有一行", "fonts": [{"family": "Noto Sans CJK SC"}]}}, "/text/sample"),
+    ({"two_tier"}, {"text": {"sample": "一\n二\n三\n四"}}, "/text/sample"),
     ({"bilingual"}, {"text": {"bilingual": False, "sample": "一行"}}, "/text/bilingual"),
     (set(), {"text": {"bilingual": True, "sample": "中文\n还是中文"}}, "/text/sample"),
 ])
 def test_a_sample_that_fits_no_shape_or_misses_a_switch_is_refused(requested, change, field):
-    """示例文字的行数对不上任何形状、缺用户打开的双栏或双语，或双语的第二行不是英文时才拒绝，并指出字段。"""
+    """示例文字的行数超过四行、双语为奇数行、缺用户打开的双栏或双语，或双语的第二行不是英文时才拒绝，并指出字段。"""
     files = starter_files("text", requested, "Noto Sans CJK SC")
     with pytest.raises(ToolFault) as caught:
         build(files, requested, **change)
     assert caught.value.error.field == field
+
+
+@needs_bundler
+def test_four_line_non_bilingual_title_assembles_without_bilingual_fields_and_round_trips():
+    """非双语四行标题支持四行独立颜色/字体/行起点与全宽底条布局，不混入双语的 textEn、translationGap 或强制配对起点。"""
+    from server.remotion_templates.agent import EXECUTOR_RULES
+    from server.remotion_templates.categories import category_problems
+    from server.remotion_templates.tools.effect_tools import _long_text
+
+    files = starter_files("text", set(), "Noto Sans CJK SC")
+    draft, notes = build(
+        files,
+        set(),
+        layout={"x": 0.0, "y": 260.0, "width": 1080, "height": 420},
+        text={
+            "sample": "翻身就两条路\n一个是干！一个是学！\n不会咱就学 有想法就干\n要么成功 要么成长",
+            "keywords": [],
+            "bilingual": False,
+            "keyword_look": False,
+            "font_size": 56,
+            "fonts": [{"family": "Noto Sans CJK SC", "weight": 700, "size_ratio": 1.0}] * 4,
+            "line_starts": [0, 10, 20, 30],
+            "line_gap": 12,
+        },
+        params=[
+            {"name": "line1Color", "schema": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$"}, "default": "#FFF3B0", "title": "第一行颜色", "group": "文字"},
+            {"name": "line2Color", "schema": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$"}, "default": "#FFF3B0", "title": "第二行颜色", "group": "文字"},
+            {"name": "line3Color", "schema": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$"}, "default": "#FFFFFF", "title": "第三行颜色", "group": "文字"},
+            {"name": "line4Color", "schema": {"type": "string", "pattern": "^#[0-9A-Fa-f]{6}([0-9A-Fa-f]{2})?$"}, "default": "#FFFFFF", "title": "第四行颜色", "group": "文字"},
+        ],
+    )
+    properties = draft.parameter_schema["properties"]
+    values = draft.default_parameters
+    assert notes == []
+    assert "textEn" not in properties and "translationGap" not in properties
+    assert values["lineStartFrames"] == [0, 10, 20, 30]
+    assert draft.instances[0].layout.x == 0 and draft.instances[0].layout.width == 1080
+    assert [properties[f"line{i}FontFamily"]["title"] for i in range(1, 5)] == ["第一行字体", "第二行字体", "第三行字体", "第四行字体"]
+    assert category_problems(draft.kind, draft.parameter_schema, {item.name for item in draft.bindings}, values, fonts=set(LIBRARY)) == []
+    spec = contract_probes(draft)
+    assert spec["probe_lines"] == ["注入的第1行文字", "注入的第2行文字", "注入的第3行文字", "注入的第4行文字"]
+    assert "textEn" not in spec["probe"]
+    long_values = _long_text(values)
+    assert len(long_values["text"]) == 100 and len(long_values["text"].split("\n")) == 4
+    again, again_notes = build(restore_files(draft, values), set())
+    assert again_notes == [] and again.default_parameters == values
+    assert "1 to 4 non-empty lines" in EXECUTOR_RULES and "x: 0, width: 1080" in EXECUTOR_RULES
 
 
 def test_manifest_errors_name_the_json_position_or_the_field():
@@ -305,6 +354,65 @@ def free_session(tmp_path, intent=None, spec=None, base=None, report=None):
 
 
 @needs_bundler
+def test_legacy_two_tier_accepts_bilingual_content_without_the_bilingual_switch(tmp_path):
+    """审计回归：仅打开旧双栏开关、按描述生成四行双语时，组装、校验与保存一致通过。"""
+    current = free_session(tmp_path, intent={"original_request": {"description": "上下两组中英双语", "two_tier": True}})
+    current.files = starter_files("text", {"two_tier", "bilingual"}, LIBRARY[0])
+    checked = asyncio.run(current.execute("validate.check", {}, available()))
+    assert checked["passed"] is True, checked
+    saved = asyncio.run(current.execute("effect.save", {}, available()))
+    draft = current.saved_sprites[saved["sprite_id"]]
+    assert draft.default_parameters["lineStartFrames"] == [0, 0, 0, 0]
+    assert draft.default_parameters["textEn"].split("\n") == ["Sample text one", "Sample text two"]
+
+
+@needs_bundler
+@pytest.mark.parametrize(("count", "bilingual"), [(1, False), (2, False), (3, False), (4, False), (2, True), (4, True)])
+def test_selected_line_count_reaches_starter_and_save_gate(tmp_path, count, bilingual):
+    """明确行数生成对应起始工程并通过保存；物理行数、语言字段和逐行字体不丢失。"""
+    current = free_session(tmp_path, intent={"original_request": {"description": "指定行数", "line_count": count, "bilingual": bilingual}})
+    saved = asyncio.run(current.execute("effect.save", {}, available()))
+    draft = current.saved_sprites[saved["sprite_id"]]
+    values = draft.default_parameters
+    assert len(values.get("lineStartFrames", [0])) == count
+    assert ("textEn" in values) is bilingual
+    assert ("translationGap" in values) is (bilingual and count == 4)
+    assert len(draft.effect["text"]["sample"].split("\n")) == count
+    if count > 1:
+        assert all(values[f"line{i}FontFamily"] == LIBRARY[0] for i in range(1, count + 1))
+
+
+@needs_bundler
+def test_selected_line_count_rejects_wrong_manifest_and_preserved_contract(tmp_path):
+    """指定四行时，两行新清单和绕过清单推导的完整 contract 都不能保存，且不留下候选版本。"""
+    current = free_session(tmp_path, intent={"original_request": {"description": "四行标题", "line_count": 4}})
+    current.files = starter_files("text", {"two_tier"}, LIBRARY[0])
+    checked = asyncio.run(current.execute("validate.check", {}, available()))
+    assert checked["passed"] is False and "4 physical lines" in checked["problems"][0]["message"]
+    draft, _ = build(current.files)
+    current.files = {
+        CODE: draft.code,
+        MANIFEST: json.dumps({"kind": "text", "description": "两行完整组件", "layout": {"x": 54, "y": 1180, "width": 972, "height": 480},
+                              "contract": {"parameter_schema": draft.parameter_schema, "default_parameters": draft.default_parameters}}),
+    }
+    with pytest.raises(ToolFault, match="4 physical lines"):
+        asyncio.run(current.execute("effect.save", {}, available()))
+    assert current.saved_sprites == {} and current.latest_sprite_id is None
+
+
+@needs_bundler
+def test_edit_releases_initial_line_count_constraint(tmp_path):
+    """已有成功版本的后续编辑不再被首次行数锁死，可以按新需求改变行数。"""
+    draft, _ = build(starter_files("text", set(), LIBRARY[0], requested_lines=3))
+    current = free_session(tmp_path, spec=SimpleNamespace(sprite=draft, sprite_kind="text"),
+                           base=SimpleNamespace(default_config=draft.default_parameters),
+                           intent={"original_request": {"description": "三行标题", "line_count": 3}, "instruction": "改成四行"})
+    current.files = starter_files("text", set(), LIBRARY[0], requested_lines=4)
+    saved = asyncio.run(current.execute("effect.save", {}, available()))
+    assert len(current.saved_sprites[saved["sprite_id"]].default_parameters["lineStartFrames"]) == 4
+
+
+@needs_bundler
 @pytest.mark.parametrize("duration", [149, 150])
 def test_save_runs_the_whole_gate_and_attaches_the_acceptance_sheet(tmp_path, duration):
     """保存走含单帧字效边界的完整门禁，奇偶预览长度都取中间帧；通过后记下候选与待回看的联系表。"""
@@ -373,7 +481,7 @@ def test_workspace_edits_are_exact_and_a_broken_manifest_is_not_written(tmp_path
     with pytest.raises(ToolFault):
         asyncio.run(current.execute("workspace.write", {"path": "effect.json", "content": "{"}, available()))
     assert current.files[MANIFEST] == before
-    current.files[MANIFEST] = json.dumps(manifest(current.files, text={"sample": "一\n二\n三"}), ensure_ascii=False)
+    current.files[MANIFEST] = json.dumps(manifest(current.files, text={"sample": "一\n二\n三\n四\n五"}), ensure_ascii=False)
     checked = asyncio.run(current.execute("validate.check", {}, available()))
     assert checked["problems"][0]["check"] == "manifest"
 

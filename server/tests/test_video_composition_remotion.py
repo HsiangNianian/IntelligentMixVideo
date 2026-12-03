@@ -1360,6 +1360,25 @@ def test_multi_line_title_splits_the_title_at_its_line_breaks(composition_case, 
     assert item["config"]["lineStartFrames"] == [0, 0] and item["reveal_frame"] == 0
 
 
+def test_four_line_non_bilingual_title_keeps_all_four_lines(composition_case):
+    """四行非双语字效绑定标题时，按换行精确映射到四行，不合并到第二行也不引入英文参数。"""
+    data = multi_line_case(composition_case, target="title")
+    sprite = next(iter(data["remotion"]["assets"].values()))
+    schema = json.loads(sprite["config_schema_json"])
+    schema["properties"]["lineStartFrames"].update(minItems=4, maxItems=4)
+    sprite["config_schema_json"] = json.dumps(schema)
+    sprite["default_config_json"] = json.dumps({
+        **json.loads(sprite["default_config_json"]),
+        "text": "一\n二\n三\n四",
+        "lineStartFrames": [0, 0, 0, 0],
+    })
+    title = "翻身就两条路\n一个是干！一个是学！\n不会咱就学 有想法就干\n要么成功 要么成长"
+    data["request"] = {**data["request"], "title": title}
+    item, = remotion.plan(data, 120).instances
+    assert (item["config"]["text"], item["text"]) == (title, title)
+    assert item["config"]["lineStartFrames"] == [0, 0, 0, 0] and item["reveal_frame"] == 0
+
+
 def bilingual_multi_line_case(composition_case):
     """中英双语各自绑定同一个双栏字效：中文按句分组两行，英文固定单行，英文内容取自译文。"""
     from .conftest import remotion_track
