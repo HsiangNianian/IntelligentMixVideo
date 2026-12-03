@@ -9,6 +9,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { image as localImage } from "./localSessions";
 import { FIXED_COMPOSITION } from "./composition";
 import { DurationPicker } from "./DurationPicker";
+import { LineCountPicker } from "./LineCountPicker";
 import { LoopRounds } from "./LoopRounds";
 import { TaskStatus } from "./TaskStatus";
 import { VersionCard } from "./VersionCard";
@@ -62,7 +63,7 @@ interface Props {
   disabledReason?: string;
   canStop: boolean;
   first: boolean;
-  /** 首条消息另带预览时长与「关键词字效」「双栏」选择；之后的消息不带。 */
+  /** 首条消息另带预览时长、行数、关键词字效和双语选择；之后的消息不带。 */
   onSend: (text: string, images: File[], start?: NewWork) => void;
   onStop: () => void;
   draft?: Draft | null;
@@ -122,7 +123,7 @@ export function ChatPanel({
   const [error, setError] = useState("");
   const [frames, setFrames] = useState<number | null>(FIXED_COMPOSITION.duration_in_frames);
   const [keywordEffect, setKeywordEffect] = useState(false);
-  const [twoTier, setTwoTier] = useState(false);
+  const [lineCount, setLineCount] = useState<NewWork["lineCount"]>(null);
   const [bilingual, setBilingual] = useState(false);
   const switchId = useId();
   const [dragging, setDragging] = useState(false);
@@ -193,10 +194,15 @@ export function ChatPanel({
   /** 按钮与 Enter 共用防重复入口；等待期间保留文字草稿。 */
   function send() {
     if (disabled || (!text.trim() && !images.length) || (first && frames === null)) return;
-    onSend(text, images, first ? { durationInFrames: frames!, keywordEffect, twoTier, bilingual } : undefined);
+    onSend(text, images, first ? { durationInFrames: frames!, keywordEffect, lineCount, bilingual } : undefined);
     setText("");
     setImages([]);
     setError("");
+  }
+  /** 开启双语时将奇数行补成完整的中英组；自动选择和已有偶数行保持不变。 */
+  function changeBilingual(enabled: boolean) {
+    setBilingual(enabled);
+    if (enabled) setLineCount((count) => count === 1 ? 2 : count === 3 ? 4 : count);
   }
   return (
     <section
@@ -419,7 +425,7 @@ export function ChatPanel({
           </div>
         )}
         <Textarea
-          data-update-draft={text || images.length || (first && (frames !== FIXED_COMPOSITION.duration_in_frames || keywordEffect || twoTier || bilingual)) ? `聊天 · ${workTitle}（未发送）` : undefined}
+          data-update-draft={text || images.length || (first && (frames !== FIXED_COMPOSITION.duration_in_frames || keywordEffect || lineCount !== null || bilingual)) ? `聊天 · ${workTitle}（未发送）` : undefined}
           data-update-panel="chat"
           aria-label="字效描述"
           placeholder="描述你想要的字效，或继续提出修改要求…"
@@ -489,21 +495,13 @@ export function ChatPanel({
                 <label htmlFor={`${switchId}-keyword`}>关键词字效</label>
               </div>
             )}
+            {first && <LineCountPicker value={lineCount} bilingual={bilingual} disabled={disabled} onChange={setLineCount} />}
             {first && (
               <div
-                title="生成上下两栏、各自样式的字效（如上栏小字引导语、下栏大字标题）；未打开时由 Agent 按描述与参考图判断"
+                title="每组文字带中文与英文；行数按中英文合计，可选两行或四行；未打开时由 Agent 按描述与参考图判断"
                 className="flex items-center gap-1.5 px-2 text-xs text-muted-foreground"
               >
-                <Switch id={`${switchId}-tiers`} checked={twoTier} disabled={disabled} onCheckedChange={setTwoTier} />
-                <label htmlFor={`${switchId}-tiers`}>双栏</label>
-              </div>
-            )}
-            {first && (
-              <div
-                title="每组文字带中文与英文；同时开启双栏时生成上下两组、共四行，保留各组样式；未打开时由 Agent 按描述与参考图判断"
-                className="flex items-center gap-1.5 px-2 text-xs text-muted-foreground"
-              >
-                <Switch id={`${switchId}-bilingual`} checked={bilingual} disabled={disabled} onCheckedChange={setBilingual} />
+                <Switch id={`${switchId}-bilingual`} checked={bilingual} disabled={disabled} onCheckedChange={changeBilingual} />
                 <label htmlFor={`${switchId}-bilingual`}>双语字幕</label>
               </div>
             )}

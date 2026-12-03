@@ -1,5 +1,5 @@
 /**
- * 浏览器布局回归：模拟 API（创建、SSE 事件与送达确认）和 iframe 协议，验证真实 CSS、指针/键盘分栏、持久化与窄屏交互；
+ * 浏览器布局回归：模拟 API（创建、SSE 事件与送达确认）和 iframe 协议，验证行数选择、真实 CSS、指针/键盘分栏与窄屏交互；
  * 会话历史与模型窗口在浏览器 IndexedDB 中，验证先落盘再 ACK、刷新后原样回传窗口与图片字节。执行 bun run test:remotion-browser。
  */
 import { chromium } from "playwright-core";
@@ -179,6 +179,44 @@ try {
   }
   await page.goto(url);
   await page.getByRole("button", { name: "AI 字效", exact: true }).click();
+  // 行数浮层使用真实指针和键盘交互，浅/深色与窄屏均完整显示；不连接生成服务。
+  await page.getByRole("button", { name: "选择行数", exact: true }).click();
+  const lineSlider = page.getByRole("slider", { name: "字效行数", exact: true });
+  // 截图等待浮层入场动画稳定，再按轨道的实际位置拖动。
+  await page.getByLabel("行数选择", { exact: true }).screenshot({ path: join(screenshots, "imv-line-count-auto.png") });
+  const lineTrack = page.locator('[aria-label="行数选择"] [data-slot="slider-track"]');
+  const trackBox = await lineTrack.boundingBox();
+  const thumbBox = await lineSlider.boundingBox();
+  await page.mouse.move(thumbBox.x + thumbBox.width / 2, thumbBox.y + thumbBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(trackBox.x + trackBox.width * 0.75, trackBox.y + trackBox.height / 2, { steps: 8 });
+  await page.mouse.up();
+  assert.equal(await lineSlider.getAttribute("aria-valuetext"), "3 行");
+  await page.evaluate(() => document.documentElement.classList.remove("dark"));
+  await page.getByLabel("行数选择", { exact: true }).screenshot({ path: join(screenshots, "imv-line-count-light.png") });
+  await page.setViewportSize({ width: 390, height: 844 });
+  const linePopover = page.getByLabel("行数选择", { exact: true });
+  await page.waitForFunction(() => {
+    const box = document.querySelector('[aria-label="行数选择"]')?.getBoundingClientRect();
+    return box && box.x >= 0 && box.right <= innerWidth && box.y >= 0 && box.bottom <= innerHeight;
+  });
+  await linePopover.screenshot({ path: join(screenshots, "imv-line-count-narrow.png") });
+  await lineSlider.press("Escape");
+  await page.getByRole("switch", { name: "双语字幕", exact: true }).click();
+  await page.getByRole("button", { name: "选择行数", exact: true }).click();
+  assert.equal(await lineSlider.getAttribute("aria-valuetext"), "4 行");
+  assert.equal(await linePopover.getByRole("button", { name: /^[13] 行$/ }).count(), 0);
+  await lineSlider.press("ArrowLeft");
+  assert.equal(await lineSlider.getAttribute("aria-valuetext"), "2 行");
+  await lineSlider.press("End");
+  assert.equal(await lineSlider.getAttribute("aria-valuetext"), "4 行");
+  await page.evaluate(() => document.documentElement.classList.add("dark"));
+  await linePopover.screenshot({ path: join(screenshots, "imv-line-count-dark.png") });
+  await page.getByRole("button", { name: "重置为自动", exact: true }).click();
+  assert.equal(await lineSlider.getAttribute("aria-valuetext"), "自动");
+  await lineSlider.press("Escape");
+  await page.getByRole("switch", { name: "双语字幕", exact: true }).click();
+  await page.setViewportSize({ width: 1440, height: 1000 });
   await createWork();
   await page
     .getByText("正在渲染预览…", { exact: true })

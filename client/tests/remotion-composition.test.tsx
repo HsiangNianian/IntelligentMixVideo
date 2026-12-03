@@ -8,6 +8,7 @@ import { remotionServer } from "./remotion-server";
 import { remotionJob, remotionVersion } from "./remotion-fixtures";
 import { fetchMock } from "./setup";
 import { updateDrafts } from "@/lib/update-guard";
+import { ChatPanel } from "@/features/remotion_templates/ChatPanel";
 
 /** 仅提取创建任务的写请求，不把历史列表读取算成重复提交。 */
 function creations() {
@@ -43,21 +44,77 @@ test("新会话钉死固定画布并发送固定初始配置", async () => {
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "图片" }).disabled).toBe(true);
 });
 
-// 新会话打开「关键词字效」「双栏」「双语字幕」后首次请求携带 keyword_effect、two_tier 与 bilingual（关闭时不携带，见上一用例）；
-// 会话创建后三个开关随预览时长一起消失。
-test("打开关键词字效、双栏与双语字幕后首次请求携带这三个选择", async () => {
+// 四行双语通过滑动条选择：首次请求带物理行数与开关，创建后选择入口消失，不再发送旧 two_tier。
+test("滑动选择四行双语后首次请求携带行数和开关", async () => {
   remotionServer(path => path === "/works"
     ? Response.json({ work: { id: "work-1" }, job: remotionJob("running") })
     : undefined);
   await act(async () => { render(<RemotionWorkspace />); });
   fireEvent.click(screen.getByRole("switch", { name: "关键词字效" }));
-  fireEvent.click(screen.getByRole("switch", { name: "双栏" }));
   fireEvent.click(screen.getByRole("switch", { name: "双语字幕" }));
+  fireEvent.click(screen.getByRole("button", { name: "选择行数" }));
+  const slider = screen.getByRole("slider", { name: "字效行数" });
+  expect(slider.getAttribute("aria-valuetext")).toBe("自动");
+  fireEvent.keyDown(slider, { key: "ArrowRight" });
+  expect(slider.getAttribute("aria-valuetext")).toBe("2 行");
+  fireEvent.keyDown(slider, { key: "ArrowRight" });
+  expect(slider.getAttribute("aria-valuetext")).toBe("4 行");
+  fireEvent.keyDown(slider, { key: "Escape" });
   fireEvent.change(screen.getByLabelText("字效描述"), { target: { value: "生成标题" } });
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "发送" })); });
   await waitFor(() => expect(creations()).toHaveLength(1));
-  expect(creations()[0]).toMatchObject({ description: "生成标题", keyword_effect: true, two_tier: true, bilingual: true });
+  expect(creations()[0]).toMatchObject({ description: "生成标题", keyword_effect: true, line_count: 4, bilingual: true });
+  expect(creations()[0]).not.toHaveProperty("two_tier");
   await waitFor(() => expect(screen.queryAllByRole("switch").length).toBe(0));
+  expect(screen.queryByRole("button", { name: "选择行数" })).toBeNull();
+});
+
+// 非双语的每个明确档位都发送准确物理行数；自动档省略字段由首个创建用例覆盖。
+test.each([1, 2, 3, 4])("滑动选择非双语 %i 行并提交", async (count) => {
+  remotionServer(path => path === "/works"
+    ? Response.json({ work: { id: "work-1" }, job: remotionJob("running") })
+    : undefined);
+  await act(async () => { render(<RemotionWorkspace />); });
+  fireEvent.click(screen.getByRole("button", { name: "选择行数" }));
+  const slider = screen.getByRole("slider", { name: "字效行数" });
+  for (let index = 0; index < count; index++) fireEvent.keyDown(slider, { key: "ArrowRight" });
+  expect(slider.getAttribute("aria-valuetext")).toBe(`${count} 行`);
+  fireEvent.keyDown(slider, { key: "Escape" });
+  fireEvent.change(screen.getByLabelText("字效描述"), { target: { value: "多行标题" } });
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "发送" })); });
+  await waitFor(() => expect(creations()).toHaveLength(1));
+  expect(creations()[0].line_count).toBe(count);
+  expect(creations()[0]).not.toHaveProperty("bilingual");
+});
+
+// 开启双语时将奇数物理行补到最近的完整中英组；关闭双语后保留偶数选择。
+test.each([[1, 2], [3, 4]])("%i 行开启双语后调整为 %i 行", async (count, paired) => {
+  render(<ChatPanel messages={[]} first busy={false} disabled={false} canStop={false} onSend={() => {}} onStop={() => {}} />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "选择行数" })); });
+  fireEvent.click(screen.getByRole("button", { name: `${count} 行` }));
+  fireEvent.keyDown(screen.getByRole("slider"), { key: "Escape" });
+  fireEvent.click(screen.getByRole("switch", { name: "双语字幕" }));
+  expect(screen.getByRole("button", { name: "选择行数" }).textContent).toContain(`${paired} 行`);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "选择行数" })); });
+  expect(screen.queryByRole("button", { name: "1 行" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "3 行" })).toBeNull();
+  expect(screen.getByRole("slider").getAttribute("aria-valuetext")).toBe(`${paired} 行`);
+  fireEvent.keyDown(screen.getByRole("slider"), { key: "Escape" });
+  fireEvent.click(screen.getByRole("switch", { name: "双语字幕" }));
+  expect(screen.getByRole("button", { name: "选择行数" }).textContent).toContain(`${paired} 行`);
+});
+
+// 进入上传或生成锁时，即使行数浮层尚未关闭，也不能改变选择或重置。
+test("任务锁禁用已经展开的行数选择", async () => {
+  const props = { messages: [], first: true, busy: false, canStop: false, onSend: () => {}, onStop: () => {} };
+  const { rerender } = render(<ChatPanel {...props} disabled={false} />);
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "选择行数" })); });
+  fireEvent.click(screen.getByRole("button", { name: "3 行" }));
+  await act(async () => { rerender(<ChatPanel {...props} disabled />); });
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "选择行数" }).disabled).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "重置为自动" }).disabled).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "4 行" }).disabled).toBe(true);
+  expect(screen.getByRole("slider").hasAttribute("data-disabled")).toBe(true);
 });
 
 /** 选择下拉中的一项（Radix Select 通过键盘事件操作）。 */
@@ -72,12 +129,18 @@ test("未发送的生成选项参与更新草稿检查", async () => {
   await act(async () => { render(<RemotionWorkspace />); });
   const input = screen.getByLabelText("字效描述");
   expect(updateDrafts()).not.toContain(input);
-  for (const name of ["关键词字效", "双栏", "双语字幕"]) {
+  for (const name of ["关键词字效", "双语字幕"]) {
     fireEvent.click(screen.getByRole("switch", { name }));
     expect(updateDrafts()).toContain(input);
     fireEvent.click(screen.getByRole("switch", { name }));
     expect(updateDrafts()).not.toContain(input);
   }
+  fireEvent.click(screen.getByRole("button", { name: "选择行数" }));
+  fireEvent.click(screen.getByRole("button", { name: "3 行" }));
+  expect(updateDrafts()).toContain(input);
+  fireEvent.click(screen.getByRole("button", { name: "重置为自动" }));
+  expect(updateDrafts()).not.toContain(input);
+  fireEvent.keyDown(screen.getByRole("slider"), { key: "Escape" });
   await chooseDuration("10 秒");
   expect(updateDrafts()).toContain(input);
   await chooseDuration("5 秒");

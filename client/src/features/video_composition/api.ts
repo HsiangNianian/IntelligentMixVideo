@@ -53,8 +53,9 @@ export function getComposition(taskId: string, signal?: AbortSignal, base?: stri
   return request<CompositionTask>(`/${encodeURIComponent(taskId)}`, undefined, signal, base);
 }
 
-/** 操练场只传模式和模板，固定内容由服务端读取；提交不自动重试。 */
-export async function createPlayground(mode: CompositionMode, styleId: string, base?: string): Promise<string> {
-  const result = await request<{ data: string }>("/playground", { mode, styleId }, undefined, base);
+/** 固定内容由服务端读取；同一提交的手动重试沿用 requestId，不自动重发。 */
+export async function createPlayground(mode: CompositionMode, styleId: string, base?: string, requestId?: string): Promise<string> {
+  const result = await request<{ data: string }>("/playground", { mode, styleId, ...(requestId ? { requestId } : {}) }, undefined, base);
+  if (typeof result?.data !== "string" || !result.data) throw new Error("操练场响应缺少任务 ID，请重试提交");
   return result.data;
 }

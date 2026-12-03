@@ -58,7 +58,8 @@ Executor 在整个任务内使用固定工具列表。Outer 执行 `tools.plan_e
 
 字效的 `text` 包含示例内容 `sample`、示例 `keywords`、逐行 `fonts`、`font_size`、可选 `line_starts`、
 `line_gap`、`translation_gap`，以及 `bilingual`、`keyword_look`、`keyword_enabled`、`arrangement`。
-字体项包含 `family`、`weight` 和可选 `size_ratio`。支持单行、双栏、一组或两组中英字幕。
+字体项包含 `family`、`weight` 和可选 `size_ratio`。支持 1～4 行非双语文字、一组或两组中英字幕。
+新会话的 `original_request.line_count` 指定物理行数（自动时为空），组装与保存都核对；它不是清单字段。
 `keyword_look` 声明关键词外观能力；`keyword_enabled` 保存其默认开关，关闭不移除能力。
 `params` 每项为 `name`、`schema`、`default`，以及可选 `title`、`group`。
 

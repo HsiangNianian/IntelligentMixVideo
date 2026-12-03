@@ -206,10 +206,37 @@ def test_generated_two_tier_text_uses_the_fixed_tier_parameters():
     assert name == "line1FontFamily" and "not in the font library" in reason
     [(name, reason)] = generated_problems({**TWO_TIER, "color": COLOR}, {**TWO_TIER_DEFAULTS, "color": "#FFFFFF"})
     assert name == "color" and "line1Color and line2Color" in reason
-    # More than two tiers are not generated.
+    # Three- and four-line non-bilingual texts are allowed when all per-line parameters are present,
+    # while missing later-line parameters, five lines, or bilingual 3-line texts are rejected.
     three = {**TWO_TIER, "lineStartFrames": {**LINE_STARTS, "minItems": 3, "maxItems": 3}}
-    problems = generated_problems(three, {**TWO_TIER_DEFAULTS, "text": "一\n二\n三", "lineStartFrames": [0, 10, 20]})
-    assert [name for name, _ in problems] == ["lineStartFrames"] and "exactly 2 lines" in problems[0][1]
+    missing_third = generated_problems(three, {**TWO_TIER_DEFAULTS, "text": "一\n二\n三", "lineStartFrames": [0, 10, 20]})
+    assert [name for name, _ in missing_third] == ["line3Color", "line3SizeRatio", "line3FontFamily", "line3FontWeight"]
+    four_extra = {
+        f"line{tier}{suffix}": definition
+        for tier in (3, 4)
+        for suffix, definition in (
+            ("Color", COLOR), ("SizeRatio", {"type": "number", "minimum": 0.4, "maximum": 2}), ("FontFamily", TIER_FONT),
+            ("FontWeight", {"type": "integer", "enum": [400, 700]}),
+        )
+    }
+    four = {**TWO_TIER, **four_extra, "lineStartFrames": {**LINE_STARTS, "minItems": 4, "maxItems": 4}}
+    four_defaults = {
+        **TWO_TIER_DEFAULTS,
+        "text": "翻身就两条路\n一个是干！一个是学！\n不会咱就学 有想法就干\n要么成功 要么成长",
+        "lineStartFrames": [0, 0, 0, 0],
+        "line3Color": "#FFFFFF", "line3SizeRatio": 1, "line3FontFamily": "Noto Sans CJK SC", "line3FontWeight": 700,
+        "line4Color": "#FFFFFF", "line4SizeRatio": 1, "line4FontFamily": "Noto Sans CJK SC", "line4FontWeight": 700,
+    }
+    assert generated_problems(four, four_defaults) == []
+    # Explicit 双栏 switch (without bilingual) still requires two lines.
+    [(switch_name, switch_reason)] = [
+        (item.name, item.reason)
+        for item in category_problems("text", schema(four), set(four), four_defaults, TIER_LIBRARY, {"two_tier"})
+    ]
+    assert switch_name == "lineStartFrames" and "switched on 双栏" in switch_reason
+    # Five lines still fail the lineStartFrames schema (MAX_LINES = 4).
+    five = {**four, "lineStartFrames": {**LINE_STARTS, "minItems": 5, "maxItems": 5}}
+    assert [name for name, _ in generated_problems(five, {**four_defaults, "text": "一\n二\n三\n四\n五", "lineStartFrames": [0, 0, 0, 0, 0]})] == ["lineStartFrames"]
     # The free-named per-line style of the earlier generations: every fixed tier parameter is missing and the shared ones must go.
     loose = {**MULTI_LINE, "subtitleColor": COLOR}
     assert [name for name, _ in generated_problems(loose, {**MULTI_LINE_DEFAULTS, "subtitleColor": "#FF00FF"})] == [*TIER_NAMES, "color", "fontWeight"]

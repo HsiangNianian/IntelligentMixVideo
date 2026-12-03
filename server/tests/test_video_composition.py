@@ -1342,7 +1342,7 @@ def test_ims_pending_states_then_success(upstreams, client, composition_case):
 
 def test_store_failure_before_acceptance_returns_503(upstreams, client, composition_case, monkeypatch):
     """受理事务失败不返回 200，异常内容不回显连接或密钥。"""
-    def fail(*args):
+    def fail(*args, **kwargs):
         """模拟数据库写入失败，不影响只读查询与其他 API。"""
         raise OperationalError("secret SQL", {}, Exception("secret connection"))
 

@@ -420,7 +420,7 @@ class Runtime:
         request = inputs.request or self.store.project(job.project_id).request
         requested = {name for name in ("two_tier", "keyword_effect", "bilingual") if getattr(request, name)}
         family = (FontStore.active.families() if FontStore.active is not None else [DEFAULT_FAMILY])[0]
-        files = restore_version_files(base.spec, base.candidate) if base else starter_files(request.sprite_kind, requested, family)
+        files = restore_version_files(base.spec, base.candidate) if base else starter_files(request.sprite_kind, requested, family, requested_lines=request.line_count)
         return from_audit(path, files)
 
     async def code_report(

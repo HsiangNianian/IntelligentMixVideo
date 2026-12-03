@@ -84,9 +84,11 @@ class GenerateTemplateRequest(Contract):
     # The user asked in the new-chat form for a keyword effect: the text effect gives keyword hits their own look or motion.
     # The Agent reads it from user_intent.original_request for every job of the work (see EXECUTOR_RULES).
     keyword_effect: StrictBool = False
-    # The user asked in the new-chat form for a two-tier text (双栏); a new work's effect.save refuses a single-line text then.
+    # Legacy clients request two content groups: two physical lines, or four when the generated effect is bilingual.
     two_tier: StrictBool = False
-    # The user asked for a bilingual subtitle (双语字幕): the two tiers show the Chinese line and its English translation.
+    # Explicit physical lines; omitted/null lets the Agent choose from the description and references.
+    line_count: Annotated[int, Field(strict=True, ge=1, le=4)] | None = None
+    # Bilingual subtitles (双语字幕) contain one or two Chinese/English pairs, totaling two or four physical lines.
     bilingual: StrictBool = False
 
     @model_validator(mode="before")
@@ -103,13 +105,18 @@ class GenerateTemplateRequest(Contract):
 
     @model_validator(mode="after")
     def require_input(self) -> Self:
-        """Require user input and a fixed 30 FPS for new Agent generations."""
+        """Require input, fixed 30 FPS and a consistent physical line choice for new generations."""
         if self.description is None and not self.images:
             raise ValueError(
                 "description or images are required; video is not supported yet"
             )
         if self.composition.fps != 30:
             raise ValueError("new Remotion generations require 30 FPS")
+        if self.line_count is not None:
+            if self.two_tier:
+                raise ValueError("send line_count or legacy two_tier, not both")
+            if self.bilingual and self.line_count not in (2, 4):
+                raise ValueError("bilingual line_count must be 2 or 4 physical lines")
         return self
 
 

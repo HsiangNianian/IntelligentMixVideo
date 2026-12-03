@@ -70,8 +70,9 @@ class ToolSession(EffectTools):
         # A new work must last exactly as long as the user chose; an edit starts from an accepted version
         # and keeps deriving its length from the instances.
         self.target_frames = None if spec else (request.get("composition") or {}).get("duration_in_frames")
-        # The new-chat switches the user turned on (双栏, keyword effect, 双语字幕) bind a new work; edits follow the accepted base.
+        # Initial line count and switches bind a new work; edits follow the accepted base and the new instruction.
         self.requested = set() if spec else {name for name in ("two_tier", "keyword_effect", "bilingual") if request.get(name) is True}
+        self.requested_lines = None if spec else request.get("line_count")
         self.kind = spec.sprite_kind if spec else request.get("sprite_kind")
         self.latest_sprite_id: str | None = None
         self.saved_sprites: dict[str, SpriteRecord] = {}
@@ -79,7 +80,8 @@ class ToolSession(EffectTools):
         self.base = base
         self.feedback = []
         self.files = (restore_version_files(spec, base) if spec is not None and base is not None
-                      else starter_files(self.kind, self.requested, (FontStore.active.families() if FontStore.active is not None else [DEFAULT_FAMILY])[0]))
+                      else starter_files(self.kind, self.requested, (FontStore.active.families() if FontStore.active is not None else [DEFAULT_FAMILY])[0],
+                                         requested_lines=self.requested_lines))
         self.versions = {item.number: (item.spec, item.candidate) for item in versions or []}
         self.observations: list[tuple] = []
         # Whether the observations have yet to reach the Executor's window, and the accepted version's frames of an edit.

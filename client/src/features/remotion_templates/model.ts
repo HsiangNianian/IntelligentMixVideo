@@ -43,11 +43,11 @@ export interface Control {
 }
 /** 效果分类：字效、滤镜、视频特效、转场。 */
 export type SpriteKindName = "text" | "filter_overlay" | "video_overlay" | "transition_overlay";
-/** 新会话首条消息附带的生成选择：预览时长（整帧）与「关键词字效」「双栏」「双语字幕」三个开关。 */
+/** 新会话首条消息附带预览时长、物理行数（null 为自动）及关键词字效、双语开关。 */
 export interface NewWork {
   durationInFrames: number;
   keywordEffect: boolean;
-  twoTier: boolean;
+  lineCount: 1 | 2 | 3 | 4 | null;
   bilingual: boolean;
 }
 /** 成功版本提供代码、参数默认值、控件和画布信息。 */

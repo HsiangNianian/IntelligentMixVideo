@@ -18,7 +18,7 @@ from typing import Any
 from PIL import Image, ImageChops
 from pydantic import ValidationError
 
-from ..categories import EFFECT_PARAMETER, FIXED_TITLES, HEX_COLOR, PARAMETER_GROUP, parameter_problems
+from ..categories import EFFECT_PARAMETER, FIXED_TITLES, HEX_COLOR, MAX_LINES, PARAMETER_GROUP, parameter_problems, required_line_count
 from ..fonts import DEFAULT_FAMILY
 from .compose import _bundle, compose_source, text_configuration
 from .contracts import EffectBounds, EffectManifest, EffectText, SpriteDraft, WorkspaceFile
@@ -119,10 +119,10 @@ def _color_param(name: str, default: str, title: str, group: str) -> dict[str, A
     return {"name": name, "schema": {"type": "string", "pattern": HEX_COLOR}, "default": default, "title": title, "group": group}
 
 
-def starter_files(kind: str | None, requested: set[str], family: str) -> dict[str, str]:
+def starter_files(kind: str | None, requested: set[str], family: str, *, requested_lines: int | None = None) -> dict[str, str]:
     """The workspace a new work starts from: a still example of its kind that passes every check.
 
-    A text effect follows the new-chat switches the user turned on (双栏, 双语字幕, keyword effect), so its shape already
+    A text effect follows the selected physical line count and new-chat switches (legacy 双栏, 双语字幕, keyword effect), so its shape already
     matches them; ``family`` is the font library's default family. The example draws nothing the request asked for.
     """
     if kind in {"filter_overlay"}:
@@ -137,24 +137,26 @@ def starter_files(kind: str | None, requested: set[str], family: str) -> dict[st
             {"name": "speed", "schema": {"type": "number", "minimum": 0.25, "maximum": 4}, "default": 1, "title": "速度", "group": "特效"},
         ]}
         return {CODE: MOTION_STARTER, MANIFEST: json.dumps(manifest, ensure_ascii=False, indent=2)}
-    bilingual, two_tier, keyword = "bilingual" in requested, "two_tier" in requested, "keyword_effect" in requested
+    bilingual, keyword = "bilingual" in requested, "keyword_effect" in requested
+    count = required_line_count(requested, bilingual, requested_lines) or (2 if bilingual else 1)
     if bilingual:
-        lines = ["示例文字一", "Sample text one", "示例文字二", "Sample text two"] if two_tier else ["示例文字", "Sample text"]
+        lines = ["示例文字一", "Sample text one", "示例文字二", "Sample text two"] if count == 4 else ["示例文字", "Sample text"]
         fonts = [{"family": family, "weight": 700 if index % 2 == 0 else 400, "size_ratio": 1 if index % 2 == 0 else 0.5} for index in range(len(lines))]
-    elif two_tier:
+    elif count == 2:
         lines = ["示例引导语", "示例主标题"]
         fonts = [{"family": family, "weight": 400, "size_ratio": 0.6}, {"family": family, "weight": 700, "size_ratio": 1}]
     else:
-        lines = ["示例文字"]
-        fonts = [{"family": family, "weight": 700}]
+        lines = ["示例文字"] if count == 1 else [f"示例文字{index + 1}" for index in range(count)]
+        fonts = [{"family": family, "weight": 700} for _ in lines]
     text: dict[str, Any] = {"sample": "\n".join(lines), "keywords": ["示例"] if keyword else [], "bilingual": bilingual, "keyword_look": keyword,
                             "font_size": 96, "fonts": fonts}
     if len(lines) > 1:
         text |= {"line_starts": [0] * len(lines), "line_gap": 24}
-    if len(lines) == 4:
+    if bilingual and len(lines) == 4:
         text["translation_gap"] = 8
     params = [_color_param("color", "#FFFFFF", "文字颜色", "文字")] if len(lines) == 1 else [
-        _color_param(f"line{index}Color", "#FFFFFF", FIXED_TITLES[f"line{index}Color"], "文字") for index in range(1, len(lines) + 1)
+        _color_param(f"line{index}Color", "#FFFFFF", f"第{'一二三四'[index - 1]}行颜色" if not bilingual and count > 2 else FIXED_TITLES[f"line{index}Color"], "文字")
+        for index in range(1, len(lines) + 1)
     ]
     if keyword:
         params.append(_color_param("keywordEffectColor", "#FFD54A", "关键词颜色", "关键词字效"))
@@ -183,22 +185,28 @@ def _clamp(value: float, bounds: tuple[float, float]) -> float:
     return min(bounds[1], max(bounds[0], value))
 
 
-def _text_block(text: EffectText, fonts: list[str], requested: set[str], duration: int, layout: dict[str, Any], notes: list[str]) -> dict[str, Any]:
+def _text_block(text: EffectText, fonts: list[str], requested: set[str], duration: int, layout: dict[str, Any], notes: list[str],
+                requested_lines: int | None = None) -> dict[str, Any]:
     """The text block `text_configuration` reads, from the manifest's sample content and configuration.
 
-    The shape comes from the sample: one line, two for 双栏 (or one bilingual pair), four for two bilingual groups. Values
-    the host can settle safely (fonts outside the library, weights, ratios, starts, gaps, keywords the sample lacks)
-    are corrected and noted; a sample that does not fit any shape, or misses a shape the user switched on, is refused.
+    The shape comes from the sample: 1 to 4 lines for a regular text effect (2 for 双栏), or 2/4 alternating lines for
+    a bilingual effect. Values the host can settle safely (fonts outside the library, weights, ratios, starts, gaps,
+    keywords the sample lacks) are corrected and noted; a sample that does not fit any shape, differs from the
+    selected physical line count, or misses a shape the user switched on, is refused.
     """
     lines = text.sample.split("\n")
     count = len(lines)
-    if count not in ((2, 4) if text.bilingual else (1, 2)) or not all(line.strip() for line in lines):
+    allowed = (2, 4) if text.bilingual else tuple(range(1, MAX_LINES + 1))
+    if count not in allowed or not all(line.strip() for line in lines):
         raise ToolFault("INVALID_ARGUMENT", (
-            f"text.sample has {count} line(s): write one non-empty line, two for 双栏 (an upper and a lower tier), or with bilingual: true "
+            f"text.sample has {count} line(s): write 1 to {MAX_LINES} non-empty lines separated by \\n (two for 双栏), or with bilingual: true "
             "two or four lines alternating Chinese and its English translation (Chinese 1, English 1, Chinese 2, English 2)."), field="/text/sample")
     if text.bilingual and any(_CJK.search(line) for line in lines[1::2]):
         raise ToolFault("INVALID_ARGUMENT", "With bilingual: true every second line of text.sample is the English translation of the line before it.", field="/text/sample")
-    if "two_tier" in requested and count != (4 if text.bilingual else 2):
+    expected_lines = required_line_count(requested, text.bilingual, requested_lines)
+    if requested_lines is not None and count != expected_lines:
+        raise ToolFault("INVALID_ARGUMENT", f"The user selected {expected_lines} physical lines (original_request.line_count); write exactly that many non-empty lines.", field="/text/sample")
+    if "two_tier" in requested and count != expected_lines:
         raise ToolFault("INVALID_ARGUMENT", "The user switched on 双栏: write two content groups, two lines (four with bilingual: true).", field="/text/sample")
     if "bilingual" in requested and not text.bilingual:
         raise ToolFault("INVALID_ARGUMENT", "The user switched on 双语字幕: set bilingual: true and alternate Chinese lines with their English translations.", field="/text/bilingual")
@@ -236,14 +244,14 @@ def _text_block(text: EffectText, fonts: list[str], requested: set[str], duratio
         starts[0] = 0
         for index in range(1, count):
             starts[index] = max(starts[index], starts[index - 1])
-        if count == 4:
+        if text.bilingual and count == 4:
             starts[1], starts[3] = starts[0], starts[2]
         starts = [min(value, duration - 1) for value in starts]
         if text.line_starts is not None and starts != text.line_starts:
             notes.append(f"text.line_starts became {starts}: one non-decreasing frame per line from 0, a bilingual pair starting together, before the end.")
         gap = 0.0 if text.arrangement == "overlap" else _clamp(text.line_gap if text.line_gap is not None else 24.0, LINE_GAP)
         block |= {"arrangement": text.arrangement, "line_gap": gap, "line_starts": starts}
-        if count == 4:
+        if text.bilingual and count == 4:
             block["translation_gap"] = _clamp(text.translation_gap if text.translation_gap is not None else 8.0, TRANSLATION_GAP)
     kept = [word for word in text.keywords if word in text.sample and len(word) <= SAMPLE_KEYWORD_LENGTH]
     if kept != text.keywords:
@@ -333,7 +341,8 @@ def _layout(manifest: EffectManifest, notes: list[str]) -> dict[str, Any]:
     return {"x": x, "y": y, "width": width, "height": height, "z_index": 0}
 
 
-def assemble(files: dict[str, str], *, fonts: list[str], requested: set[str], duration: int) -> tuple[SpriteDraft, list[str]]:
+def assemble(files: dict[str, str], *, fonts: list[str], requested: set[str], duration: int,
+             requested_lines: int | None = None) -> tuple[SpriteDraft, list[str]]:
     """Build the Sprite draft the workspace describes, with the host's notes on what it corrected.
 
     A text effect's configuration parameters (content, fonts, sizes, gaps, line starts, keyword options and the keyword
@@ -352,7 +361,7 @@ def assemble(files: dict[str, str], *, fonts: list[str], requested: set[str], du
     if manifest.kind == "text":
         if manifest.text is None:
             raise ToolFault("INVALID_ARGUMENT", "A text effect (kind text) needs \"text\": its sample content, fonts and font size.", field="/text")
-        block = _text_block(manifest.text, fonts, requested, duration, layout, notes)
+        block = _text_block(manifest.text, fonts, requested, duration, layout, notes, requested_lines)
         config_schemas, config_defaults = text_configuration(block, fonts or [DEFAULT_FAMILY])
     elif manifest.text is not None:
         notes.append(f"\"text\" only applies to kind text and was ignored for {manifest.kind}.")
