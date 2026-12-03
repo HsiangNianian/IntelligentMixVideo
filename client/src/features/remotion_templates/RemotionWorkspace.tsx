@@ -286,7 +286,7 @@ export function RemotionWorkspace({ review }: { review?: { panel?: string } } = 
               ? <span role="status">正在恢复会话…</span>
               : null
         }
-        history={(onCollapse) =>
+        history={(onCollapse, mobileTrigger) =>
           <HistorySidebar
             items={history.items}
             selected={session.workId}
@@ -296,6 +296,7 @@ export function RemotionWorkspace({ review }: { review?: { panel?: string } } = 
             onRefresh={history.refresh}
             onNew={session.reset}
             onCollapse={onCollapse}
+            mobileTrigger={mobileTrigger}
             dirty={session.dirty}
             onDelete={async (id) => {
               await session.deleteWork(id);

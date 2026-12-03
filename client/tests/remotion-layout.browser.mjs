@@ -266,11 +266,22 @@ try {
   assert.equal(await page.locator('#chat #effects-history').count(), 1);
   assert.equal(await page.getByText("描述想法，预览字效，保留每一次灵感。").count(), 0);
   await page.getByRole("button", { name: "展开历史" }).click();
+  assert.ok(await page.getByRole("complementary", { name: "字效历史会话" }).isVisible());
   await page.getByRole("button", { name: "删除聊天", exact: true }).click();
   await page.getByRole("dialog").waitFor();
   await page.getByRole("button", { name: "取消", exact: true }).click();
   assert.equal(deleted, false);
   await page.getByRole("button", { name: "收起历史栏" }).click();
+  assert.equal(await page.getByRole("complementary", { name: "字效历史会话" }).isVisible(), false);
+  // 宽屏历史成为聊天内的一列，收起仍须真实隐藏，重新打开不能遮住或撑出聊天区域。
+  await page.setViewportSize({ width: 1920, height: 1000 });
+  await page.getByRole("button", { name: "展开历史" }).click();
+  const historyBox = await page.locator("#effects-history").boundingBox();
+  const chatBox = await page.locator("#chat").boundingBox();
+  assert.ok(historyBox.x >= chatBox.x && historyBox.x + historyBox.width < chatBox.x + chatBox.width);
+  await page.getByRole("button", { name: "收起历史栏" }).click();
+  assert.equal(await page.getByRole("complementary", { name: "字效历史会话" }).isVisible(), false);
+  await page.setViewportSize({ width: 1440, height: 1000 });
   const frame = page.locator('iframe[title="Remotion 字效播放器"]');
   const rect = await frame.boundingBox();
   // iframe 与外框保持成功版本的真实画布比例；外框完整落在预览区内。
@@ -449,6 +460,7 @@ try {
     ),
   );
   await page.getByRole("tab", { name: "预览与参数", exact: true }).click();
+  assert.ok(await page.locator("header").getByRole("button", { name: "历史会话", exact: true }).isVisible());
   await page.screenshot({
     path: join(screenshots, "imv-remotion-mobile-preview.png"),
     fullPage: true,
@@ -484,6 +496,12 @@ try {
   assert.equal(await page.getByRole("dialog").count(), 0);
   await page.getByRole("tab", { name: "聊天", exact: true }).click();
   await page.getByRole("heading", { name: "把想法，变成画面" }).waitFor();
+  // 顶栏快捷入口独立于历史列表：先保留未发送文字，再确认顶栏按钮确实重置当前会话。
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.getByRole("textbox", { name: "字效描述" }).fill("测试顶栏新建");
+  await page.locator("header").getByRole("button", { name: "新建会话", exact: true }).click();
+  assert.equal(await page.getByRole("textbox", { name: "字效描述" }).inputValue(), "");
+  await page.setViewportSize({ width: 390, height: 844 });
   // 新会话的时长选择与自定义输入加宽了工具栏：窄屏与三栏桌面下发送按钮都须留在输入框内，不被裁掉。
   await page.getByRole("combobox", { name: "预览时长" }).click();
   await page.getByRole("option", { name: "自定义", exact: true }).click();

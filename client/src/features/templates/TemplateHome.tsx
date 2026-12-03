@@ -210,7 +210,7 @@ export function TemplateCollection({ collection, onCreate, onSelect, onDelete, e
       <div className="flex items-center justify-between gap-3"><h3 className="sketch-text text-xl">{query.trim() ? "搜索结果" : "全部模板"}</h3><span role="status" className="text-xs text-muted-foreground">共 {filtered.length} 个模板</span></div>
       {filtered.length === 0 ? <p className="py-12 text-center text-sm text-muted-foreground">没有找到匹配的模板，请换个名称试试。</p> : <div className="grid grid-cols-2 gap-x-5 gap-y-6 sm:grid-cols-3 xl:grid-cols-6">
         {filtered.map((template) => <div key={template.template_id} className="min-w-0">
-          <TemplateCard template={template} editing={template.template_id === editing?.id} dirty={editing?.dirty ?? false}
+          <TemplateCard template={template} deferCover editing={template.template_id === editing?.id} dirty={editing?.dirty ?? false}
             onOpen={() => actions.onOpen(template)} onDelete={() => actions.onDelete(template)} onCopyId={() => actions.onCopyId(template)} />
           <h4 title={template.name} className="mt-3 truncate text-sm">{template.name}</h4>
           <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{template.description || "暂无模板说明"}</p>

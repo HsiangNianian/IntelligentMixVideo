@@ -54,7 +54,8 @@ function Card({ card }: { card: AssetCard }) {
       <Button
         type="button"
         variant="ghost"
-        className={cn("template-asset-card h-auto min-h-[104px] w-full min-w-0 justify-start gap-2 whitespace-normal rounded-lg border p-1.5 text-left", actions && "pb-8", selected && "is-selected")}
+        // 操作区留白须覆盖工作区未分层的 padding 规则，避免长说明落到绝对定位按钮下方。
+        className={cn("template-asset-card h-auto min-h-[104px] w-full min-w-0 justify-start gap-2 whitespace-normal rounded-lg border p-1.5 text-left", actions && "pb-8!", selected && "is-selected")}
         aria-label={label}
         aria-pressed={selected}
         disabled={disabled}
@@ -113,7 +114,7 @@ export function AssetBrowser<T>({ categories, category, onCategory, categoriesLa
       </div>
       <div className="flex min-w-0 items-start gap-2">
         {categories && (
-          <ToggleGroup type="single" spacing={1} value={category} onValueChange={(value) => { if (value) { onCategory?.(value); setLimit(PAGE_SIZE); } }} aria-label={categoriesLabel} className="template-asset-categories flex max-h-96 w-[60px] shrink-0 flex-col items-stretch justify-start overflow-y-auto @min-[1000px]:max-h-[65dvh]">
+          <ToggleGroup type="single" orientation="vertical" spacing={1} value={category} onValueChange={(value) => { if (value) { onCategory?.(value); setLimit(PAGE_SIZE); } }} aria-label={categoriesLabel} className="template-asset-categories flex max-h-96 w-[60px] shrink-0 flex-col items-stretch justify-start overflow-y-auto @min-[1000px]:max-h-[65dvh]">
             {categories.map((item) => (
               <ToggleGroupItem key={item.value} value={item.value} className="template-category-pill min-h-7 w-full justify-between gap-1 rounded-md border px-1.5 text-left text-[10px] font-normal">
                 <span className="min-w-0 truncate">{item.label}</span>{" "}<span aria-hidden="true" className="template-category-count sr-only">{item.count}</span>

@@ -240,7 +240,7 @@ test("顶栏新建快捷入口与历史栏收起", async () => {
   fireEvent.click(screen.getByRole("button", { name: "收起历史栏" }));
   expect(history.getAttribute("aria-expanded")).toBe("false");
   await generate();
-  fireEvent.click(screen.getAllByRole("button", { name: "新建会话" })[0]);
+  fireEvent.click(within(screen.getByRole("heading", { name: "AI 字效" }).closest("header")!).getByRole("button", { name: "新建会话" }));
   expect(screen.queryByTitle("Remotion 字效播放器")).toBeNull();
 });
 

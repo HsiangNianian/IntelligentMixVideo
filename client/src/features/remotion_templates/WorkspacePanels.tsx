@@ -3,6 +3,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useGroupRef, type Layout } from "react-resizable-panels";
 import { CirclePlus, History, PanelRightClose, PanelRightOpen, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { Hint } from "@/components/Hint";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import { cn } from "@/lib/utils";
 
@@ -26,11 +27,13 @@ function save(value: Layout) {
 
 /** 仅用户拖动时保存尺寸；恢复重置三栏宽度。 */
 export function WorkspacePanels({ history, chat, preview, parameters, mobile, status, action, reviewParameters, onNew }: {
-  history: (onCollapse: () => void) => ReactNode; chat: ReactNode; preview: ReactNode; parameters: ReactNode;
+  history: (onCollapse: () => void, mobileTrigger: HTMLElement | null) => ReactNode; chat: ReactNode; preview: ReactNode; parameters: ReactNode;
   reviewParameters?: object; mobile: string; status: ReactNode; action: ReactNode; onNew: () => void;
 }) {
   const group = useGroupRef();
   const parameterId = useId();
+  // 移动入口留在顶栏，历史组件和删除状态仍与聊天栏一起保持挂载。
+  const [mobileHistoryTrigger, setMobileHistoryTrigger] = useState<HTMLDivElement | null>(null);
   const [parametersCollapsed, setParametersCollapsed] = useState(false);
   const [layout] = useState(readLayout);
   const expandedLayout = useRef(layout);
@@ -53,8 +56,9 @@ export function WorkspacePanels({ history, chat, preview, parameters, mobile, st
   return <div className="flex min-h-0 flex-1 flex-col">
     <header className="paper-surface flex min-h-18 shrink-0 flex-wrap items-center gap-2 border-b border-line bg-surface px-4 py-3">
       <h1 aria-label="AI 字效" className="sketch-text mr-3 text-[22px] max-sm:sr-only">AI 字效</h1>
-      <Button variant="ghost" size="icon-sm" className="hidden rounded-full lg:inline-flex" aria-label={historyOpen ? "收起历史" : "展开历史"} aria-expanded={historyOpen} aria-controls="effects-history" onClick={() => setHistoryOpen((value) => !value)}><History className="size-4" /></Button>
-      <Button variant="ghost" size="icon-sm" className="hidden lg:inline-flex" aria-label="新建会话" onClick={onNew}><CirclePlus className="size-4" /></Button>
+      <Hint label={historyOpen ? "收起历史" : "展开历史"}><Button variant="ghost" size="icon-sm" className="hidden rounded-full lg:inline-flex" aria-label={historyOpen ? "收起历史" : "展开历史"} aria-expanded={historyOpen} aria-controls="effects-history" onClick={() => setHistoryOpen((value) => !value)}><History className="size-4" /></Button></Hint>
+      <Hint label="新建会话"><Button variant="ghost" size="icon-sm" className="hidden lg:inline-flex" aria-label="新建会话" onClick={onNew}><CirclePlus className="size-4" /></Button></Hint>
+      <div ref={setMobileHistoryTrigger} className="lg:hidden" />
       <span className="min-w-0 flex-1 basis-32 truncate text-xs text-fg-subtle">{status}</span>
       <Button variant="ghost" size="sm" className="hidden lg:inline-flex" aria-expanded={!parametersCollapsed} aria-controls={parameterId} onClick={() => {
         const current = group.current?.getLayout();
@@ -83,7 +87,7 @@ export function WorkspacePanels({ history, chat, preview, parameters, mobile, st
         className="min-w-0 flex-1 max-lg:block!" style={{ minHeight: desktop ? 0 : "auto" }}>
         <ResizablePanel id="chat" minSize={historyOpen && wide ? 480 : 280} className={cn("min-w-0 max-lg:h-[calc(100dvh-150px)] max-lg:min-h-[500px]", mobile !== "chat" && "max-lg:hidden!")}>
           <div className="relative flex h-full min-h-0 min-w-0">
-            <div id="effects-history" className={cn("shrink-0 border-r border-line bg-surface lg:absolute lg:inset-y-0 lg:left-0 lg:z-30 lg:w-[240px] lg:shadow-pop 2xl:static 2xl:w-[200px] 2xl:shadow-none", !historyOpen && "lg:hidden")}>{history(() => setHistoryOpen(false))}</div>
+            <div id="effects-history" className={cn("shrink-0 border-r border-line bg-surface lg:absolute lg:inset-y-0 lg:left-0 lg:z-30 lg:w-[240px] lg:shadow-pop 2xl:static 2xl:w-[200px] 2xl:shadow-none", !historyOpen && "lg:hidden")}>{history(() => setHistoryOpen(false), mobileHistoryTrigger)}</div>
             <div className="min-w-0 flex-1">{chat}</div>
           </div>
         </ResizablePanel>

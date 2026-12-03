@@ -1,5 +1,5 @@
 /** 主页云端模板列表、摘要与删除确认测试；真实组件调用存储边界，隔离 HTTP 与桌面 IPC。 */
-import { expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { Tooltip } from "radix-ui";
 import { toast } from "sonner";
@@ -8,6 +8,17 @@ import { jsonListResponse, jsonTemplateResponse, savedTemplate, templateSummary 
 import * as homeCapture from "@/features/templates/homeCoverCapture";
 import { fetchMock, mockDesktop } from "./setup";
 import { apiBase } from "@/lib/api-base";
+
+const originalObserver = globalThis.IntersectionObserver;
+beforeEach(() => {
+  /** 本文件验证列表与补图同步，模拟卡片均可见；滚动生命周期另由 template-cover 和浏览器用例验证。 */
+  globalThis.IntersectionObserver = class {
+    constructor(private callback: IntersectionObserverCallback) {}
+    observe(target: Element) { this.callback([{ target, isIntersecting: true } as IntersectionObserverEntry], this as unknown as IntersectionObserver); }
+    disconnect() {}
+  } as unknown as typeof IntersectionObserver;
+});
+afterEach(() => { globalThis.IntersectionObserver = originalObserver; });
 
 // 场景：拖动后的合成点击不干扰当前位置；随后点侧面封面时只居中。
 test("空间画廊拖动换页不会误打开模板", () => {
@@ -76,8 +87,8 @@ test("最近五项与全部模板共用打开和删除状态", () => {
   expect(recent.getByRole("heading", { name: "模板 0" })).toBeTruthy();
 });
 
-// 场景：全部模板每页十五项；名称搜索忽略大小写和首尾空格，搜索后回第一页，无结果时明确提示。
-test("模板网格按十五项分页并按名称搜索", async () => {
+// 场景：全部模板连续展示；名称搜索忽略大小写和首尾空格，无结果时明确提示。
+test("模板网格连续展示并按名称搜索", async () => {
   const cover = { source: "builtin", revision: "editor-pending", publishedRevision: "", url: "" };
   const templates = Array.from({ length: 32 }, (_, index) => ({ ...savedTemplate(), cover, template_id: `page-${index}`, name: `Travel ${index}`, updated_at: new Date(Date.UTC(2026, 0, index + 1)).toISOString() }));
   fetchMock.mockImplementation((async (_url) => jsonListResponse(templates)) as typeof fetch);

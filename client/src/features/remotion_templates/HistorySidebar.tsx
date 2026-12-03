@@ -1,5 +1,6 @@
 /** 历史会话列表和小屏抽屉复用同一内容，业务数据由工作区从本地会话库提供，不分页。 */
 import { useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { History, MessageSquare, PanelLeftClose, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
@@ -25,6 +26,8 @@ interface Props {
   onRefresh: () => void;
   onNew: () => void;
   onCollapse?: () => void;
+  /** 顶栏中的窄屏入口，不随聊天/预览页签隐藏；不传时在原位显示。 */
+  mobileTrigger?: HTMLElement | null;
   dirty: boolean;
   onDelete: (id: string) => Promise<void>;
 }
@@ -60,6 +63,10 @@ export function HistorySidebar(props: Props) {
       setDeleting(false);
     }
   }
+  const trigger = <Button variant="outline" size="sm" aria-haspopup="dialog" aria-expanded={open} onClick={() => {
+    props.onRefresh();
+    setOpen(true);
+  }}><History />历史会话</Button>;
   return (
     <>
       <aside
@@ -69,17 +76,7 @@ export function HistorySidebar(props: Props) {
         <HistoryList {...props} onDelete={askDelete} />
       </aside>
       <div className="lg:hidden">
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => {
-            props.onRefresh();
-            setOpen(true);
-          }}
-        >
-          <History />
-          历史会话
-        </Button>
+        {props.mobileTrigger ? createPortal(trigger, props.mobileTrigger) : trigger}
         <Dialog open={open} onOpenChange={setOpen}>
           <DialogContent className="top-0 left-0 flex h-dvh max-w-80 translate-x-0 translate-y-0 flex-col rounded-none p-4 sm:max-w-80">
             <DialogTitle>字效历史会话</DialogTitle>
