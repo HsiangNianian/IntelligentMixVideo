@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "IntelligentMixVideo",
-  "version": "0.9.22",
+  "version": "0.9.23",
   "identifier": "com.intelligentmixvideo.client",
   "build": {
     "beforeDevCommand": "bun run dev",
@@ -25,11 +25,22 @@
     "active": true,
     "targets": "all",
     "windows": {
-      "nsis": { "installerHooks": "installer/desktop-name.nsh" },
-      "wix": { "fragmentPaths": ["installer/desktop-name.wxs"], "componentRefs": ["DesktopDisplayName"] }
+      "nsis": {
+        "installerHooks": "installer/desktop-name.nsh"
+      },
+      "wix": {
+        "fragmentPaths": [
+          "installer/desktop-name.wxs"
+        ],
+        "componentRefs": [
+          "DesktopDisplayName"
+        ]
+      }
     },
     "linux": {
-      "deb": { "desktopTemplate": "target/imv.desktop.hbs" },
+      "deb": {
+        "desktopTemplate": "target/imv.desktop.hbs"
+      },
       "appimage": {
         "bundleMediaFramework": true
       }
