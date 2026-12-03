@@ -43,7 +43,7 @@ function CoverPlayer({ asset, active }: { asset: SpriteAsset; active: boolean })
   const [status, setStatus] = useState<Status>("loading");
   const [position, setPosition] = useState(0);
   const [shown, setShown] = useState(false);
-  const aspect = Math.min(2, Math.max(0.5, asset.aspect));
+  const aspect = asset.aspect;
 
   // 可见性：进入视口才加载；离开视口卸载并回到初始状态，已判定为不支持或失败的资产不重复尝试。
   useEffect(() => {
@@ -106,7 +106,8 @@ function CoverPlayer({ asset, active }: { asset: SpriteAsset; active: boolean })
 
   const unavailable = status === "unsupported" || status === "failed";
   return (
-    <div ref={box} aria-hidden="true" className="relative w-full overflow-hidden" style={{ aspectRatio: aspect }}>
+    // 方形槽位内按完整画布比例缩放，竖屏减小宽度，横屏减小高度。
+    <div ref={box} aria-hidden="true" className="relative shrink-0 overflow-hidden" style={{ width: `${Math.min(1, aspect) * 100}%`, aspectRatio: aspect }}>
       {visible && !unavailable && (
         <iframe
           ref={frame}
