@@ -1,6 +1,7 @@
-"""验证打包脚本的稳定版本选择、原生依赖闭包与最终安装包的启动路径。"""
+"""验证依赖索引导出、稳定版本选择、原生依赖闭包与安装包启动；执行 uv run --locked pytest tests/test_bundle_build.py。"""
 
 import importlib.util
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -22,6 +23,46 @@ def test_build_arguments_are_not_shell_commands(tmp_path, script):
     payload = f"space ; touch {marker} $(touch {marker})"
     assert module.run(sys.executable, "-c", "import sys; print(sys.argv[1])", payload) == payload
     assert not marker.exists()
+
+
+def test_bundle_dependency_export_preserves_project_index(tmp_path, monkeypatch):
+    """实际离线导出随包依赖，安装输入须携带项目镜像和哈希；不下载解释器或安装依赖。"""
+    spec = importlib.util.spec_from_file_location("bundle_index", SPEC.origin.replace("build-ffmpeg.py", "bundle-backend.py"))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    python = tmp_path / "python" / ("python.exe" if sys.platform == "win32" else "bin/python3")
+    python.parent.mkdir(parents=True)
+    python.touch()
+    for key in list(os.environ):
+        if key.startswith("UV_"):
+            monkeypatch.delenv(key)
+    monkeypatch.setenv("UV_CACHE_DIR", str(tmp_path / "uv-cache"))
+    monkeypatch.setenv("UV_PYTHON", sys.executable)
+    monkeypatch.setenv("UV_PYTHON_DOWNLOADS", "never")
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "config"))
+    monkeypatch.setenv("APPDATA", str(tmp_path / "config"))
+    requirements = []
+
+    def run(*args):
+        """只运行真实 uv export，在依赖安装前捕获输入并停止后续平台打包。"""
+        command = [str(arg) for arg in args]
+        if command[:3] == ["uv", "python", "install"]:
+            return ""
+        if command[:3] == ["uv", "python", "find"]:
+            return str(python)
+        if command[:2] == ["uv", "export"]:
+            return subprocess.check_output(command, text=True, timeout=30).strip()
+        if command[:3] == ["uv", "pip", "install"]:
+            requirements.append(Path(command[command.index("--requirements") + 1]).read_text())
+            raise RuntimeError("stop before bundled dependency installation")
+        pytest.fail(f"Unexpected build command: {command}")
+
+    monkeypatch.setattr(module, "run", run)
+    with pytest.raises(RuntimeError, match="stop before bundled dependency installation"):
+        module.main()
+    assert len(requirements) == 1
+    assert "--index-url https://pypi.tuna.tsinghua.edu.cn/simple" in requirements[0].splitlines()
+    assert "--hash=sha256:" in requirements[0]
 
 
 @pytest.mark.parametrize("dynamic,status,stdout,stderr", [
