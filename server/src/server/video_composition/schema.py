@@ -1,4 +1,4 @@
-"""合成请求、状态和业务快照校验；URL 只校验，不改写签名查询参数。"""
+"""合成请求、状态和业务快照校验；空视频地址归一化，非空 URL 保留原始签名。"""
 
 from datetime import datetime
 from typing import Annotated, Literal, Self
@@ -94,6 +94,10 @@ class CompositionRequest(APIModel):
         """新请求先按文案来源判定模式再合并正文；调用方不能指定内部模式。"""
         if isinstance(value, dict):
             value = value.copy()
+            # 在 URL 校验和旧快照模式判定前，将空视频地址视为未提供。
+            for key in ("videoUrl", "video_url"):
+                if value.get(key) == "":
+                    value[key] = None
             text, copy = (None if isinstance(item, str) and not item.strip() else item
                           for item in (value.get("text"), value.get("copy", value.get("copy_text"))))
             audio = value.get("audioUrl", value.get("audio_url"))

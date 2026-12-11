@@ -60,7 +60,7 @@
 | --- | --- | --- | --- |
 | `text` | string/null | standard | 数字人口播文案，非空时选择数字人模式；最多 20000 字符 |
 | `copy` | string/null | 否 | 纯素材配音的字幕文案，最多 20000 字符；与 `text` 不得同时非空，判定模式后内部统一保存为 `text` |
-| `videoUrl` | string/null | standard | 数字人视频 HTTP(S) 直链；不参与模式判断，纯素材模式即使携带也不作为主视频使用 |
+| `videoUrl` | string/null | standard | 数字人视频 HTTP(S) 直链；空字符串 `""` 按 null 处理，standard 仍须提供有效地址；不参与模式判断，纯素材模式即使携带也不作为主视频使用 |
 | `audioUrl` | string/null | standard / materials_voice | 配音 HTTPS 直链，供 ASR 获取完整音频时长和合成；非空口播文案必须提供此字段，无语音必须省略或传 null |
 | `styleId` | string(UUID) | 是 | 已保存的云端模板 ID；后台从服务端模板存储读取 |
 | `title` | string/null | 否 | 标题；省略、null 或全空白时不生成标题 |

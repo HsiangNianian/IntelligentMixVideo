@@ -68,14 +68,42 @@ def test_material_voice_uses_order_and_full_audio(upstreams, client, composition
     assert "copy" not in data["request"] and data["request"]["compositionMode"] == "materials_voice"
 
 
+@pytest.mark.parametrize("video_field", ["videoUrl", "video_url"])
+@pytest.mark.parametrize("voiced", [False, True])
+def test_empty_video_url_accepts_material_modes(upstreams, client, composition_case, video_field, voiced):
+    """空视频地址按 null 受理两种素材模式，持久化后仍只使用传入素材，不触发匹配。"""
+    request = {"styleId": composition_case["request"]["styleId"], video_field: "",
+               "materials": [{"fileUrl": f"https://media.test/{i}.jpg", "type": "image"} for i in range(3)],
+               "processRules": {"videoDuration": 8}}
+    if voiced:
+        request.update(copy=composition_case["request"]["text"], audioUrl=composition_case["request"]["audioUrl"])
+    response = client.post(BASE, json=request)
+    assert response.status_code == 200
+    task_id = response.json()["data"]
+    assert response.json() == {"code": 200, "message": "操作成功", "data": task_id}
+    assert response.headers["Location"] == f"{BASE}/{task_id}"
+    result = finished(client, task_id)
+    assert result["status"] == "succeeded", result
+    data = store.get(task_id)["data"]
+    assert data["request"]["videoUrl"] is None
+    assert data["request"]["compositionMode"] == ("materials_voice" if voiced else "materials_silent")
+    assert data["raw_request"][video_field] == ""
+    clips = data["timeline"]["VideoTracks"][0]["VideoTrackClips"]
+    assert [clip["MediaURL"] for clip in clips] == [item["fileUrl"] for item in request["materials"]]
+    assert clips[-1]["TimelineOut"] == 8
+    assert upstreams["posts"] == upstreams["gets"] == []
+    assert upstreams["asr_calls"] == upstreams["segment_calls"] == int(voiced)
+
+
 @pytest.mark.parametrize("patch", [
     {"text": "正文", "copy": "正文"}, {"text": "数字人", "copy": "素材字幕"},
     {"text": "正文", "audioUrl": None}, {"copy": "字幕", "audioUrl": None},
     {"text": "正文", "videoUrl": None}, {"copy": "字幕", "materials": []},
+    {"text": "正文", "videoUrl": ""}, {"videoUrl": " "}, {"videoUrl": "not-a-url"},
     *[{field: value} for field in ("text", "copy") for value in (0, False, [], {}, "字" * 20001)],
 ])
 def test_mode_parameter_errors_do_not_create_tasks(upstreams, client, composition_case, patch):
-    """歧义文案、无配音文案、缺失本模式素材及非法文案均在受理前返回 422，不调用上游。"""
+    """歧义文案、无配音文案、缺失本模式素材及非法文案或地址均在受理前返回 422，不调用上游。"""
     request = {**composition_case["request"], "text": None, "processRules": {"videoDuration": 8},
                "materials": [{"fileUrl": "https://media.test/a.jpg", "type": "image"}], **patch}
     response = client.post(BASE, json=request)
@@ -241,11 +269,12 @@ def test_material_probe_failures_do_not_render(upstreams, client, composition_ca
     assert upstreams["submits"] == [] and upstreams["asr_calls"] == int(mode == "standard" and not missing_tool)
 
 
+@pytest.mark.parametrize("empty_video", [False, True])
 @pytest.mark.parametrize("voiced", [False, True])
-def test_insufficient_materials_fail_asynchronously_and_notify(upstreams, client, composition_case, voiced):
-    """两种素材模式即使携带 videoUrl 也检查时长，不足先受理再失败并通知，且不提交 IMS。"""
+def test_insufficient_materials_fail_asynchronously_and_notify(upstreams, client, composition_case, voiced, empty_video):
+    """两种素材模式的视频地址为空或有效都检查时长，不足先受理再失败并通知，且不提交 IMS。"""
     request = {"styleId": composition_case["request"]["styleId"],
-               "videoUrl": composition_case["request"]["videoUrl"],
+               "videoUrl": "" if empty_video else composition_case["request"]["videoUrl"],
                "processRules": {"videoDuration": 6.5}, "callbackUrl": "https://notify.example.test/result",
                "materials": [{"fileUrl": "https://media.test/image.jpg", "type": "image"}]}
     if voiced:

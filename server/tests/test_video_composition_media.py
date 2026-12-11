@@ -75,9 +75,11 @@ def test_mode_is_internal_and_saved_before_text_normalization(composition_case, 
     ({"videoUrl": "https://media.test/avatar.mp4"}, "standard"),
     ({"videoUrl": None}, "materials_voice"),
     ({"videoUrl": None, "audioUrl": None}, "materials_silent"),
+    ({"videoUrl": ""}, "materials_voice"),
+    ({"videoUrl": "", "audioUrl": None}, "materials_silent"),
 ])
 def test_legacy_snapshot_keeps_original_mode(composition_case, fields, expected):
-    """旧任务没有模式且 copy 已合并成 text；恢复仍按旧规则，包括无声快照残留文案。"""
+    """旧任务恢复沿用 URL 规则，空视频地址等同 null，兼容无声快照残留文案。"""
     saved = {**composition_case["request"], "materials": [{"fileUrl": "https://media.test/a.jpg", "type": "image"}],
              "processRules": {"videoDuration": 3}, **fields}
     assert CompositionRequest.from_snapshot(saved).composition_mode == expected
