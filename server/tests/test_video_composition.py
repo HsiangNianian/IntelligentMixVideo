@@ -269,46 +269,98 @@ def test_material_probe_failures_do_not_render(upstreams, client, composition_ca
     assert upstreams["submits"] == [] and upstreams["asr_calls"] == int(mode == "standard" and not missing_tool)
 
 
+@pytest.mark.parametrize("kinds,expected_durations", [
+    (["image"], [8.375]),
+    (["image", "image"], [3, 5.375]),
+    (["video", "image"], [2.5, 5.875]),
+])
+def test_material_voice_extends_last_image_to_audio_end(upstreams, client, composition_case, monkeypatch, kinds, expected_durations):
+    """单图、多图和视频后接图不足时，只延长末图至含静音的小数秒配音终点，不召回素材。"""
+    seen = []
+
+    async def duration(url, timeout):
+        """混排场景只探测视频，图片不读取远端媒体。"""
+        seen.append(url)
+        return 2.5
+
+    monkeypatch.setattr(service.media, "video_duration", duration)
+    upstreams["raw"]["properties"]["original_duration_in_milliseconds"] = 8375
+    request = {"styleId": composition_case["request"]["styleId"], "videoUrl": "",
+               "audioUrl": composition_case["request"]["audioUrl"], "copy": composition_case["request"]["text"],
+               "materials": [{"fileUrl": f"https://media.test/{i}", "type": kind} for i, kind in enumerate(kinds)],
+               "processRules": {"videoDuration": 1}}
+    response = client.post(BASE, json=request)
+    assert response.status_code == 200
+    task_id = response.json()["data"]
+    assert response.json() == {"code": 200, "message": "操作成功", "data": task_id}
+    assert response.headers["Location"] == f"{BASE}/{task_id}"
+    result = finished(client, task_id)
+    assert result["status"] == "succeeded", result
+    data = store.get(task_id)["data"]
+    assert data["material_durations"] == expected_durations
+    clips = data["timeline"]["VideoTracks"][0]["VideoTrackClips"]
+    assert [clip["MediaURL"] for clip in clips] == [item["fileUrl"] for item in request["materials"]]
+    assert clips[-1]["Type"] == "Image" and clips[-1]["Duration"] == expected_durations[-1]
+    assert clips[-1]["TimelineOut"] == 8.375
+    if len(clips) > 1:
+        assert clips[0]["TimelineOut"] == clips[-1]["TimelineIn"] == expected_durations[0]
+    assert data["timeline"]["AudioTracks"][0]["AudioTrackClips"][0]["TimelineOut"] == 8.375
+    assert seen == [item["fileUrl"] for item in request["materials"] if item["type"] == "video"]
+    assert upstreams["posts"] == upstreams["gets"] == [] and len(upstreams["submits"]) == 1
+
+
 @pytest.mark.parametrize("empty_video", [False, True])
 @pytest.mark.parametrize("voiced", [False, True])
-def test_insufficient_materials_fail_asynchronously_and_notify(upstreams, client, composition_case, voiced, empty_video):
-    """两种素材模式的视频地址为空或有效都检查时长，不足先受理再失败并通知，且不提交 IMS。"""
+def test_insufficient_materials_fail_asynchronously_and_notify(upstreams, client, composition_case, monkeypatch, voiced, empty_video):
+    """有声末尾视频和无声图片不足仍先受理再失败通知，不提交 IMS，也不延长中间图片。"""
+    async def duration(url, timeout):
+        """隔离末尾视频探测，三秒视频与前图共六秒，不能覆盖八秒配音。"""
+        return 3
+
+    monkeypatch.setattr(service.media, "video_duration", duration)
     request = {"styleId": composition_case["request"]["styleId"],
                "videoUrl": "" if empty_video else composition_case["request"]["videoUrl"],
                "processRules": {"videoDuration": 6.5}, "callbackUrl": "https://notify.example.test/result",
                "materials": [{"fileUrl": "https://media.test/image.jpg", "type": "image"}]}
     if voiced:
         request.update(copy=composition_case["request"]["text"], audioUrl=composition_case["request"]["audioUrl"])
+        request["materials"].append({"fileUrl": "https://media.test/last.mp4", "type": "video"})
     response = client.post(BASE, json=request)
     assert response.status_code == 200
     task_id = response.json()["data"]
     result = finished(client, task_id)
     assert result["status"] == "failed" and result["error"]["code"] == "materials_duration_insufficient"
-    assert "3 秒" in result["error"]["message"] and f"{8 if voiced else 6.5} 秒" in result["error"]["message"]
+    assert f"{6 if voiced else 3} 秒" in result["error"]["message"] and f"{8 if voiced else 6.5} 秒" in result["error"]["message"]
     assert notified(task_id)["data"]["notification_status"] == "sent"
     assert upstreams["notifications"][0]["body"]["errorMessage"] == result["error"]["message"]
     assert upstreams["submits"] == upstreams["posts"] == [] and upstreams["asr_calls"] == int(voiced)
 
 
 @pytest.mark.anyio
-async def test_material_assembling_recovery_uses_saved_durations(upstreams, composition_case, composition_runtime, monkeypatch):
-    """组装恢复由保存的请求推导模式，复用时长与素材探测结果，不重复 ASR、匹配或探测。"""
+@pytest.mark.parametrize("voiced", [False, True])
+async def test_material_assembling_recovery_uses_saved_durations(upstreams, composition_case, composition_runtime, monkeypatch, voiced):
+    """恢复复用视频探测或末图延长后的时长，不重复 ASR、匹配或探测，也不将末图重置为三秒。"""
     store.initialize_schema()
 
-    async def forbidden(*args):
+    async def forbidden(*args, **kwargs):
         """任何重复探测都表示恢复边界错误。"""
         pytest.fail("恢复不得重新探测已保存的素材")
 
     monkeypatch.setattr(service.media, "material_durations", forbidden)
     request = {"styleId": composition_case["request"]["styleId"],
                "processRules": {"videoDuration": 3}, "materials": [{"fileUrl": "https://media.test/a.mp4", "type": "video"}]}
+    if voiced:
+        request.update(audioUrl=composition_case["request"]["audioUrl"],
+                       materials=[{"fileUrl": "https://media.test/a.jpg", "type": "image"}])
     record = store.create(request, composition_runtime.settings.output())
-    record = store.advance(record, "assembling", template=composition_case["template"], duration_ms=3000,
-                           segmentation={"segments": []}, matches=[], material_durations=[5])
+    record = store.advance(record, "assembling", template=composition_case["template"], duration_ms=8375 if voiced else 3000,
+                           segmentation={"segments": []}, matches=[], material_durations=[8.375] if voiced else [5])
     await composition_runtime._execute(record)
     result = store.get(record["task_id"])
     assert result["status"] == "succeeded", result["data"].get("error")
-    assert result["data"]["timeline"]["VideoTracks"][0]["VideoTrackClips"][0]["Out"] == 3
+    clip = result["data"]["timeline"]["VideoTracks"][0]["VideoTrackClips"][0]
+    assert clip["TimelineOut"] == (8.375 if voiced else 3)
+    assert clip["Duration" if voiced else "Out"] == (8.375 if voiced else 3)
     assert upstreams["posts"] == [] and upstreams["asr_calls"] == upstreams["segment_calls"] == 0
 
 

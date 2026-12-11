@@ -1,4 +1,4 @@
-"""合成媒体时长准备：异步探测视频流，纯素材图片固定三秒；够长即停止，超时或取消回收子进程。
+"""合成媒体时长准备：异步探测视频流，图片默认三秒，有声可延长末图；够长即停止，超时或取消回收子进程。
 
 FFprobe 的启动、协议白名单、超时和回收统一由 `ffprobe_json` 完成，Remotion 叠加视频也复用它。
 """
@@ -65,8 +65,10 @@ async def video_duration(url: str, timeout: float) -> float:
         raise CompositionError("material_probe_failed", "无法读取素材视频的有效时长", "assembling") from None
 
 
-async def material_durations(materials: list[Material], duration: float, timeout: float) -> list[float]:
-    """按请求顺序读取实际需要的素材；保留源时长供时间线裁切，不访问后续未使用的素材。"""
+async def material_durations(
+    materials: list[Material], duration: float, timeout: float, *, extend_last_image: bool = False,
+) -> list[float]:
+    """按序准备素材时长，够长即停止；允许时仅延长末尾图片补足目标，其余时长保留供裁切。"""
     durations = []
     total = 0.0
     for material in materials:
@@ -75,6 +77,9 @@ async def material_durations(materials: list[Material], duration: float, timeout
         total += seconds
         if total + 1e-8 >= duration:
             return durations
+    if extend_last_image and materials and materials[-1].type == "image":
+        durations[-1] += duration - total
+        return durations
     raise CompositionError(
         "materials_duration_insufficient", f"素材总时长 {total:g} 秒不足目标时长 {duration:g} 秒", "assembling",
     )

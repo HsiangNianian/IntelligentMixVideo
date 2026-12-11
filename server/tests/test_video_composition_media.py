@@ -93,8 +93,9 @@ def test_invalid_saved_mode_is_not_reinterpreted(composition_case, mode):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("extend_last_image", [False, True])
 @pytest.mark.parametrize("duration", [3, 6, 4.5])
-async def test_images_cover_target_without_probing(monkeypatch, duration):
+async def test_images_cover_target_without_probing(monkeypatch, duration, extend_last_image):
     """图片各三秒，等长完整使用、超长留给时间线裁尾，未用到的视频不访问。"""
     async def forbidden(*args):
         """图片和未使用素材均不应发起探测。"""
@@ -103,7 +104,7 @@ async def test_images_cover_target_without_probing(monkeypatch, duration):
     monkeypatch.setattr(media, "video_duration", forbidden)
     materials = [Material(file_url="https://media.test/a.jpg", type="image") for _ in range(2)]
     materials.append(Material(file_url="https://media.test/unused.mp4", type="video"))
-    assert await media.material_durations(materials, duration, 1) == ([3] if duration == 3 else [3, 3])
+    assert await media.material_durations(materials, duration, 1, extend_last_image=extend_last_image) == ([3] if duration == 3 else [3, 3])
 
 
 @pytest.mark.anyio
