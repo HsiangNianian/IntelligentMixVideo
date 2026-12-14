@@ -565,7 +565,7 @@ test("创建表单拒绝空白名称并支持取消", async () => {
   expect(within(dialog).getByLabelText<HTMLInputElement>("模板名称").maxLength).toBe(100);
 });
 
-// 场景：画廊显示当前模板说明，点击封面只传递该模板 ID。
+// 场景：网格显示模板说明，点击封面只传递该模板 ID。
 test("模板封面选择传递 ID", () => {
   const template = { ...savedTemplate(), description: "用于产品视频的文字效果" };
   const selections: TemplateSelection[] = [];

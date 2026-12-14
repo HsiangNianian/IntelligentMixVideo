@@ -1,6 +1,6 @@
 /** 主页云端模板列表、摘要与删除确认测试；真实组件调用存储边界，隔离 HTTP 与桌面 IPC。 */
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { createEvent, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { Tooltip } from "radix-ui";
 import { toast } from "sonner";
 import { TemplateCollection, TemplateHome, type TemplateSelection } from "@/features/templates/TemplateHome";
@@ -20,73 +20,6 @@ beforeEach(() => {
 });
 afterEach(() => { globalThis.IntersectionObserver = originalObserver; });
 
-// 场景：拖动后的合成点击不干扰当前位置；随后点侧面封面时只居中。
-test("空间画廊拖动换页不会误打开模板", () => {
-  const templates = Array.from({ length: 3 }, (_, index) => ({ ...templateSummary(savedTemplate()), template_id: `drag-${index}`, name: `拖动 ${index}` }));
-  const selections: TemplateSelection[] = [];
-  render(<TemplateCollection collection={{ templates, loading: false, error: "", refresh: () => {} }} onCreate={() => {}} onSelect={(value) => selections.push(value)} />);
-  const stage = screen.getByLabelText("拖动或滚轮浏览模板");
-  Object.defineProperty(stage.querySelector(".template-gallery-item"), "offsetWidth", { value: 240 });
-  stage.setPointerCapture = () => {};
-  fireEvent.pointerDown(stage, { button: 0, pointerId: 1, clientX: 500 });
-  fireEvent.pointerMove(stage, { pointerId: 1, clientX: 300 });
-  expect(stage.getAttribute("data-dragging")).toBe("true");
-  fireEvent.pointerUp(stage, { pointerId: 1, clientX: 300 });
-  expect(screen.getByRole("heading", { name: "拖动 1", level: 2 })).toBeTruthy();
-  const card = within(stage).getByRole("button", { name: "居中展示：拖动 2" });
-  fireEvent.click(card, { detail: 1 });
-  expect(screen.getByRole("heading", { name: "拖动 1", level: 2 })).toBeTruthy();
-  fireEvent.pointerDown(card, { button: 0, pointerId: 2, clientX: 300 });
-  fireEvent.pointerUp(card, { pointerId: 2, clientX: 300 });
-  fireEvent.click(card, { detail: 1 });
-  expect(screen.getByRole("heading", { name: "拖动 2", level: 2 })).toBeTruthy();
-  expect(selections).toHaveLength(0);
-});
-
-// 场景：滚轮可双向循环浏览；Ctrl 缩放与单张封面的默认滚动不被接管。
-test("空间画廊滚轮浏览仅接管多模板区域", () => {
-  const templates = Array.from({ length: 3 }, (_, index) => ({ ...templateSummary(savedTemplate()), template_id: `wheel-${index}`, name: `滚轮 ${index}` }));
-  const props = { onCreate: () => {}, onSelect: () => {} };
-  const collection = { templates, loading: false, error: "", refresh: () => {} };
-  const view = render(<TemplateCollection {...props} collection={collection} />);
-  const stage = screen.getByLabelText("拖动或滚轮浏览模板");
-  expect(fireEvent.wheel(stage, { deltaY: -100 })).toBe(false);
-  expect(screen.getByRole("heading", { name: "滚轮 2", level: 2 })).toBeTruthy();
-  fireEvent.wheel(stage, { deltaY: 100 });
-  expect(screen.getByRole("heading", { name: "滚轮 0", level: 2 })).toBeTruthy();
-  const zoom = createEvent.wheel(stage, { deltaY: 100 });
-  // Happy DOM 的 WheelEvent 尚未继承鼠标修饰键，补齐真实浏览器会提供的只读属性。
-  Object.defineProperty(zoom, "ctrlKey", { value: true });
-  expect(fireEvent(stage, zoom)).toBe(true);
-  view.rerender(<TemplateCollection {...props} collection={{ ...collection, templates: templates.slice(0, 1) }} />);
-  expect(fireEvent.wheel(stage, { deltaY: 100 })).toBe(true);
-});
-
-// 场景：空间陈列只保留最近五项，全部模板仍可打开；删除当前陈列项后回到有效记录。
-test("最近五项与全部模板共用打开和删除状态", () => {
-  const templates = Array.from({ length: 7 }, (_, index) => ({ ...templateSummary(savedTemplate()), template_id: `template-${index}`, name: `模板 ${index}`, updated_at: `2026-11-0${7-index}T00:00:00Z` }));
-  const selections: TemplateSelection[] = [];
-  const props = { onCreate: () => {}, onSelect: (value: TemplateSelection) => selections.push(value) };
-  const collection = { templates: [...templates].reverse(), loading: false, error: "", refresh: () => {} };
-  const view = render(<TemplateCollection {...props} collection={collection} />);
-  const recent = within(screen.getByRole("region", { name: "最近修改的模板" }));
-  const all = within(screen.getByRole("region", { name: "全部模板" }));
-  expect(recent.getAllByRole("button", { name: /^居中展示：/ })).toHaveLength(5);
-  expect(all.queryByRole("button", { name: "打开编辑" })).toBeNull();
-  expect(recent.queryByRole("button", { name: "浏览模板：模板 6" })).toBeNull();
-  expect(screen.queryByRole("button", { name: /继续编辑/ })).toBeNull();
-  fireEvent.click(all.getByRole("button", { name: "选择模板：模板 6" }));
-  fireEvent.keyDown(recent.getByRole("button", { name: "居中展示：模板 0" }), { key: "ArrowLeft" });
-  expect(recent.getByRole("heading", { name: "模板 4" })).toBeTruthy();
-  const centeredCard = recent.getByRole("button", { name: "居中展示：模板 4" });
-  fireEvent.click(centeredCard);
-  expect(selections).toEqual([{ templateId: "template-6" }]);
-  fireEvent.click(within(centeredCard.closest("article")!).getByRole("button", { name: "打开编辑" }));
-  expect(selections).toEqual([{ templateId: "template-6" }, { templateId: "template-4" }]);
-  view.rerender(<TemplateCollection {...props} collection={{ ...collection, templates: templates.filter((item) => item.template_id !== "template-4") }} />);
-  expect(recent.getByRole("heading", { name: "模板 0" })).toBeTruthy();
-});
-
 // 场景：全部模板连续展示；名称搜索忽略大小写和首尾空格，无结果时明确提示。
 test("模板网格连续展示并按名称搜索", async () => {
   const cover = { source: "builtin", revision: "editor-pending", publishedRevision: "", url: "" };
@@ -94,6 +27,8 @@ test("模板网格连续展示并按名称搜索", async () => {
   fetchMock.mockImplementation((async (_url) => jsonListResponse(templates)) as typeof fetch);
   render(<Tooltip.Provider><TemplateHome onSelect={() => {}} onOpenRemotion={() => {}} /></Tooltip.Provider>);
   const grid = within(await screen.findByRole("region", { name: "全部模板" }));
+  expect(screen.queryByRole("region", { name: "最近修改的模板" })).toBeNull();
+  expect(screen.getAllByRole("article")).toHaveLength(32);
   expect(grid.getAllByRole("button", { name: /^选择模板：/ })).toHaveLength(32);
   expect(grid.getAllByRole("heading")[1].textContent).toBe("Travel 31");
   expect(grid.getByRole("status").textContent).toBe("共 32 个模板");
@@ -101,7 +36,6 @@ test("模板网格连续展示并按名称搜索", async () => {
   fireEvent.change(screen.getByRole("searchbox", { name: "搜索模板名称" }), { target: { value: "  tRaVeL 3  " } });
   expect(grid.getAllByRole("button", { name: /^选择模板：/ })).toHaveLength(3);
   expect(grid.getByRole("status").textContent).toBe("共 3 个模板");
-  expect(screen.queryByRole("region", { name: "最近修改的模板" })).toBeNull();
   fireEvent.change(screen.getByRole("searchbox", { name: "搜索模板名称" }), { target: { value: "不存在" } });
   expect(grid.queryAllByRole("button", { name: /^选择模板：/ })).toHaveLength(0);
   expect(grid.getByText(/没有找到匹配的模板/)).toBeTruthy();
@@ -243,7 +177,7 @@ test("客户端续补初版内置封面，复用列表并跳过编辑版本", as
   expect(lists).toBe(1);
 });
 
-// 另一台桌面已补好的模板直接显示两处封面；只改了画面、尚未发布的新版本继续提示刷新。
+// 另一台桌面已补好的模板直接显示封面；只改了画面、尚未发布的新版本继续提示刷新。
 test.each([false, true])("主页从最新详情复用其他客户端的发布结果（桌面 %s）", async desktop => {
   if (desktop) mockDesktop(async () => { throw new Error("无需取帧"); });
   const missing = { ...savedTemplate(), template_id: "peer-cover" };
@@ -264,7 +198,7 @@ test.each([false, true])("主页从最新详情复用其他客户端的发布结
   }) as typeof fetch);
   const home = (active: boolean) => <Tooltip.Provider><TemplateHome active={active} onSelect={() => {}} onOpenRemotion={() => {}} /></Tooltip.Provider>;
   const view = render(home(true));
-  await waitFor(() => expect(view.container.querySelectorAll("article img")).toHaveLength(2));
+  await waitFor(() => expect(view.container.querySelectorAll("article img")).toHaveLength(1));
   await waitFor(() => expect(error).toHaveBeenCalledWith("部分封面更新失败", { description: "待发布修改：模板已更新，请再次刷新" }));
   expect(screen.queryByRole("button", { name: "共享当前标签页以补截封面" })).toBeNull();
   view.rerender(home(false));
@@ -291,7 +225,7 @@ test("主页重传收到版本冲突后直接采用新的发布", async () => {
     throw new Error(path);
   }) as typeof fetch);
   const view = render(<Tooltip.Provider><TemplateHome onSelect={() => {}} onOpenRemotion={() => {}} /></Tooltip.Provider>);
-  await waitFor(() => expect(view.container.querySelectorAll("article img[src^='blob:']")).toHaveLength(2));
+  await waitFor(() => expect(view.container.querySelectorAll("article img[src^='blob:']")).toHaveLength(1));
   expect(hasCoverBlob(item.template_id, item.template_id)).toBe(false);
   expect(error).not.toHaveBeenCalled();
   expect(screen.queryByText("共享当前标签页以补截封面")).toBeNull();
@@ -299,8 +233,8 @@ test("主页重传收到版本冲突后直接采用新的发布", async () => {
     "GET /template/cached-conflict", "GET /template/cached-conflict/cover"]);
 });
 
-// 手动同步保留当前网格与选中的封面；缺图只重传已有截图，健康且版本未变化的封面不再请求。
-test("主页刷新只修复待发布封面，保留陈列位置且不进入编辑", async () => {
+// 手动同步保留当前网格；缺图只重传已有截图，健康且版本未变化的封面不再请求。
+test("主页刷新只修复待发布封面，保留网格且不进入编辑", async () => {
   const { publishCover } = await import("@/features/templates/api");
   const old = { url: "https://images.test/library.png", revision: "a", publishedRevision: "a", source: "builtin" };
   const healthy = { ...savedTemplate(), template_id: "home-healthy", cover: old };
@@ -319,14 +253,13 @@ test("主页刷新只修复待发布封面，保留陈列位置且不进入编�
   }) as typeof fetch);
   const selections: TemplateSelection[] = [];
   render(<Tooltip.Provider><TemplateHome onSelect={selection => selections.push(selection)} onOpenRemotion={() => {}} /></Tooltip.Provider>);
-  const recent = within(await screen.findByRole("region", { name: "最近修改的模板" }));
-  fireEvent.click(await recent.findByRole("button", { name: "居中展示：缺图" }));
+  const grid = within(await screen.findByRole("region", { name: "全部模板" }));
   const button = screen.getByRole<HTMLButtonElement>("button", { name: "刷新模板及封面" });
   fireEvent.click(button);
   await waitFor(() => expect(finish).toBeDefined());
   expect(button.disabled).toBe(true);
   expect(button.querySelector(".animate-spin")).toBeTruthy();
-  expect(recent.getByRole("heading", { name: "缺图" })).toBeTruthy();
+  expect(grid.getByRole("heading", { name: "缺图" })).toBeTruthy();
   finish(Response.json({ revision: "b", url: "https://images.test/pending.png" }));
   await waitFor(() => expect(button.disabled).toBe(false));
   await waitFor(() => expect(screen.queryByText("封面更新失败")).toBeNull());
@@ -337,7 +270,7 @@ test("主页刷新只修复待发布封面，保留陈列位置且不进入编�
   expect(selections).toHaveLength(0);
 });
 
-// 离线时旧图使用独立直链，新图等待原 API 恢复；手动刷新时两个陈列区共享一次重读。
+// 离线时旧图使用独立直链，新图等待原 API 恢复；手动刷新时只重读一次。
 test.each([false, true])("主页刷新重读上次失败的同版封面（旧 ZOS 直链 %s）", async legacy => {
   const id = legacy ? "offline-legacy" : "offline-api";
   const cover = { url: legacy ? "https://images.test/offline.png" : `${apiBase()}/template/${id}/cover`,
@@ -358,18 +291,18 @@ test.each([false, true])("主页刷新重读上次失败的同版封面（旧 ZO
   }) as typeof fetch);
   const view = render(<Tooltip.Provider><TemplateHome onSelect={() => {}} onOpenRemotion={() => {}} /></Tooltip.Provider>);
   const images = () => [...view.container.querySelectorAll<HTMLImageElement>("article img")].map(img => img.src);
-  await waitFor(() => { expect(reads).toBe(1); expect(images()).toEqual(legacy ? [cover.url, cover.url] : []); });
+  await waitFor(() => { expect(reads).toBe(1); expect(images()).toEqual(legacy ? [cover.url] : []); });
   const refresh = screen.getByRole<HTMLButtonElement>("button", { name: "刷新模板及封面" });
   fireEvent.click(refresh);
   await waitFor(() => expect([lists, reads, refresh.disabled]).toEqual([2, 2, false]));
   online = true;
   fireEvent.click(refresh);
-  await waitFor(() => expect(images().filter(src => src.startsWith("blob:"))).toHaveLength(2));
+  await waitFor(() => expect(images().filter(src => src.startsWith("blob:"))).toHaveLength(1));
   fireEvent.click(refresh);
   await waitFor(() => expect([lists, reads, refresh.disabled]).toEqual([4, 3, false]));
 });
 
-// 同版对象丢失时强制写回手头的 PNG，两处陈列共用修复结果，下次刷新继续命中缓存。
+// 同版对象丢失时强制写回手头的 PNG，下次刷新继续命中缓存。
 test("主页修复数据库已发布但 ZOS 对象缺失的封面", async () => {
   const { publishCover } = await import("@/features/templates/api");
   const cover = { url: "https://images.test/lost.png", revision: "v1", publishedRevision: "v1", source: "builtin" };
@@ -393,17 +326,17 @@ test("主页修复数据库已发布但 ZOS 对象缺失的封面", async () => 
   }) as typeof fetch);
   const view = render(<Tooltip.Provider><TemplateHome onSelect={() => {}} onOpenRemotion={() => {}} /></Tooltip.Provider>);
   const sources = () => Array.from(view.container.querySelectorAll("article img"), image => image.getAttribute("src"));
-  await waitFor(() => expect(sources()).toEqual([cover.url, cover.url]));
+  await waitFor(() => expect(sources()).toEqual([cover.url]));
   const refresh = screen.getByRole<HTMLButtonElement>("button", { name: "刷新模板及封面" });
   fireEvent.click(refresh);
-  await waitFor(() => expect(sources().filter(src => src?.startsWith("blob:"))).toHaveLength(2));
+  await waitFor(() => expect(sources().filter(src => src?.startsWith("blob:"))).toHaveLength(1));
   expect(writes[0].get("refresh")).toBe("true");
   expect(await (writes[0].get("file") as File).text()).toBe("saved PNG");
   fireEvent.click(refresh);
   await waitFor(() => expect([lists, reads, writes.length, refresh.disabled]).toEqual([3, 3, 1, false]));
 });
 
-// 列表带回已发布的新版本时，旧图在下载期间继续展示，两处卡片共享一次读取。
+// 列表带回已发布的新版本时，旧图在下载期间继续展示，网格只读取一次。
 test("同步已发布的新版封面时等图片读完再停止旋转", async () => {
   const item = { ...savedTemplate(), template_id: "home-published" };
   let reads = 0, lists = 0;
@@ -420,7 +353,7 @@ test("同步已发布的新版封面时等图片读完再停止旋转", async ()
     throw new Error(String(input));
   }) as typeof fetch);
   const view = render(<Tooltip.Provider><TemplateHome onSelect={() => { throw new Error("不应进入编辑页"); }} onOpenRemotion={() => {}} /></Tooltip.Provider>);
-  await waitFor(() => expect(view.container.querySelectorAll("article img")).toHaveLength(2));
+  await waitFor(() => expect(view.container.querySelectorAll("article img")).toHaveLength(1));
   const before = view.container.querySelector("article img")!.getAttribute("src");
   const button = screen.getByRole<HTMLButtonElement>("button", { name: "刷新模板及封面" });
   fireEvent.click(button);

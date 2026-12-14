@@ -25,7 +25,7 @@ window.showAssets=(width)=>root.render(React.createElement(Tooltip.Provider,null
   React.createElement('main',{className:'template-workspace',style:{width}},
     React.createElement(SpriteCatalog,{catalog:{assets,error:'',refresh(){}},placed:new Set(['portrait']),onAdd:asset=>window.added.push(asset.id)}))));
 window.showTemplates=()=>root.render(React.createElement(Tooltip.Provider,null,
-  React.createElement(TemplateCollection,{query:'滚动',onCreate(){},onSelect(){},collection:{loading:false,error:'',refresh(){},
+  React.createElement(TemplateCollection,{onCreate(){},onSelect(){},collection:{loading:false,error:'',refresh(){},
     templates:Array.from({length:60},(_,i)=>({template_id:'scroll-'+i,name:'滚动 '+i,description:'',updated_at:'2026-12-01',track_count:1,
       cover:{url:'https://images.test/'+i,source:'builtin',revision:'a',publishedRevision:'a'}}))}})));
 window.showAssets(300);

@@ -171,16 +171,16 @@ try {
   assert.equal(cover, previous);
   console.log("PASS: SDK 确认第 31 帧时没有截图或覆盖已发布图");
 
-  // 浏览器拿到旧列表，另一客户端已在详情中发布；两处图片应直接显示，无须交互或共享。
+  // 浏览器拿到旧列表，另一客户端已在详情中发布；网格封面应直接显示，无须交互或共享。
   reads = 0;
   template.cover = { ...template.cover, revision: "peer", publishedRevision: "peer" };
   await page.route(base + "/template", async route => route.fulfill({ json: await jsonListResponse([{ ...template, cover: undefined }]).json() }));
   await page.goto(base + "/backfill.html?browser");
-  await page.locator("article img[src^='blob:']").nth(1).waitFor();
+  await page.locator("article img[src^='blob:']").waitFor();
   assert.equal(reads, 1);
   assert.equal(await page.getByRole("button", { name: "共享当前标签页以补截封面" }).count(), 0);
   assert.equal(await page.evaluate(() => window.shareRequests), 0);
-  console.log("PASS: 浏览器从详情采用其他客户端已发布的封面，两处展示均无须共享标签页");
+  console.log("PASS: 浏览器从详情采用其他客户端已发布的封面，无须共享标签页");
 } finally {
   await browser?.close();
   await server.close();

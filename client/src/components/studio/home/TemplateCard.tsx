@@ -1,4 +1,4 @@
-/** 纸面画廊封面与卡片：显示已发布的预览 PNG，保留无效状态、编辑提示、打开、复制与删除操作。 */
+/** 模板封面与网格卡片：显示已发布的预览 PNG，保留无效状态、编辑提示、打开、复制与删除操作。 */
 import { useEffect, useRef, useState } from "react";
 import { watchTemplateCover } from "@/features/templates/api";
 import { apiBase } from "@/lib/api-base";
@@ -39,26 +39,22 @@ interface CardProps {
   editing: boolean;
   dirty: boolean;
   onOpen: () => void;
-  onCenter?: () => void;
   onDelete: () => void;
   onCopyId: () => void;
-  /** 全量网格延迟读取封面；最近五项保持即时显示。 */
-  deferCover?: boolean;
 }
 
-/** 卡片只负责打开与管理；空间位置由画廊决定，无效模板仍可删除。 */
-export function TemplateCard({ template, editing, dirty, onOpen, onCenter, onDelete, onCopyId, deferCover }: CardProps) {
+/** 点击网格封面打开模板；无效模板仅允许删除。 */
+export function TemplateCard({ template, editing, dirty, onOpen, onDelete, onCopyId }: CardProps) {
   const invalid = Boolean(template.validation_error);
   const needsCover = !invalid && (!template.cover?.url || template.cover.revision !== template.cover.publishedRevision);
   return <article className="group relative [container-type:inline-size]">
-    <button type="button" data-template-id={template.template_id} disabled={invalid && !onCenter} onClick={onCenter ?? onOpen} aria-label={`${onCenter ? "居中展示" : "选择模板"}：${template.name}`}
+    <button type="button" data-template-id={template.template_id} disabled={invalid} onClick={onOpen} aria-label={`选择模板：${template.name}`}
       className={cn("block w-full overflow-hidden rounded-[24px] border border-line-strong text-left shadow-lift focus-visible:outline-offset-4", editing && "ring-1 ring-brand ring-offset-4 ring-offset-canvas")}>
-      {invalid ? <span className="flex aspect-[9/16] flex-col items-center justify-center gap-3 bg-raised px-5 text-center text-warning"><Icon name="danger-triangle" className="size-6" /><span className="font-serif text-xl">{template.name}</span><span className="text-xs">{template.validation_error}</span></span> : <TemplateCover template={template} deferred={deferCover} />}
+      {invalid ? <span className="flex aspect-[9/16] flex-col items-center justify-center gap-3 bg-raised px-5 text-center text-warning"><Icon name="danger-triangle" className="size-6" /><span className="font-serif text-xl">{template.name}</span><span className="text-xs">{template.validation_error}</span></span> : <TemplateCover template={template} deferred />}
     </button>
     {needsCover && <span className="pointer-events-none absolute inset-x-2 bottom-2 rounded-md bg-raised/95 p-1.5 text-center text-xs">封面更新失败</span>}
     {editing && <span className="pointer-events-none absolute left-3 top-3 flex items-center gap-1.5 rounded-full bg-black/60 px-2 py-1 text-[10px] text-white">{dirty && <PulseDot className="text-warning" />}{dirty ? "未保存" : "编辑中"}</span>}
-    <div data-gallery-actions className={cn("absolute right-2 top-2 flex flex-col gap-1 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100", !invalid && "opacity-0")}>
-      {!invalid && onCenter && <IconButton label="打开编辑" variant="glass" onClick={onOpen}><Icon name="arrow-right-up" /></IconButton>}
+    <div className={cn("absolute right-2 top-2 flex flex-col gap-1 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100", !invalid && "opacity-0")}>
       {!invalid && <IconButton label="复制模板 ID" variant="glass" onClick={onCopyId}><Icon name="copy" /></IconButton>}
       <IconButton label={`删除模板：${template.name}`} variant="glass-danger" onClick={onDelete}><Icon name="trash-bin-minimalistic" /></IconButton>
     </div>

@@ -120,7 +120,7 @@ test("旧字效宿主无法确认定位时保留旧封面", async () => {
 });
 
 // 同步入口集中在搜索框旁；每张卡片只展示该模板的状态和复制、删除等操作。
-test("封面失败保留状态提示，恢复后两个陈列区都不出现卡片刷新入口", async () => {
+test("封面失败保留状态提示，恢复后网格不出现卡片刷新入口", async () => {
   const template = templateSummary(savedTemplate());
   const props = { editing: false, dirty: false, onOpen: () => {}, onDelete: () => {}, onCopyId: () => {} };
   const card = (cover?: typeof template.cover) => <Tooltip.Provider><TemplateCard template={{ ...template, cover }} {...props} /></Tooltip.Provider>;
@@ -151,14 +151,14 @@ test("模板封面用固定地址读取新的 PNG", async () => {
 });
 
 // 两个入口同时挂载，随后只保留一个，最后切换到操练场。
-test("最近修改、网格和操练场共用同一张封面，发布新版才再读取", async () => {
+test("删除确认、网格和操练场共用同一张封面，发布新版才再读取", async () => {
   const template = { ...templateSummary(savedTemplate()), template_id: "shared-cover",
     cover: { url: "https://images.test/shared.png", source: "builtin", revision: "a", publishedRevision: "a" } };
   let finish!: (response: Response) => void;
   fetchMock.mockReturnValueOnce(new Promise<Response>(resolve => { finish = resolve; }));
-  const gallery = render(<TemplateCover template={template} />);
+  const dialog = render(<TemplateCover template={template} />);
   const grid = render(<TemplateCover template={template} />);
-  gallery.unmount();
+  dialog.unmount();
   expect(fetchMock).toHaveBeenCalledTimes(1);
   await act(async () => finish(new Response("image a")));
   expect(grid.container.querySelector("img")).toBeTruthy();
