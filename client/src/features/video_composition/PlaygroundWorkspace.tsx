@@ -355,7 +355,8 @@ function TemplatePicker({ templates, loading, error, value, disabled, onRefresh,
           {shown.map((template) => {
             const invalid = !!template.validation_error;
             const checked = template.template_id === value;
-            return <label key={template.template_id} className={cn("group flex items-center gap-3 rounded-xl px-2 py-1.5 transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-brand",
+            // 让绝对定位的 sr-only 单选框随行滚动，避免离屏选项撑高整个文档。
+            return <label key={template.template_id} className={cn("group relative flex items-center gap-3 rounded-xl px-2 py-1.5 transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-brand",
               checked ? "bg-brand/8 ring-1 ring-inset ring-brand/40" : "hover:bg-raised/70", (disabled || invalid) ? "cursor-not-allowed" : "cursor-pointer", invalid && "opacity-60")}>
               <input type="radio" name="playground-template" className="sr-only" checked={checked} disabled={disabled || invalid} onChange={() => onChange(template.template_id)} />
               <span className="w-8 shrink-0 overflow-hidden rounded-md ring-1 ring-line">

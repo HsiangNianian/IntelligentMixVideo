@@ -1,0 +1,77 @@
+/** 操练场滚动回归：模拟模板与合成接口，使用随包视频检查真实浏览器布局。执行 bun tests/playground-layout.browser.mjs。 */
+import assert from "node:assert/strict";
+import { chromium } from "playwright-core";
+import { createServer } from "vite";
+import { jsonListResponse, savedTemplate } from "./fixtures.ts";
+
+const server = await createServer({ server: { host: "127.0.0.1", port: 0 } });
+let browser;
+try {
+  await server.listen();
+  const base = server.resolvedUrls.local[0];
+  browser = await chromium.launch(process.env.IMV_CHROME_PATH ? { executablePath: process.env.IMV_CHROME_PATH } : { channel: "chrome" });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 800 }, reducedMotion: "reduce" });
+  page.setDefaultTimeout(8000);
+  // 足够长的模板列表让末项位于视口外；合成只返回本地样片，不发送真实任务。
+  const templates = Array.from({ length: 24 }, (_, i) => ({
+    ...savedTemplate(), template_id: `style-${i}`, name: `模板 ${i}`,
+    cover: { source: "builtin", revision: "editor-pending", publishedRevision: "", url: "" },
+  }));
+  const json = await jsonListResponse(templates).json();
+  await page.route("**/*", route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/template") return route.fulfill({ json });
+    if (url.pathname === "/api/v1/video-compositions/playground") return route.fulfill({ json: { data: "sample" } });
+    if (url.pathname === "/api/v1/video-compositions/sample") return route.fulfill({ json: {
+      taskId: "sample", status: "succeeded", stage: "completed",
+      result: { videoUrl: base + "preview/sample-1.mp4", durationSeconds: 10 },
+    } });
+    return url.href.startsWith(base) ? route.continue() : route.fulfill({ status: 404 });
+  });
+  await page.goto(base);
+  await page.getByRole("button", { name: "操练场" }).click();
+  const list = page.getByRole("radiogroup", { name: "选择模板" });
+  await list.getByText("模板 0", { exact: true }).click();
+  await page.getByRole("button", { name: "开始合成" }).click();
+  const video = page.getByLabel("合成视频播放器");
+  await page.waitForFunction(() => document.querySelector('video[aria-label="合成视频播放器"]')?.videoHeight > 0);
+  await list.getByText("模板 1", { exact: true }).click();
+  await page.getByText("styleId style-1", { exact: true }).waitFor();
+
+  // 在播放器上滚动不能卷走应用；窗口变矮后，竖屏画面应随可用高度缩小。
+  const nav = page.getByRole("navigation", { name: "主导航" });
+  const original = await video.boundingBox();
+  for (const height of [800, 600]) {
+    await page.setViewportSize({ width: 1440, height });
+    await video.hover();
+    await page.mouse.wheel(0, 800);
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await page.evaluate(() => document.documentElement.scrollHeight), height);
+    assert.equal((await nav.boundingBox()).y, 0);
+    const frame = await video.boundingBox();
+    assert.ok(frame.y >= 0 && frame.y + frame.height <= height);
+    assert.ok(Math.abs(frame.width / frame.height - 9 / 16) < 0.01);
+    if (height === 600) assert.ok(frame.height < original.height);
+  }
+
+  // 滚到列表末尾并选中最后一项，视频和导航保持原位；窄屏只允许工作区内部滚动。
+  const before = await video.boundingBox();
+  await list.getByText("模板 0", { exact: true }).hover();
+  await page.mouse.wheel(0, 3000);
+  await page.waitForFunction(() => {
+    const box = document.querySelector('[role="radiogroup"]')?.parentElement;
+    return box && box.scrollTop > 0 && box.scrollTop + box.clientHeight >= box.scrollHeight - 1;
+  });
+  await list.getByText("模板 23", { exact: true }).click();
+  await page.getByText("styleId style-23", { exact: true }).waitFor();
+  assert.deepEqual(await video.boundingBox(), before);
+  for (const width of [1440, 1100, 900]) {
+    await page.setViewportSize({ width, height: 700 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollHeight), 700);
+    assert.equal((await nav.boundingBox()).y, 0);
+  }
+  console.log("PASS: 操练场模板列表独立滚动，导航固定，视频随窗口高度缩放。");
+} finally {
+  await browser?.close();
+  await server.close();
+}
