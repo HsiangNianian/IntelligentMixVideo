@@ -1,5 +1,5 @@
 /** 主页云端模板列表、摘要与删除确认测试；真实组件调用存储边界，隔离 HTTP 与桌面 IPC。 */
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { Tooltip } from "radix-ui";
 import { toast } from "sonner";
@@ -100,6 +100,18 @@ test("模板确认删除且失败保留重试入口", async () => {
   expect(refreshed).toBe(1);
   expect(removed).toEqual([{ templateId: template.template_id }]);
   expect(requests).toEqual([1, 2].map(() => ({ url: `http://api.test:8000/template/${template.template_id}`, method: "DELETE" })));
+});
+
+// 场景：横幅直接打开新建弹窗，取消后仍可从独立的 AI 入口进入字效工作区。
+test("开始创作与 AI 生成字效分别打开对应入口", async () => {
+  fetchMock.mockResolvedValueOnce(jsonListResponse([]));
+  const openEffects = mock(() => {});
+  render(<Tooltip.Provider><TemplateHome onSelect={() => {}} onOpenRemotion={openEffects} /></Tooltip.Provider>);
+  fireEvent.click(screen.getByRole("button", { name: "开始创作" }));
+  const dialog = await screen.findByRole("dialog", { name: "新建云端模板" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
+  fireEvent.click(screen.getByRole("button", { name: "AI 生成字效" }));
+  expect(openEffects).toHaveBeenCalledTimes(1);
 });
 
 // 场景：桌面客户端主页只列出和新建云端模板，没有本地模板的入口、页签或 IPC 读取。
