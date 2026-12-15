@@ -370,6 +370,19 @@ test("SDK 还没载入时间线时时间轴行已按草稿显示并随修改更�
   expect(player.setTimeline).toHaveBeenCalledTimes(1);
 });
 
+// 场景：预览中的气泡与时间轴共用实例 ID，未到开始时间的同款气泡不能被误选。
+test("预览只允许选中当前可见的气泡实例", async () => {
+  const bubble = readCatalog().find((asset) => asset.category === "bubble")!;
+  const first = addTrack(newDraft(), bubble, "bubble");
+  const second = addTrack(first.draft, bubble, "bubble");
+  second.draft.tracks.find((item) => item.id === second.id)!.start = 2;
+  const onSelect = mock();
+  await mountWithSdk(second.draft, { onSelect });
+  expect(screen.queryAllByRole("button", { name: "选择气泡字 2" }).length).toBe(0);
+  fireEvent.click(screen.getByRole("button", { name: "选择气泡字 1" }));
+  expect(onSelect).toHaveBeenCalledWith(first.id);
+});
+
 /** 本例换下的 setTimeout，用例结束时恢复。 */
 let realSetTimeout: typeof setTimeout | undefined;
 afterEach(() => {

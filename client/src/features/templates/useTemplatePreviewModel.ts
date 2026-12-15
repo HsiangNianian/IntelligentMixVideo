@@ -64,5 +64,5 @@ export function useTemplatePreviewModel(draft: Draft | null, media: PreviewMedia
     };
   }).filter((clip) => clip.end > clip.start && !hiddenClips.has(clip.id)), [previewClips, hiddenClips, draftTracks, assets, previewLength, previewDraft?.split_screen, previewDraft?.avatar_effects]);
   const coverAssetsReady = previewClips.every(clip => assets?.some(asset => asset.id === clip.sprite_id));
-  return { hiddenClips, visibleDraft, previewSelection, previewDraft, preview, previewLength, spriteClips, coverAssetsReady, setTransitionRandom };
+  return { hiddenClips, visibleDraft, previewSelection, previewDraft, preview, previewLength, spriteClips, coverAssetsReady, transitionRandom, setTransitionRandom };
 }
