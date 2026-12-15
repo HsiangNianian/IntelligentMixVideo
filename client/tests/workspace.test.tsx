@@ -204,6 +204,80 @@ test("重复添加特效后分别设置时间并删除指定实例", async () =>
   expect(screen.getByRole("combobox", { name: "持续方式" }).textContent).toBe("持续到视频结束");
 });
 
+// 场景：气泡的时间和连续文字输入分别撤销，删除后恢复选中对象；新修改抛弃旧重做分支。
+test("快捷键删除气泡并多步撤销和重做", async () => {
+  render(<TemplateWorkspace selection={creation()} onHome={() => {}} />);
+  const assets = await screen.findByRole("region", { name: "特效资产" });
+  fireEvent.click(within(assets).getByRole("radio", { name: "气泡" }));
+  fireEvent.click(within(assets).getAllByRole("button", { name: /^应用气泡：/ })[0]);
+  fireEvent.change(screen.getByLabelText("开始时间 / 秒"), { target: { value: "2" } });
+  fireEvent.click(screen.getByRole("tab", { name: "外观与效果" }));
+  const sample = screen.getByLabelText<HTMLInputElement>("示例文字");
+  const original = sample.value;
+  fireEvent.change(sample, { target: { value: "周" } });
+  fireEvent.change(sample, { target: { value: "周末出发" } });
+  fireEvent.blur(sample);
+  fireEvent.keyDown(window, { key: "Delete" });
+  expect(screen.queryAllByRole("button", { name: "编辑气泡字" }).length).toBe(0);
+  fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+  expect(screen.getByRole("button", { name: "编辑气泡字", pressed: true })).toBeTruthy();
+  expect(screen.getByLabelText<HTMLInputElement>("示例文字").value).toBe("周末出发");
+  fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+  expect(screen.getByLabelText<HTMLInputElement>("示例文字").value).toBe(original);
+  fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+  expect(screen.getByLabelText<HTMLInputElement>("开始时间 / 秒").value).toBe("0");
+  fireEvent.click(screen.getByRole("button", { name: "撤销" }));
+  expect(screen.queryAllByRole("button", { name: "编辑气泡字" }).length).toBe(0);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "撤销" }).disabled).toBe(true);
+  fireEvent.keyDown(window, { key: "y", ctrlKey: true });
+  fireEvent.keyDown(window, { key: "Z", metaKey: true, shiftKey: true });
+  expect(screen.getByLabelText<HTMLInputElement>("开始时间 / 秒").value).toBe("2");
+  fireEvent.click(screen.getByRole("button", { name: "重做" }));
+  expect(screen.getByLabelText<HTMLInputElement>("示例文字").value).toBe("周末出发");
+  fireEvent.click(screen.getByRole("button", { name: "移除当前画面对象" }));
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "重做" }).disabled).toBe(true);
+  fireEvent.keyDown(window, { key: "z", metaKey: true });
+  expect(screen.getByLabelText<HTMLInputElement>("示例文字").value).toBe("周末出发");
+});
+
+// 场景：从主页进入编辑器后，输入、调参、弹窗和隐藏页不拦截编辑键，切换模板后不能恢复上一份草稿。
+test("模板快捷键保护编辑控件并隔离模板历史", async () => {
+  render(<HomePage />);
+  await createFromHome();
+  const remove = await screen.findByRole<HTMLButtonElement>("button", { name: "删除所选" });
+  expect(remove.disabled).toBe(true);
+  fireEvent.click(await screen.findByRole("tab", { name: "蒙版" }));
+  fireEvent.click(screen.getByRole("button", { name: "添加圆形蒙版" }));
+  expect(remove.disabled).toBe(false);
+  fireEvent.click(remove);
+  expect(screen.queryAllByRole("region", { name: "圆形蒙版设置" }).length).toBe(0);
+  fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+  const duration = screen.getByLabelText("开场时长（秒）");
+  expect(fireEvent.keyDown(duration, { key: "Backspace" })).toBe(true);
+  expect(fireEvent.keyDown(duration, { key: "z", ctrlKey: true })).toBe(true);
+  expect(fireEvent.keyDown(window, { key: "Delete", isComposing: true })).toBe(true);
+  fireEvent.click(screen.getByRole("button", { name: "主页" }));
+  // 逐键检查，避免一次错误删除被紧接着的撤销掩盖。向页面主体派发，排除导航按钮的焦点保护。
+  expect(fireEvent.keyDown(document.body, { key: "Backspace" })).toBe(true);
+  expect(duration.isConnected).toBe(true);
+  expect(fireEvent.keyDown(document.body, { key: "z", ctrlKey: true })).toBe(true);
+  expect(duration.isConnected).toBe(true);
+  expect(fireEvent.keyDown(document.body, { key: "y", ctrlKey: true })).toBe(true);
+  expect(fireEvent.keyDown(document.body, { key: "s", ctrlKey: true })).toBe(true);
+  expect(fetchMock.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+  await createFromHome("另一模板");
+  const dialog = await screen.findByRole("dialog", { name: "保存当前修改？" });
+  expect(fireEvent.keyDown(window, { key: "Delete" })).toBe(true);
+  expect(fireEvent.keyDown(window, { key: "z", metaKey: true })).toBe(true);
+  fireEvent.click(within(dialog).getByRole("button", { name: "放弃修改" }));
+  await screen.findByText("另一模板");
+  fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+  fireEvent.keyDown(window, { key: "Delete" });
+  expect(screen.getByLabelText("模板名称").textContent).toBe("另一模板");
+  expect(screen.getByRole("button", { name: "编辑顶部标题", pressed: true })).toBeTruthy();
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "撤销" }).disabled).toBe(true);
+});
+
 // 场景：设置关闭后继续保护未保存草稿，取消和保存校验失败均保留关闭状态，放弃后才进入新模板。
 test("设置关闭时仍保护模板切换，放弃后恢复新模板的编辑状态", async () => {
   const view = render(<TemplateWorkspace selection={creation()} onHome={() => {}} />);

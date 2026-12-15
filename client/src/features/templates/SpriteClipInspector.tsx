@@ -5,7 +5,7 @@
  * 颜色、速度与动画外观等资产内部参数不在这里调，说明原因并提供回字效工作区的入口；这些参数已有的覆盖仍生效，可在此恢复默认。
  * 修改只进入草稿，随模板保存时服务端再按发布契约检查。
  */
-import { useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
 import { Bold, Italic, RotateCcw, Strikethrough, Trash2, Underline, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -13,6 +13,7 @@ import { Label } from "@/components/ui/label";
 import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { Hint } from "@/components/Hint";
+import { cn } from "@/lib/utils";
 import { ParameterControl, withLine, type ParameterValue } from "@/components/ParameterControl";
 import { SpriteKind } from "@/generated/imv/sprite/v1/sprite_pb";
 import type { SpriteAsset } from "@/features/sprites/model";
@@ -20,6 +21,7 @@ import { CATEGORIES, EFFECT_PARAMETER, TEMPLATE_KEYWORD_PARAMETERS, categoryOf, 
 import { textKey, textRoles, singleRowText, type EffectTrack, type RemotionClip } from "./model";
 import { BOUND_TEXT_PARAMETERS, type bindClip } from "./clips";
 import { TrackTiming } from "./TrackTiming";
+import type { InspectorTab } from "./TemplateInspector";
 import { trackLabel, type ResolvedTrack } from "./tracks";
 import { ObjectIcon } from "./EffectAssets";
 
@@ -41,10 +43,12 @@ const KEYWORD_STYLES = [
 /** 示例文字允许的最大长度，与 IMS 标题、字幕一致。 */
 const SAMPLE_MAX_LENGTH = { title: 60, subtitle: 100 } as const;
 
-/** 选中片段的右栏；资产已不在目录中时只允许移除。调用方按片段 ID 设 key，切换片段时页签回到「外观与效果」。 */
-export function SpriteClipInspector({ clip, asset, duration, textTrack, textTracks, textResolved, onSample, onEnglishSample, onTextTiming, onOpenRemotion, onParameter, onTransform, onStart, onBind, appearanceControls, onRemove, onClose }: {
+/** 选中片段的右栏；工作区控制页签以支持历史恢复，资产已不在目录中时只允许移除。 */
+export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, textTrack, textTracks, textResolved, onSample, onEnglishSample, onTextTiming, onOpenRemotion, onParameter, onTransform, onStart, onBind, appearanceControls, onRemove, onClose }: {
   clip: RemotionClip;
   asset: SpriteAsset | undefined;
+  tab: InspectorTab;
+  onTabChange: (tab: InspectorTab) => void;
   duration: number | undefined;
   /** 字效作用的标题或字幕对象：示例文字与时间属于它，字效只是显示它。 */
   textTrack?: EffectTrack;
@@ -65,7 +69,6 @@ export function SpriteClipInspector({ clip, asset, duration, textTrack, textTrac
   onRemove: () => void;
   onClose: () => void;
 }) {
-  const [tab, setTab] = useState<"appearance" | "timing" | "keyword">("appearance");
   const isText = asset?.kind === SpriteKind.TEXT;
   const isTransition = asset?.kind === SpriteKind.TRANSITION_OVERLAY;
   const legacyTextTarget = clip.business_target === "title" || clip.business_target === "subtitle" ? clip.business_target : undefined;
@@ -140,9 +143,9 @@ export function SpriteClipInspector({ clip, asset, duration, textTrack, textTrac
       </div>
       <Hint label="关闭资产设置"><Button type="button" variant="ghost" size="icon" className="size-6 shrink-0" aria-label="关闭资产设置" onClick={onClose}><X className="size-3.5" aria-hidden="true" /></Button></Hint>
     </div>
-    {asset && isText && <div role="tablist" aria-label="资产设置分类" className={`grid border-b px-4 ${tabs.length === 3 ? "grid-cols-3" : "grid-cols-2"}`}>
+    {asset && isText && <div role="tablist" aria-label="资产设置分类" className={cn("grid border-b px-4", tabs.length === 3 ? "grid-cols-3" : "grid-cols-2")}>
       {tabs.map(([value, label]) =>
-        <button key={value} type="button" role="tab" aria-selected={activeTab === value} onClick={() => setTab(value)} className="border-b-2 border-transparent px-1 py-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring data-[selected=true]:border-primary data-[selected=true]:text-primary" data-selected={activeTab === value}>{label}</button>)}
+        <button key={value} type="button" role="tab" aria-selected={activeTab === value} onClick={() => onTabChange(value)} className="border-b-2 border-transparent px-1 py-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring data-[selected=true]:border-primary data-[selected=true]:text-primary" data-selected={activeTab === value}>{label}</button>)}
     </div>}
     <div hidden={activeTab !== "appearance"}>{appearanceControls}
       {bilingual && <p className="px-4 py-3 text-[11px] text-muted-foreground">双语字效同时显示中英两种语言；中英文示例仅用于预览，合成时自动翻译实际文案。</p>}

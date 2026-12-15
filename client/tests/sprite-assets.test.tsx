@@ -245,6 +245,24 @@ test("从目录添加资产无需配置，按资产自身长度随模板保存",
   expect(posts).toEqual(["/template"]);
 });
 
+// 场景：新添加的 AI 滤镜成为删除目标。保存不清空撤销记录，回到保存点时恢复干净状态且不重复写入。
+test("保存后撤销和重做 AI 资产仅修改本地草稿", async () => {
+  const { template, posts } = sprites({ catalog: [summary("sprite-1", SpriteKind.FILTER_OVERLAY)] });
+  render(<TemplateWorkspace selection={{ templateId: template.template_id }} onHome={() => {}} />);
+  const catalog = await openAssets();
+  fireEvent.click(await within(catalog).findByRole("button", { name: "添加 AI 资产：霓虹标题" }));
+  expect(screen.getByRole("button", { name: "设置 AI 资产：霓虹标题", pressed: true })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "保存模板" }));
+  await screen.findByText("已保存");
+  fireEvent.click(screen.getByRole("button", { name: "撤销" }));
+  expect(screen.queryAllByRole("button", { name: "设置 AI 资产：霓虹标题" }).length).toBe(0);
+  expect(screen.getByText("有未保存的修改")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "重做" }));
+  expect(screen.getByText("已保存")).toBeTruthy();
+  expect(screen.getByRole("button", { name: "设置 AI 资产：霓虹标题", pressed: true })).toBeTruthy();
+  expect(posts).toEqual(["/template"]);
+});
+
 // 场景：不占用模板对象的资产（滤镜）可以多次添加：每次都是独立的摆放（不同的轨道 ID），列表和保存请求里各有一条。
 test("同一个资产可以添加多次", async () => {
   const { template, saved } = sprites({ catalog: [summary("sprite-1", SpriteKind.FILTER_OVERLAY)] });
@@ -586,6 +604,27 @@ test("选中被接管的标题打开字效设置而不是 IMS 面板，时间在
   expect(within(inspector).getByLabelText("开始时间 / 秒")).toBeTruthy();
 });
 
+// 场景：删除后撤销重建字效面板，接着撤销、重做时间修改时，同一片段也要切回对应的页签。
+test("撤销和重做还原 AI 标题字效的设置页签", async () => {
+  const { inspector } = await openTextClip({ text_target: "title" });
+  fireEvent.click(within(inspector).getByRole("tab", { name: "时间设置" }));
+  const start = within(inspector).getByLabelText<HTMLInputElement>("开始时间 / 秒");
+  const original = start.value;
+  fireEvent.change(start, { target: { value: "2" } });
+  fireEvent.click(within(inspector).getByRole("tab", { name: "关键词设置" }));
+  fireEvent.click(screen.getByRole("button", { name: "删除所选" }));
+  expect(screen.queryByRole("region", { name: "AI 资产设置" })).toBeNull();
+  // 恢复最后一个片段时，工作区也会异步重读资产目录。
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "撤销" })); });
+  expect(screen.getByRole("tab", { name: "关键词设置", selected: true })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "撤销" }));
+  expect(screen.getByRole("tab", { name: "时间设置", selected: true })).toBeTruthy();
+  expect(screen.getByLabelText<HTMLInputElement>("开始时间 / 秒").value).toBe(original);
+  fireEvent.click(screen.getByRole("button", { name: "重做" }));
+  expect(screen.getByRole("tab", { name: "关键词设置", selected: true })).toBeTruthy();
+  expect(screen.getByLabelText<HTMLInputElement>("开始时间 / 秒").value).toBe("2");
+});
+
 // 场景：字效资产声明了关键词参数时，右栏出现「关键词设置」页签：关键词、样式切换与颜色集中在此，其余参数留在原页签；改动随模板保存。
 test("关键词参数集中在「关键词设置」页签并随模板保存", async () => {
   const { saved, inspector } = await openTextClip();
@@ -701,7 +740,7 @@ test("读回片段的覆盖值，内部参数的覆盖可恢复默认，滤镜�
 test("资产未读到时带位置覆盖的片段仍能打开设置栏", () => {
   const clip: RemotionClip = { id: "clip-x", sprite_id: "sprite-gone", start: 0, duration: 3, parameters: {}, transform: { x: 270, scale: 2 } };
   const noop = () => {};
-  render(<SpriteClipInspector clip={clip} asset={undefined} duration={10} onSample={noop} onTextTiming={noop} onParameter={noop} onTransform={noop} onStart={noop} onBind={noop} onRemove={noop} onClose={noop} />);
+  render(<SpriteClipInspector clip={clip} asset={undefined} tab="appearance" onTabChange={noop} duration={10} onSample={noop} onTextTiming={noop} onParameter={noop} onTransform={noop} onStart={noop} onBind={noop} onRemove={noop} onClose={noop} />);
   expect(screen.getByText("未找到的资产")).toBeTruthy();
 });
 
@@ -712,7 +751,7 @@ test("多行字效作用于字幕或标题时逐行填写示例文字", () => {
   const [title, subtitle] = newDraft().tracks;
   const samples: string[] = [];
   const noop = () => {};
-  const props = { asset, duration: 10, onTextTiming: noop, onParameter: noop, onTransform: noop, onStart: noop, onBind: noop, onRemove: noop, onClose: noop };
+  const props = { asset, tab: "appearance" as const, onTabChange: noop, duration: 10, onTextTiming: noop, onParameter: noop, onTransform: noop, onStart: noop, onBind: noop, onRemove: noop, onClose: noop };
   const { rerender } = render(<SpriteClipInspector {...props} clip={clip} textTrack={{ ...subtitle!, editor: { ...subtitle!.editor, subtitle: "判断一个人\n选择花字" } }}
     onSample={(value) => samples.push(value)} />);
   expect(screen.getByLabelText<HTMLInputElement>("示例文字第 1 行").value).toBe("判断一个人");
@@ -736,7 +775,7 @@ test("英文字幕绑定双栏字效时只填一行示例文字", () => {
   const english = { ...subtitle!, language: "en" as const, editor: { ...subtitle!.editor, subtitle: "First line\nSecond line" } };
   const samples: string[] = [];
   const noop = () => {};
-  render(<SpriteClipInspector asset={asset} clip={clip} textTrack={english} duration={10} onSample={(value) => samples.push(value)}
+  render(<SpriteClipInspector asset={asset} clip={clip} tab="appearance" onTabChange={noop} textTrack={english} duration={10} onSample={(value) => samples.push(value)}
     onTextTiming={noop} onParameter={noop} onTransform={noop} onStart={noop} onBind={noop} onRemove={noop} onClose={noop} />);
   expect(screen.queryByLabelText("示例文字第 1 行")).toBeNull();
   expect(screen.getByLabelText<HTMLInputElement>("示例文字").value).toBe("First line Second line");
@@ -754,7 +793,7 @@ test("双语字效的示例文字中英各一行", () => {
   const english = { ...subtitle!, id: "subtitle-en", language: "en" as const, editor: { ...subtitle!.editor, subtitle: "Today is a good day" } };
   const samples: [string, string | undefined][] = [];
   const noop = () => {};
-  render(<SpriteClipInspector asset={asset} clip={clip} textTrack={subtitle} textTracks={[title!, subtitle!, english]} duration={10}
+  render(<SpriteClipInspector asset={asset} clip={clip} tab="appearance" onTabChange={noop} textTrack={subtitle} textTracks={[title!, subtitle!, english]} duration={10}
     onSample={(value) => samples.push([value, undefined])} onEnglishSample={(value) => samples.push([value, "en"])}
     onTextTiming={noop} onParameter={noop} onTransform={noop} onStart={noop} onBind={noop} onRemove={noop} onClose={noop} />);
   expect(screen.getByLabelText<HTMLInputElement>("示例文字（中文）").value).toBe(subtitle!.editor.subtitle);
@@ -775,7 +814,7 @@ test("双栏双语按两组填写原文与译文", () => {
   const english = { ...original, id: "en", language: "en" as const, editor: { ...original.editor, subtitle: "First\nSecond" } };
   const changes: string[] = [];
   const noop = () => {};
-  render(<SpriteClipInspector asset={asset} clip={clip} textTrack={chinese} textTracks={[chinese, english]} duration={10}
+  render(<SpriteClipInspector asset={asset} clip={clip} tab="appearance" onTabChange={noop} textTrack={chinese} textTracks={[chinese, english]} duration={10}
     onSample={noop} onEnglishSample={(value) => changes.push(value)} onTextTiming={noop} onParameter={noop} onTransform={noop}
     onStart={noop} onBind={noop} onRemove={noop} onClose={noop} />);
   expect(screen.getByLabelText<HTMLInputElement>("示例文字（中文）第 2 行").value).toBe("第二组");
@@ -981,8 +1020,8 @@ test("收到目录推送后刷新 AI 资产目录，未展开时不订阅、卸�
   expect(source.readyState).toBe(FakeEventSource.CLOSED);
 });
 
-// 回归：目录推送的同 ID 新版本必须穿过工作区映射传入叠加播放器；刷新资产不能改写当前模板草稿。
-test("工作区收到覆盖事件后刷新正在使用的资产预览", async () => {
+/** 只模拟媒体元数据，让工作区计算时间线；用例结束时还原原型，不读取视频或执行 SDK。 */
+function mockPreviewMedia() {
   const source = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "src")!;
   Object.defineProperty(HTMLMediaElement.prototype, "src", {
     ...source,
@@ -992,6 +1031,77 @@ test("工作区收到覆盖事件后刷新正在使用的资产预览", async ()
       queueMicrotask(() => this.dispatchEvent(new Event("loadedmetadata")));
     },
   });
+  return () => Object.defineProperty(HTMLMediaElement.prototype, "src", source);
+}
+
+// 场景：长按方向键途中释放 Shift 只改变步长；松开方向键后再次按下才产生新的一步。
+test("预览方向键切换加速时仍合并为一次移动", async () => {
+  const restore = mockPreviewMedia();
+  try {
+    await openTextClip({ text_target: "subtitle", transform: { x: 540 } });
+    const handle = await screen.findByRole("slider", { name: "拖动调整位置：金色标题" });
+    fireEvent.keyDown(handle, { key: "ArrowRight", shiftKey: true });
+    fireEvent.keyUp(handle, { key: "Shift" });
+    fireEvent.keyDown(handle, { key: "ArrowRight", repeat: true });
+    fireEvent.keyDown(handle, { key: "ArrowRight", repeat: true });
+    fireEvent.keyUp(handle, { key: "ArrowRight" });
+    expect(handle.getAttribute("aria-valuenow")).toBe("610");
+    fireEvent.keyDown(handle, { key: "ArrowRight" });
+    fireEvent.keyUp(handle, { key: "ArrowRight" });
+    expect(handle.getAttribute("aria-valuenow")).toBe("620");
+    fireEvent.keyDown(handle, { key: "z", ctrlKey: true });
+    expect(handle.getAttribute("aria-valuenow")).toBe("610");
+    fireEvent.keyDown(handle, { key: "z", ctrlKey: true });
+    expect(handle.getAttribute("aria-valuenow")).toBe("540");
+    expect(screen.getByText("已保存")).toBeTruthy();
+  } finally {
+    restore();
+  }
+});
+
+// 场景：从画布选中字效，连续拖动只产生一步历史；退格只移除摆放，撤销恢复参数、时间轴和预览。
+test("预览拖动和快捷键删除绑定字效可分别撤销", async () => {
+  const restore = mockPreviewMedia();
+  try {
+    const { template, posts } = sprites({ catalog: [textAsset()], clips: [
+      { id: "placed", sprite_id: "sprite-t", text_target: "subtitle", start: 0, duration: null, parameters: { fontSize: 96 }, transform: {} },
+    ] });
+    render(<TemplateWorkspace selection={{ templateId: template.template_id }} onHome={() => {}} />);
+    fireEvent.pointerDown(await screen.findByRole("button", { name: "选择文字：金色标题" }));
+    const handle = screen.getByRole("slider", { name: "拖动调整位置：金色标题" });
+    spyOn(handle.parentElement!, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 540, 960));
+    fireEvent.pointerDown(handle, { pointerId: 1, clientX: 270, clientY: 480 });
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 243, clientY: 480 });
+    expect(fireEvent.keyDown(handle, { key: "Delete" })).toBe(true);
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 216, clientY: 480 });
+    fireEvent.pointerUp(handle, { pointerId: 1 });
+    expect(screen.getByLabelText<HTMLInputElement>("水平位置 %").value).toBe("40");
+    fireEvent.keyDown(handle, { key: "Backspace" });
+    expect(screen.getByRole("button", { name: "编辑底部字幕" }).textContent).not.toContain("AI 字效");
+    expect(screen.getByRole("button", { name: "选择中文字幕" })).toBeTruthy();
+    expect(screen.queryByTitle("AI 资产预览：金色标题") === null).toBe(true);
+    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    expect(screen.getByRole("button", { name: "编辑底部字幕", pressed: true }).textContent).toContain("AI 字效");
+    expect(screen.getByLabelText<HTMLInputElement>("字号").value).toBe("96");
+    expect(screen.getByLabelText<HTMLInputElement>("水平位置 %").value).toBe("40");
+    expect(screen.getByTitle("AI 资产预览：金色标题")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+    expect(screen.getByLabelText<HTMLInputElement>("水平位置 %").value).toBe("50");
+    expect(screen.getByText("已保存")).toBeTruthy();
+    fireEvent.keyDown(window, { key: "y", ctrlKey: true });
+    expect(screen.getByLabelText<HTMLInputElement>("水平位置 %").value).toBe("40");
+    fireEvent.keyDown(screen.getByRole("slider", { name: "预览播放位置" }), { key: "Delete" });
+    expect(screen.getByRole("button", { name: "选择中文字幕" })).toBeTruthy();
+    expect(posts).toEqual([]);
+    expect(fetchMock.mock.calls.some(([, init]) => init?.method === "DELETE")).toBe(false);
+  } finally {
+    restore();
+  }
+});
+
+// 回归：目录推送的同 ID 新版本必须穿过工作区映射传入叠加播放器；刷新资产不能改写当前模板草稿。
+test("工作区收到覆盖事件后刷新正在使用的资产预览", async () => {
+  const restore = mockPreviewMedia();
   try {
     const catalog = [{ ...summary(), sourceVersionId: "v1" }];
     const { template, posts } = sprites({ catalog, clips: [{ id: "placed", sprite_id: "sprite-1", start: 0, duration: 3, parameters: {}, transform: { x: 540 } }] });
@@ -1004,7 +1114,7 @@ test("工作区收到覆盖事件后刷新正在使用的资产预览", async ()
     expect(posts).toEqual([]);
     expect(screen.queryByText("有未保存的修改")).toBeNull();
   } finally {
-    Object.defineProperty(HTMLMediaElement.prototype, "src", source);
+    restore();
   }
 });
 
@@ -1012,16 +1122,7 @@ test("工作区收到覆盖事件后刷新正在使用的资产预览", async ()
 test.each([
   ["zh", 700, 1, 1190.4], ["en", 200, 2, 1257.6],
 ] as const)("同屏 %s 字效按内容框中心预览（框高 %d、缩放 %d）", async (language, height, scale, y) => {
-  const source = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, "src")!;
-  Object.defineProperty(HTMLMediaElement.prototype, "src", {
-    ...source,
-    // 只模拟媒体元数据，让真实工作区完成时间线计算；不读取视频或执行 SDK。
-    set(this: HTMLMediaElement, value: string) {
-      source.set!.call(this, value);
-      Object.defineProperties(this, { duration: { configurable: true, value: 10 }, videoWidth: { configurable: true, value: 1080 }, videoHeight: { configurable: true, value: 1920 } });
-      queueMicrotask(() => this.dispatchEvent(new Event("loadedmetadata")));
-    },
-  });
+  const restore = mockPreviewMedia();
   try {
     const transform = { x: 420, y: 1500, scale, rotation: 12, opacity: 0.8 };
     const asset = { ...textAsset(), contentBox: { x: 40, y: 620, width: 1000, height } };
@@ -1044,7 +1145,7 @@ test.each([
     await waitFor(() => expect(placement()).toEqual(transform));
     expect(posts).toEqual([]);
   } finally {
-    Object.defineProperty(HTMLMediaElement.prototype, "src", source);
+    restore();
   }
 });
 

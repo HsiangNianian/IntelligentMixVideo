@@ -1,14 +1,15 @@
-/** 模板编辑工作区：接收主页选择，展示模板信息，协调效果编辑、保存和未保存切换保护。 */
+/** 模板编辑工作区：接收主页选择，协调草稿编辑、快捷键、撤销重做、保存和未保存切换保护。 */
 import { SplitScreenEditor } from "./SplitScreenEditor";
 import { defaultAvatarEffects } from "./avatarEffects";
 import { AvatarCircleControls, AvatarEffectsEditor, AvatarMaskCard, AvatarPreviewControls } from "./AvatarEffectsEditor";
 import { defaultAvatarPreview } from "./avatarPreview";
 import { useTemplatePreviewModel } from "./useTemplatePreviewModel";
+import { useTemplateHistory } from "./useTemplateHistory";
 import { useUpdateBlocker } from "@/lib/update-guard";
 import { beginDiagnostic, briefly } from "@/lib/diagnostics";
 import { recovery } from "@/features/updates/recovery";
-import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, CircleCheck, Pencil, SquarePen } from "lucide-react";
+import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type ReactNode } from "react";
+import { ArrowLeft, CircleCheck, Pencil, Redo2, SquarePen, Trash2, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Hint } from "@/components/Hint";
@@ -23,7 +24,7 @@ import { AppliedEffects, EffectAssets } from "./EffectAssets";
 import { isTextTarget } from "./effects";
 import { addTrack, removeTrack, setBilingual, setTrackTiming, trackDraft, updateTrack } from "./tracks";
 import { bundledUrls, coverSource, defaultPreviewUrls, readPreviewVideos } from "./media";
-import { compactTransitions, setTransitionDuration, transitionItems } from "./transitions";
+import { setTransitionDuration, transitionItems } from "./transitions";
 import { TemplateInspector, TransitionInspector, type InspectorTab } from "./TemplateInspector";
 import { releaseCoverTab, requestCoverTab } from "./coverCapture";
 import { TemplatePreview, type CaptureCover } from "./TemplatePreview";
@@ -91,10 +92,11 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
   const [openRequest, setOpenRequest] = useState<TemplateSelection | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [assetSource, setAssetSource] = useState("effects");
-  const [target, setTarget] = useState<string | null>("title");
+  const [target, setTargetId] = useState<string | null>("title");
   const inspectorId = useId();
   const [inspectorPage, setInspectorPage] = useState<"objects" | "layout">("objects");
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("timing");
+  const [spriteTab, setSpriteTab] = useState<InspectorTab>("appearance");
   const [textTarget, setTextTarget] = useState<TextRole>("title");
   const lastTextTrack = useRef<string | null>("title");
   const lock = useRef(false);
@@ -102,7 +104,20 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
   const mounted = useRef(false);
   const handledSelection = useRef<TemplateSelection | null>(null);
   const spriteCatalog = useSpriteCatalog((draft?.clips.length ?? 0) > 0, active);
-  const { hiddenClips, visibleDraft, previewSelection, previewDraft, preview, previewLength, spriteClips, coverAssetsReady, setTransitionRandom } = useTemplatePreviewModel(draft, media, spriteCatalog.assets);
+  const { hiddenClips, visibleDraft, previewSelection, previewDraft, preview, previewLength, spriteClips, coverAssetsReady, transitionRandom, setTransitionRandom } = useTemplatePreviewModel(draft, media, spriteCatalog.assets);
+  const history = useTemplateHistory(draft && {
+    draft, target, lastTextTrack: lastTextTrack.current, textTarget, inspectorPage, inspectorTab, spriteTab, transitionRandom,
+  }, (snapshot) => {
+    setDraft(snapshot.draft);
+    setTargetId(snapshot.target);
+    lastTextTrack.current = snapshot.lastTextTrack;
+    setTextTarget(snapshot.textTarget);
+    setInspectorPage(snapshot.inspectorPage);
+    setInspectorTab(snapshot.inspectorTab);
+    setSpriteTab(snapshot.spriteTab);
+    setTransitionRandom(snapshot.transitionRandom);
+    setError("");
+  });
   const circleAvatar = !!draft?.split_screen?.enabled && draft.split_screen.layout === "circle";
   const avatarPreview = draft?.avatar_preview ?? defaultAvatarPreview;
   const avatarPreviewControls = <AvatarPreviewControls source={avatarPreview.source} center={target === "avatar-mask" || circleAvatar ? avatarPreview : undefined}
@@ -114,14 +129,6 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
   useUpdateBlocker("模板正在处理", busy || loading || maskUploading);
   useEffect(() => { recovery.template = current ? { templateId: current.template_id } : null; }, [current]);
   useEffect(() => { onEditingState?.(draft ? { id: current?.template_id ?? null, name: draft.name, dirty } : null); }, [draft?.name, !!draft, current?.template_id, dirty, onEditingState]);
-  useEffect(() => {
-    function saveShortcut(event: KeyboardEvent) {
-      if (active && !event.defaultPrevented && !document.querySelector('[role="dialog"]') && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") { event.preventDefault(); form.current?.requestSubmit(); }
-    }
-    window.addEventListener("keydown", saveShortcut);
-    return () => window.removeEventListener("keydown", saveShortcut);
-  }, [active]);
-
   const selectedTrack = draft?.tracks.find((track) => track.id === target);
   const assetTrack = selectedTrack ?? draft?.tracks.find((track) => track.id === lastTextTrack.current);
   const selectedDraft = draft && selectedTrack ? trackDraft(draft, selectedTrack) : null;
@@ -137,6 +144,40 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
   const bilingualRequired = !!bilingualTarget && draft?.clips.some((clip) => clip.text_target === bilingualTarget && clip.language !== "en"
     && spriteCatalog.assets?.some((asset) => asset.id === clip.sprite_id && asset.bilingual)) === true;
 
+  // 固定文字只允许移除绑定的字效。布局页和转场列表不代表选中了某个可删除的对象。
+  const editingLocked = busy || loading || maskUploading || !!editing;
+  const removable = !editingLocked && inspectorPage === "objects" && (
+    !!selectedClip || (!!selectedTrack && selectedTrack.target !== "title" && selectedTrack.target !== "subtitle")
+    || (target === FRAME_MASK_OBJECT_ID && !!draft?.frame_mask) || (target === "avatar-mask" && !!draft?.avatar_effects?.openingEnabled)
+  );
+
+  // 仅在当前编辑页接管快捷键。输入框保留原生撤销；时间轴和预览定位框也用 slider 语义，允许删除选中对象。
+  const shortcut = useEffectEvent((event: KeyboardEvent) => {
+    const key = event.key.toLowerCase();
+    const command = event.ctrlKey || event.metaKey;
+    const deleting = !command && !event.shiftKey && !event.repeat && (key === "delete" || key === "backspace");
+    if (!deleting && !(command && (key === "s" || key === "z" || key === "y"))) return;
+    if (!draft || event.defaultPrevented || event.isComposing || event.altKey || history.isDragging()
+      || document.querySelector('[role="dialog"], [role="alertdialog"], [role="listbox"], [role="menu"]')) return;
+    const focus = event.target instanceof Element ? event.target : document.activeElement;
+    if (focus && focus !== document.body && !form.current?.contains(focus)) return;
+    // 表单保存会一并提交当前名称或描述；输入框仍自行处理删除和撤销。
+    if (command && key === "s") { event.preventDefault(); form.current?.requestSubmit(); return; }
+    if (editingLocked || lock.current || focus?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="combobox"], [role="spinbutton"]')) return;
+    if (command && (key === "z" || (key === "y" && !event.shiftKey))) {
+      event.preventDefault();
+      history.step(key === "y" || event.shiftKey ? "redo" : "undo");
+    } else if (deleting && removable && effectiveTarget && !focus?.closest('[data-slot="slider"], [role="switch"], [role="radio"], [data-slot="toggle-group"]')) {
+      event.preventDefault();
+      removeObject(effectiveTarget);
+    }
+  });
+  useEffect(() => {
+    if (!active) return;
+    window.addEventListener("keydown", shortcut);
+    return () => window.removeEventListener("keydown", shortcut);
+  }, [active]);
+
   useEffect(() => {
     mounted.current = true;
     return () => { mounted.current = false; };
@@ -149,6 +190,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
       setOpenRequest(null); setLoading(false); setError("");
     }
     if (!current || deletedTemplate.templateId !== current.template_id) return;
+    history.reset();
     setCurrent(null); setDraft(null); setEditing(null); setBaseline(""); setError("");
   }, [deletedTemplate, current, openRequest]);
 
@@ -204,11 +246,13 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
         };
         setCurrent(template);
         setCoverError(""); setMediaChanged(false);
+        history.reset();
         setDraft(next);
         setEditing(null);
         setMedia(undefined);
         setBaseline(JSON.stringify(next));
-        setTarget(next.tracks[0]?.id ?? null);
+        setTargetId(next.tracks[0]?.id ?? null);
+        setSpriteTab("appearance");
         setInspectorPage("objects");
         const initialText = next.tracks.find((track) => isTextTarget(track.target));
         lastTextTrack.current = initialText?.id ?? null;
@@ -225,6 +269,12 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
     return () => controller.abort();
   }, [openRequest, attempt]);
 
+  /** 同一字效可以通过片段或绑定文字选中；普通切换到别的对象才重置页签。 */
+  function setTarget(next: string | null) {
+    if (next !== selectedClip?.id && next !== clipText?.id) setSpriteTab("appearance");
+    setTargetId(next);
+  }
+
   /** 资产和已添加对象共用选中状态，文字资产沿用最近选择的文字对象。 */
   function selectTarget(next: string) {
     setInspectorPage("objects");
@@ -236,11 +286,33 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
 
   /** 添加资产失败时使用提示框；参数错误显示在工作区，失败时保留当前草稿。 */
   function editTrack(change: () => Draft, addingAsset = false) {
-    try { setDraft(change()); setError(""); if (addingAsset) setInspectorPage("objects"); }
-    catch (reason) {
+    try {
+      const next = change();
+      history.record(next);
+      setDraft(next);
+      setError("");
+      if (addingAsset) setInspectorPage("objects");
+    } catch (reason) {
       const message = reason instanceof Error ? reason.message : "轨道修改失败";
       if (addingAsset) setAssetError(message);
       else setError(message);
+    }
+  }
+
+  /** 移除按钮与快捷键只删除本次摆放。绑定字效优先使用片段 ID，保留标题和字幕本身。 */
+  function removeObject(id: string) {
+    if (!draft) return;
+    history.finish();
+    const clip = draft.clips.find((item) => item.id === id);
+    if (clip) editTrack(() => removeClip(draft, id));
+    else if (id === "avatar-mask" && draft.avatar_effects?.openingEnabled)
+      editTrack(() => ({ ...draft, avatar_effects: { ...draft.avatar_effects!, openingEnabled: false } }));
+    else editTrack(() => removeTrack(draft, id));
+    if (clip?.transition_boundary !== undefined || draft.tracks.some((item) => item.id === id && item.target === "transition")) setTarget("transitions");
+    else if (id === effectiveTarget) setTarget(null);
+    if (lastTextTrack.current === id) {
+      lastTextTrack.current = draft.tracks.find((item) => item.target === "title" && item.language !== "en")?.id ?? null;
+      setTextTarget("title");
     }
   }
 
@@ -294,16 +366,28 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
   }
 
   /** 成功保存响应建立新基线；失败保留原草稿和待切换目标，不自动重发。 */
-  async function persist(nextSelection?: TemplateSelection, savingDraft = draft) {
+  async function persist(nextSelection?: TemplateSelection) {
     const trace = beginDiagnostic("前端模板", "保存模板");
-    if (!savingDraft || lock.current || loading || maskUploading) {
+    if (!draft || lock.current || loading || maskUploading) {
       trace.finish("未执行：没有模板草稿，或仍在加载、上传、保存", "警告");
       return;
     }
     if (editing?.field === "name" && !editing.value.trim()) { trace.finish("校验失败：模板名称为空", "警告"); setError("请输入模板名称"); return; }
+    // 失焦、快捷键和表单提交共用这份草稿，校验或保存失败时也保留刚提交的输入。
+    const savingDraft = editing ? { ...draft, [editing.field]: editing.value.trim() } : draft;
+    if (editing) {
+      setEditing(null);
+      history.record(savingDraft);
+      setDraft(savingDraft);
+    }
     // 时间输入保留局部编辑值，写入前检查；模板配置继续由 saveTemplate 校验。
     const timingInputs = form.current?.querySelectorAll<HTMLInputElement>('[aria-label="轨道时间设置"] input');
-    if (timingInputs && [...timingInputs].some((input) => !input.checkValidity())) { trace.finish("校验失败：轨道时间无效，未提交", "警告"); setInspectorTab("timing"); return; }
+    if (timingInputs && [...timingInputs].some((input) => !input.checkValidity())) {
+      trace.finish("校验失败：轨道时间无效，未提交", "警告");
+      if (selectedClip) setSpriteTab("timing");
+      else setInspectorTab("timing");
+      return;
+    }
     const transitionInput = form.current?.querySelector<HTMLInputElement>('[aria-label="转场时间设置"] input[type="number"]');
     if (transitionInput && !transitionInput.checkValidity()) { trace.finish("校验失败：转场时间无效，未提交", "警告"); transitionInput.reportValidity(); return; }
     // 数字人输入有独立字符串草稿；按钮、快捷键和元数据自动保存都不能把未完成输入当成旧有效值保存。
@@ -312,6 +396,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
     const visual = !current || mediaChanged || JSON.stringify({ ...savingDraft, name: "", description: "" })
       !== JSON.stringify({ ...toDraft(current), name: "", description: "" });
     const tab = visual && media ? beginSnapshot() : undefined;
+    history.finish();
     lock.current = true;
     setBusy(true);
     setError("");
@@ -349,18 +434,6 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
       lock.current = false;
       if (mounted.current) setBusy(false);
     }
-  }
-
-  /** 名称或描述失焦时复用完整保存流程；无变化不写入，失败仍保留新值供重试。 */
-  function saveMetadata() {
-    if (!draft || !editing) return;
-    const value = editing.value.trim();
-    if (editing.field === "name" && !value) { setError("请输入模板名称"); return; }
-    setEditing(null);
-    if (value === draft[editing.field]) return;
-    const next = { ...draft, [editing.field]: value };
-    setDraft(next);
-    void persist(undefined, next);
   }
 
   // 双语状态仍归文字对象所有，两种外观面板共用同一组控件。
@@ -405,7 +478,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
           </Empty>
         </section>
       ) : (
-        <form ref={form} noValidate className="template-workspace overflow-hidden bg-card" onSubmit={(event) => { event.preventDefault(); void persist(); }}>
+        <form ref={form} {...history.bindings} noValidate className="template-workspace overflow-hidden bg-card" onSubmit={(event) => { event.preventDefault(); void persist(); }}>
           <fieldset disabled={busy || loading} className="min-w-0 disabled:opacity-60">
             <section aria-label="模板信息" className="template-workspace-header flex min-h-16 flex-wrap items-center justify-between gap-4 border-b px-5 py-3 lg:px-7">
               <div className="flex min-w-0 flex-1 items-center gap-4"><Button type="button" variant="ghost" size="icon-sm" aria-label="返回主页" onClick={onHome}><ArrowLeft className="size-4" /></Button>
@@ -417,7 +490,11 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                       <dd className={cn("min-w-0", editing?.field === field && (field === "description" ? "w-[max(25%,12rem)] max-w-full" : "flex-1"))}>
                         {editing?.field === field ? <Input autoFocus aria-label={label} value={editing.value}
                           required={field === "name"} maxLength={field === "name" ? 100 : 1000} className="h-8 w-full"
-                          onChange={(event) => setEditing({ field, value: event.target.value })} onBlur={saveMetadata}
+                          onChange={(event) => setEditing({ field, value: event.target.value })}
+                          onBlur={() => {
+                            if (editing.value.trim() === draft[field]) setEditing(null);
+                            else void persist();
+                          }}
                           onKeyDown={(event) => {
                             if (event.key === "Escape") { event.preventDefault(); setEditing(null); setError(""); }
                             if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.blur(); }
@@ -431,6 +508,14 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                 </dl>
               </div>
               <div className="flex flex-wrap items-center gap-3">
+                <div className="flex items-center gap-1">
+                  <Hint label="撤销（Ctrl+Z / ⌘Z）"><Button type="button" variant="ghost" size="icon-sm" aria-label="撤销" aria-keyshortcuts="Control+Z Meta+Z" disabled={editingLocked || !history.canUndo} onClick={() => history.step("undo")}><Undo2 /></Button></Hint>
+                  <Hint label="重做（Ctrl+Y / ⇧⌘Z）"><Button type="button" variant="ghost" size="icon-sm" aria-label="重做" aria-keyshortcuts="Control+Y Control+Shift+Z Meta+Shift+Z" disabled={editingLocked || !history.canRedo} onClick={() => history.step("redo")}><Redo2 /></Button></Hint>
+                  <Button type="button" variant="outline" size="sm" className="ml-1 text-xs enabled:hover:text-destructive" aria-keyshortcuts="Delete Backspace"
+                    disabled={!removable} onClick={() => effectiveTarget && removeObject(effectiveTarget)}>
+                    <Trash2 aria-hidden="true" />删除所选<kbd aria-hidden="true" className="hidden text-[10px] text-muted-foreground lg:inline">Del</kbd>
+                  </Button>
+                </div>
                 <span className="template-workspace-status flex items-center gap-2 text-[11px] text-muted-foreground"><span className={`size-1.5 rounded-full ${dirty ? "bg-warning" : "bg-success"}`} />{current ? dirty ? "有未保存的修改" : "已保存" : "新模板 · 尚未保存"}</span>
                 <Button data-update-draft={`模板 · ${draft.name || "未命名模板"}`} data-update-invalid-only={!dirty || undefined} type="submit" disabled={maskUploading} className="template-workspace-save h-9 gap-2 rounded-lg px-4 text-xs">{busy ? <Spinner /> : <CircleCheck className="size-4" aria-hidden="true" />}{busy ? "正在保存…" : "保存模板"}</Button>
               </div>
@@ -456,8 +541,11 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                   if (isTextTarget(added.target)) { setTextTarget(added.target); lastTextTrack.current = added.id; }
                   return result.draft;
                 }, true)} /></div>
-                <div hidden={assetSource !== "ai"}><SpriteCatalog catalog={spriteCatalog} placed={new Set(draft.clips.map((clip) => clip.sprite_id))} onAdd={(asset) => editTrack(() =>
-                  addClip(draft, asset, spriteCatalog.assets ?? [], textTarget, draft.tracks.find((track) => track.id === lastTextTrack.current)?.language), true)} /></div>
+                <div hidden={assetSource !== "ai"}><SpriteCatalog catalog={spriteCatalog} placed={new Set(draft.clips.map((clip) => clip.sprite_id))} onAdd={(asset) => editTrack(() => {
+                  const next = addClip(draft, asset, spriteCatalog.assets ?? [], textTarget, draft.tracks.find((track) => track.id === lastTextTrack.current)?.language);
+                  setTarget(next.clips.at(-1)!.id);
+                  return next;
+                }, true)} /></div>
                 <div hidden={assetSource !== "masks"}><FrameMaskCard mask={draft.frame_mask} onSelect={() => {
                   if (!draft.frame_mask) editTrack(() => ({ ...draft, frame_mask: newFrameMask() }));
                   selectTarget(FRAME_MASK_OBJECT_ID);
@@ -476,13 +564,13 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                 </div>
                 <div role="tabpanel" id={`${inspectorId}-panel-objects`} aria-labelledby={`${inspectorId}-objects`} hidden={inspectorPage !== "objects"}>
                 <AppliedEffects draft={visibleDraft!} catalog={catalog} sprites={spriteCatalog.assets} resolved={preview.timeline} selected={selectedText?.id ?? target} onSelect={selectTarget} />
-                <SpriteClips clips={(timedClips ?? []).filter((clip) => !boundText(draft.tracks, clip))} catalog={spriteCatalog} duration={preview.timeline?.duration} hidden={hiddenClips} selected={selectedClip?.id ?? null} onSelect={selectTarget} onRemove={(id) => editTrack(() => removeClip(draft, id))} />
+                <SpriteClips clips={(timedClips ?? []).filter((clip) => !boundText(draft.tracks, clip))} catalog={spriteCatalog} duration={preview.timeline?.duration} hidden={hiddenClips} selected={selectedClip?.id ?? null} onSelect={selectTarget} onRemove={removeObject} />
                 {target === FRAME_MASK_OBJECT_ID && draft.frame_mask && <FrameMaskPanel key={current?.template_id ?? "new"} mask={draft.frame_mask} onUploadingChange={setMaskUploading}
                   onChange={(frame_mask) => editTrack(() => ({ ...draft, frame_mask }))}
-                  onRemove={() => editTrack(() => removeTrack(draft, FRAME_MASK_OBJECT_ID))} onClose={() => setTarget(null)} />}
+                  onRemove={() => removeObject(FRAME_MASK_OBJECT_ID)} onClose={() => setTarget(null)} />}
                 {target === "avatar-mask" && draft.avatar_effects?.openingEnabled && <AvatarEffectsEditor value={draft.avatar_effects} onChange={(avatar_effects) => editTrack(() => ({ ...draft, avatar_effects }))} onClose={() => setTarget(null)}
-                  onRemove={() => editTrack(() => ({ ...draft, avatar_effects: { ...draft.avatar_effects!, openingEnabled: false } }))}>{avatarPreviewControls}</AvatarEffectsEditor>}
-                {selectedClip && <SpriteClipInspector key={selectedClip.id} clip={selectedClip} asset={spriteCatalog.assets?.find((item) => item.id === selectedClip.sprite_id)} duration={preview.timeline?.duration}
+                  onRemove={() => removeObject("avatar-mask")}>{avatarPreviewControls}</AvatarEffectsEditor>}
+                {selectedClip && <SpriteClipInspector key={selectedClip.id} clip={selectedClip} tab={spriteTab} onTabChange={setSpriteTab} asset={spriteCatalog.assets?.find((item) => item.id === selectedClip.sprite_id)} duration={preview.timeline?.duration}
                   appearanceControls={bilingualControls} textTrack={clipText} textTracks={visibleDraft!.tracks} textResolved={clipText && preview.timeline?.tracks[clipText.id]} onOpenRemotion={onOpenRemotion}
                   onSample={(value) => clipText && editTrack(() => {
                     const role = clipText.target as "title" | "subtitle";
@@ -507,7 +595,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                     if (text && isTextTarget(text.target)) { setTextTarget(text.target); lastTextTrack.current = text.id; }
                     return next;
                   })}
-                  onRemove={() => { editTrack(() => removeClip(draft, selectedClip.id)); setTarget(null); }}
+                  onRemove={() => removeObject(selectedClip.id)}
                   onClose={() => setTarget(null)} />}
                 {(target === "transitions" || selectedTrack?.target === "transition" || selectedClip?.transition_boundary !== undefined) && <TransitionInspector draft={draft} catalog={catalog} sprites={spriteCatalog.assets ?? []}
                   onChoose={(id, value) => editTrack(() => {
@@ -527,10 +615,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                     setTarget("transitions");
                     return next;
                   })}
-                  onRemove={(id) => editTrack(() => {
-                    setTarget("transitions");
-                    return compactTransitions({ ...draft, tracks: draft.tracks.filter((track) => track.id !== id), clips: draft.clips.filter((clip) => clip.id !== id) });
-                  })}
+                  onRemove={removeObject}
                   onDuration={(seconds) => editTrack(() => setTransitionDuration(draft, seconds))}
                   onMode={(mode) => { setTransitionRandom([Math.random(), Math.random()]); editTrack(() => ({ ...draft, transition_mode: mode })); }}
                   onEnabled={(enabled) => editTrack(() => ({ ...draft, transition_enabled: enabled }))}
@@ -545,7 +630,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                   setTextTarget(role);
                   lastTextTrack.current = selectedTrack.id;
                   return next;
-                }, true)} onRemove={() => editTrack(() => removeTrack(draft, selectedTrack.id))} onClose={() => setTarget(null)} />}
+                }, true)} onRemove={() => removeObject(selectedTrack.id)} onClose={() => setTarget(null)} />}
                 </div>
                 <div role="tabpanel" id={`${inspectorId}-panel-layout`} aria-labelledby={`${inspectorId}-layout`} hidden={inspectorPage !== "layout"}>
                 <SplitScreenEditor value={draft.split_screen} removeBackground={draft.avatar_effects?.removeBackground} onRemoveBackgroundChange={(removeBackground) => editTrack(() => ({ ...draft, avatar_effects: { ...defaultAvatarEffects(), ...draft.avatar_effects, removeBackground } }))} onChange={(split_screen) => editTrack(() => ({ ...draft, split_screen,

@@ -1,4 +1,4 @@
-/** 模板信息编辑回归：真实工作区经 HTTP 边界保存，检查失焦写入、校验与失败恢复。 */
+/** 模板信息编辑回归：经 HTTP 边界检查失焦与快捷键保存、校验和失败恢复，执行 bun run test。 */
 import { expect, test } from "bun:test";
 import { fromBinary } from "@bufbuild/protobuf";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -54,6 +54,27 @@ test("模板信息失焦保存并保持原 ID", async () => {
   render(<TemplateWorkspace selection={store.selection} onHome={() => {}} />);
   expect((await screen.findByLabelText("模板名称")).textContent).toBe("修改后的模板");
   expect(screen.getByLabelText("模板描述").textContent).toBe("暂无模板描述");
+});
+
+// 场景：名称或描述还在编辑时按保存快捷键，只提交一次当前输入，撤销只改本地草稿。
+test("保存快捷键使用尚未失焦的模板信息", async () => {
+  const store = storage();
+  render(<TemplateWorkspace selection={store.selection} onHome={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "编辑模板名称" }));
+  const name = screen.getByRole("textbox", { name: "模板名称" });
+  fireEvent.change(name, { target: { value: "  新模板名  " } });
+  expect(fireEvent.keyDown(name, { key: "s", ctrlKey: true })).toBe(false);
+  await screen.findByText("已保存");
+  expect(store.read().name).toBe("新模板名");
+  fireEvent.click(screen.getByRole("button", { name: "编辑模板描述" }));
+  const description = screen.getByRole("textbox", { name: "模板描述" });
+  fireEvent.change(description, { target: { value: "新描述" } });
+  fireEvent.keyDown(description, { key: "s", metaKey: true });
+  await screen.findByText("已保存");
+  expect(store.writes.map(item => [item.name, item.description])).toEqual([["新模板名", "原描述"], ["新模板名", "新描述"]]);
+  fireEvent.click(screen.getByRole("button", { name: "撤销" }));
+  expect(screen.getByLabelText("模板描述").textContent).toBe("原描述");
+  expect(store.writes).toHaveLength(2);
 });
 
 // 场景：空白名称、未改动的输入及 Escape 取消不写入；校验失败可继续修改。

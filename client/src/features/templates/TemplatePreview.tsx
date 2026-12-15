@@ -12,7 +12,9 @@ import { Button } from "@/components/ui/button";
 import { previewOpeningDuration } from "./avatarPreview";
 import { Hint } from "@/components/Hint";
 import { Spinner } from "@/components/ui/spinner";
+import { cn } from "@/lib/utils";
 import { textKey, type Draft, type EffectAsset, type PreviewMedia } from "./model";
+import { isTextTarget } from "./effects";
 import { CAN_PLAY_TIMEOUT_MS, deferLicenseRequest, STALL_TIMEOUT_MS, loadSDK, readCatalog, waitForCanPlay, watchMattingFailures, watchPlayer, watchSdkMedia, type CanPlayResult, type Player } from "./sdk";
 import { BasicVideoPreview } from "./BasicVideoPreview";
 import { PreviewClock, type PlaybackHandle } from "./previewClock";
@@ -21,7 +23,7 @@ import { centeredPlayerTimeline } from "./centeredTransitions";
 import { PreviewTimeline, type PreviewTimelineHandle } from "./PreviewTimeline";
 import { SpriteOverlay, type SpriteOverlayHandle } from "./SpriteOverlay";
 import type { ScreenPoint } from "./splitScreen";
-import { PREVIEW_FPS, type ResolvedTimeline } from "./tracks";
+import { PREVIEW_FPS, trackLabel, type ResolvedTimeline } from "./tracks";
 import { MasterVideoInput } from "./MasterVideoInput";
 import { debugLog, describe, diagnosticsEnabled, MEDIA_ERRORS, watchWindow } from "@/lib/diagnostics";
 import { watchPlayback } from "./playbackStats";
@@ -86,7 +88,8 @@ export function TemplatePreview({ captureRef, coverAssetsReady = true, draft: ed
   const openingDuration = previewOpeningDuration(draft.avatar_effects, duration);
   const mattingPreview = draft.split_screen?.enabled && draft.split_screen.layout !== "circle" && draft.avatar_effects?.removeBackground;
   // 改由 Remotion 字效显示的文字变化时，SDK 需要重新应用时间线以隐藏或恢复 IMS 文字；双语字效还替换英文文字。
-  const replacedTexts = [...remotionTexts(draft, bilingualClips)].sort().join();
+  const boundTexts = remotionTexts(draft, bilingualClips);
+  const replacedTexts = [...boundTexts].sort().join();
   const stage = useRef<HTMLDivElement>(null);
   const container = useRef<HTMLDivElement>(null);
   const latest = useRef(draft);
@@ -720,14 +723,19 @@ export function TemplatePreview({ captureRef, coverAssetsReady = true, draft: ed
             onError={() => { setFailed(true); setStatus("基础视频预览加载失败，请检查视频编码与跨域访问配置后重试。"); }}
             onEnd={() => { if (source !== "basic") return; changePlaying(false); setStatus("预览结束，点击播放可重播"); }} />}
           {showFallbackMask && fallbackMask && <img alt="上下蒙版预览" src={fallbackMask} className="pointer-events-none absolute inset-0 size-full" />}
-          {controlsReady && onSelect && draft.tracks.filter((item) => (item.target === "title" || item.target === "subtitle") && item.enabled !== false && !remotionTexts(draft, bilingualClips).has(textKey(item.target, item.language))).map((item) => {
+          {controlsReady && onSelect && draft.tracks.map((item) => {
+            const role = item.target;
+            if (!isTextTarget(role) || item.enabled === false || boundTexts.has(textKey(role, item.language))) return null;
             const interval = resolved?.tracks[item.id];
             if (!interval || time < interval.start || time >= interval.end) return null;
-            const role = item.target as "title" | "subtitle";
             const point = draft.split_screen?.enabled && role === "subtitle" && time >= openingDuration ? draft.split_screen[item.language === "en" ? "subtitleEn" : "subtitle"] : { x: item.editor[`${role}X`], y: item.editor[`${role}Y`] };
-            return <button key={item.id} type="button" aria-label={`选择${item.language === "en" ? "英文" : "中文"}${role === "title" ? "标题" : "字幕"}`} aria-pressed={selectedId === item.id}
-              className={`absolute -translate-x-1/2 rounded-sm border border-dashed hover:border-primary focus-visible:ring-2 focus-visible:ring-ring ${selectedId === item.id ? "border-primary" : "border-transparent"}`}
-              style={{ left: `${point.x}%`, top: `${point.y}%`, width: "90%", height: `${item.editor[`${role}Size`] * 1.5 / PREVIEW_CANVAS.height * 100}%`, minHeight: 12 }}
+            // 气泡按半幅宽度从左上角定位，用约 2:1 的点击区覆盖装饰背景；标题、字幕的 X 是文字中心。
+            const label = role === "bubble" ? trackLabel(item, draft.tracks) : `${item.language === "en" ? "英文" : "中文"}${role === "title" ? "标题" : "字幕"}`;
+            return <button key={item.id} type="button" aria-label={`选择${label}`} aria-pressed={selectedId === item.id}
+              className={cn("absolute rounded-sm border border-dashed hover:border-primary focus-visible:ring-2 focus-visible:ring-ring",
+                role === "bubble" ? "w-1/2 aspect-[2/1]" : "w-[90%] -translate-x-1/2",
+                selectedId === item.id ? "border-primary" : "border-transparent")}
+              style={{ left: `${point.x}%`, top: `${point.y}%`, height: role === "bubble" ? undefined : `${item.editor[`${role}Size`] * 1.5 / PREVIEW_CANVAS.height * 100}%`, minHeight: 12 }}
               onClick={() => onSelect(item.id)} />;
           })}
           {sprites.length > 0 && <SpriteOverlay ref={overlay} clips={sprites} stageAspect={PREVIEW_CANVAS.width / PREVIEW_CANVAS.height} initialTime={time} selectedId={selectedId} onMove={onSpriteMove} onSelect={onSelect} />}
