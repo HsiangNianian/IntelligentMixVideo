@@ -40,7 +40,7 @@ export interface AssetCard {
 }
 
 /** 资产卡片：跟踪指针悬停与键盘聚焦（含操作按钮），把“正在被查看”的状态交给封面。 */
-function Card({ card, grid }: { card: AssetCard; grid: boolean }) {
+function Card({ card, grid, previewOnly }: { card: AssetCard; grid: boolean; previewOnly: boolean }) {
   const [active, setActive] = useState(false);
   const { name, label, cover, selected, disabled, onSelect, actions, note } = card;
   return (
@@ -55,22 +55,25 @@ function Card({ card, grid }: { card: AssetCard; grid: boolean }) {
         type="button"
         variant="ghost"
         // 操作区留白须覆盖工作区未分层的 padding 规则，避免长说明落到绝对定位按钮下方。
-        className={cn("template-asset-card h-auto min-h-[104px] w-full min-w-0 justify-start gap-2 whitespace-normal rounded-lg border p-1.5 text-left", grid && "relative flex-col gap-1 text-center", actions && "pb-8!", selected && "is-selected")}
+        className={cn("template-asset-card h-auto w-full min-w-0 whitespace-normal rounded-lg border",
+          previewOnly ? "template-asset-preview aspect-[1.85] overflow-hidden" : "min-h-[104px] justify-start gap-2 p-1.5 text-left",
+          grid && !previewOnly && "relative flex-col gap-1 text-center", actions && !previewOnly && "pb-8!", selected && "is-selected")}
         aria-label={label}
         aria-pressed={selected}
         disabled={disabled}
         onClick={onSelect}
       >
-        <span className={cn("flex size-16 shrink-0 items-center justify-center overflow-hidden rounded bg-muted", grid && "w-full")}>{typeof cover === "function" ? cover(active) : cover}</span>
-        <span className="min-w-0 flex-1 max-w-full">
+        <span className={cn("flex shrink-0 items-center justify-center overflow-hidden", previewOnly ? "size-full [container-type:size]" : "size-16 rounded bg-muted", grid && "w-full")}>{typeof cover === "function" ? cover(active) : cover}</span>
+        {!previewOnly && <span className="min-w-0 flex-1 max-w-full">
           <span className={cn("line-clamp-2 text-[12px] font-medium leading-4", grid && "text-[11px] wrap-anywhere")}>{name}</span>
           {note}
-        </span>
-        {!actions && <span className={cn("shrink-0", grid && "absolute top-12 right-2 rounded bg-card/80 p-0.5")}>
+        </span>}
+        {!previewOnly && !actions && <span className={cn("shrink-0", grid && "absolute top-12 right-2 rounded bg-card/80 p-0.5")}>
           {selected ? <Check className="size-3" aria-hidden="true" /> : <Plus className="size-3" aria-hidden="true" />}
         </span>}
       </Button>
-      {actions && <div className="absolute bottom-1 right-2 flex gap-0.5">{actions}</div>}
+      {previewOnly && note && <span className="sr-only">{note}</span>}
+      {actions && <div className={cn("absolute bottom-1 flex gap-0.5", previewOnly ? "template-preview-actions right-1 rounded-md bg-muted" : "right-2")}>{actions}</div>}
     </div>
   );
 }
@@ -79,8 +82,10 @@ function Card({ card, grid }: { card: AssetCard; grid: boolean }) {
  * 名称搜索始终在顶部；特效网格上方横排分类，带管理操作的 AI 资产列表左侧竖排分类。
  * 分类由调用方持有，`items` 只包含当前分类的条目；搜索词与显示批次留在组件内。
  */
-export function AssetBrowser<T>({ categories, category, onCategory, categoriesLabel, searchLabel, searchPlaceholder, noun, items, searchText, card, controls, grid = false }: {
-  /** 小封面特效使用紧凑网格，管理操作和附加说明保留单列空间。 */
+export function AssetBrowser<T>({ categories, category, onCategory, categoriesLabel, searchLabel, searchPlaceholder, noun, items, searchText, card, controls, grid = false, previewOnly = false }: {
+  /** 花字、气泡和 AI 字效只显示效果，名称仍用于搜索与读屏。 */
+  previewOnly?: boolean;
+  /** 特效分类在网格上方横排，AI 资产分类始终在左侧竖排。 */
   grid?: boolean;
   /** 分类相关属性要么全部提供，要么全部省略。 */
   categories?: { value: string; label: string; count: number }[];
@@ -129,10 +134,10 @@ export function AssetBrowser<T>({ categories, category, onCategory, categoriesLa
         <div className="min-w-0 flex-1 space-y-2">
           {controls}
           <div className={grid ? undefined : "max-h-96 overflow-y-auto pr-1 @min-[1000px]:max-h-[65dvh]"}>
-            <div className={grid ? "grid grid-cols-[repeat(auto-fill,minmax(66px,1fr))] gap-1.5" : "flex flex-col gap-1.5"}>
+            <div className={previewOnly ? "template-asset-previews grid gap-1.5" : grid ? "grid grid-cols-[repeat(auto-fill,minmax(66px,1fr))] gap-1.5" : "flex flex-col gap-1.5"}>
               {options.slice(0, limit).map((item) => {
                 const value = card(item);
-                return <Card key={value.id} card={value} grid={grid} />;
+                return <Card key={value.id} card={value} grid={grid} previewOnly={previewOnly} />;
               })}
             </div>
             {!options.length && <Empty className="p-6 md:p-6"><EmptyHeader><EmptyMedia variant="icon"><SearchX className="size-5" aria-hidden="true" /></EmptyMedia><EmptyDescription role="status" className="text-xs">{query ? `没有匹配的${noun}` : `${categories ? "此分类" : ""}暂无${noun}`}</EmptyDescription></EmptyHeader></Empty>}

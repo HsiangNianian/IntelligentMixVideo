@@ -1,4 +1,4 @@
-/** 资产行与连续模板网格的真实 CSS 回归：隔离 API，检查说明/按钮、完整画布、单列布局与封面按视口读取。执行 bun tests/asset-layout.browser.mjs。 */
+/** 资产卡片与模板网格的真实 CSS 回归：隔离 API，检查字效预览、管理按钮、其他资产单列布局与模板封面按视口读取。执行 bun tests/asset-layout.browser.mjs。 */
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -20,6 +20,8 @@ const assets=[['portrait',1080,1920],['landscape',1920,1080]].map(([id,width,hei
   id,name:id,kind:1,seconds:3,aspect:width/height,width,height,fps:30,
   box:{x:0,y:0,width,height},parameters:[],bilingual:true,lines:4,
 }));
+assets.push({...assets[0],id:'detail',name:'窄幅字效',box:{x:60,y:840,width:960,height:240}});
+assets.push(...assets.slice(0,2).map(asset=>({...asset,id:'filter-'+asset.id,name:'滤镜-'+asset.id,kind:2,bilingual:false})));
 window.added=[];
 window.showAssets=(width)=>root.render(React.createElement(Tooltip.Provider,null,
   React.createElement('main',{className:'template-workspace',style:{width}},
@@ -50,7 +52,7 @@ try {
   const errors = [], failures = [], covers = [];
   page.on("pageerror", error => errors.push(error.message));
   await page.route("**/api/**", route => route.fulfill({ status: 404 }));
-  await page.route("**/api/sprites/*/preview**", route => route.fulfill({ contentType: "text/html", body: `<html><style>html,body{margin:0;height:100%;background:#555}</style><script>parent.postMessage({type:'imv-preview-ready',channel:location.hash.slice(1),sync:true},'*')</script></html>` }));
+  await page.route("**/api/sprites/*/preview**", route => route.fulfill({ contentType: "text/html", body: `<html><style>html,body{margin:0;height:100%;background:transparent}</style><script>parent.postMessage({type:'imv-preview-ready',channel:location.hash.slice(1),sync:true},'*')</script></html>` }));
   await page.route("**/template/*/cover", route => {
     covers.push(route.request().url());
     return route.fulfill({ contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==", "base64") });
@@ -60,7 +62,7 @@ try {
   async function check(name, inspect) {
     try { await inspect(); } catch (error) { failures.push(`${name}: ${error.message}`); }
   }
-  // 场景：窄资产栏内长双语/在用说明不会与操作重叠，横竖画布都完整放入同尺寸封面，列表始终单列。
+  // 场景：按不同栏宽显示无标题网格，完整画布可见，带内容框的字效放大到卡片宽度。
   for (const width of [240, 300, 420]) {
     await page.evaluate(value => window.showAssets(value), width);
     await page.getByRole("button", { name: "添加 AI 资产：portrait", exact: true }).waitFor();
@@ -73,17 +75,31 @@ try {
         assert.ok(box.x >= slot.x - 1 && box.y >= slot.y - 1 && box.right <= slot.right + 1 && box.bottom <= slot.bottom + 1, JSON.stringify({ box, slot }));
       });
     }
-    await check(`${width}px 操作不遮挡说明`, async () => {
-      const note = await page.locator("#sprite-in-use-portrait").boundingBox();
-      const action = await page.getByRole("button", { name: "重命名 AI 资产：portrait" }).boundingBox();
-      assert.ok(action.y >= note.y + note.height, JSON.stringify({ note, action }));
-    });
-    const rows = page.getByRole("button", { name: /^添加 AI 资产：/ });
-    const first = await rows.nth(0).boundingBox(), second = await rows.nth(1).boundingBox();
-    assert.equal(first.x, second.x);
-    assert.ok(second.y >= first.y + first.height);
+    const cards = page.getByRole("button", { name: /^添加 AI 资产：/ });
+    const first = await cards.nth(0).boundingBox(), second = await cards.nth(1).boundingBox();
+    assert.equal(first.y, second.y);
+    assert.ok(second.x >= first.x + first.width);
+    assert.equal(await cards.first().innerText(), "");
+    const detail = page.locator('iframe[title="AI 资产封面：窄幅字效"]');
+    await detail.waitFor({ state: "visible" });
+    assert.equal(new URL(await detail.getAttribute("src")).searchParams.get("overlay"), "true");
+    const preview = await detail.boundingBox(), tile = await cards.nth(2).boundingBox();
+    assert.ok(Math.abs(preview.width * 960 / 1080 - (tile.width - 2)) < 1);
+    assert.ok(Math.abs(preview.y + preview.height / 2 - tile.y - tile.height / 2) < 1);
     await page.screenshot({ path: join(screenshots, `assets-${width}.png`) });
   }
+  // 场景：管理操作在悬停或聚焦时显示，使用中的字效不能误删。
+  const portrait = page.getByRole("button", { name: "添加 AI 资产：portrait" });
+  const rename = page.getByRole("button", { name: "重命名 AI 资产：portrait" });
+  const opacity = () => rename.evaluate(button => getComputedStyle(button.parentElement).opacity);
+  assert.equal(await opacity(), "0");
+  await portrait.hover();
+  assert.equal(await opacity(), "1");
+  await page.mouse.move(700, 100);
+  await portrait.focus();
+  assert.equal(await opacity(), "1");
+  assert.ok(await page.getByRole("button", { name: "删除 AI 资产：portrait" }).isDisabled());
+
   // 场景：纵向分类只按上下键移动焦点；选择资产仍只调用添加动作一次。
   const categories = page.getByRole("radiogroup", { name: "AI 资产分类" });
   const title = categories.getByRole("radio", { name: "标题字效", exact: true });
@@ -98,6 +114,14 @@ try {
   });
   await page.getByRole("button", { name: "添加 AI 资产：landscape" }).click();
   assert.deepEqual(await page.evaluate(() => window.added), ["landscape"]);
+
+  // 场景：滤镜继续显示名称和规格，保留单列操作空间。
+  await categories.getByRole("radio", { name: "滤镜", exact: true }).click();
+  const filters = page.getByRole("button", { name: /^添加 AI 资产：滤镜/ });
+  assert.match(await filters.first().innerText(), /滤镜-portrait/);
+  const first = await filters.nth(0).boundingBox(), second = await filters.nth(1).boundingBox();
+  assert.equal(first.x, second.x);
+  assert.ok(second.y >= first.y + first.height);
 
   // 场景：六列连续模板网格仍展示全部记录，但首屏不下载远处图片；滚动后新封面出现，旧图片从 DOM 释放。
   await page.evaluate(() => window.showTemplates());
@@ -116,7 +140,7 @@ try {
   await page.screenshot({ path: join(screenshots, "templates-scrolled.png") });
   assert.deepEqual(errors, []);
   assert.deepEqual(failures, []);
-  console.log(`PASS: 资产完整画布、说明与按钮不重叠、纵向键盘、单列列表及模板封面按视口加载。截图：${screenshots}`);
+  console.log(`PASS: 字效透明网格、完整画布、悬停与键盘操作、滤镜列表及模板封面按视口加载。截图：${screenshots}`);
 } finally {
   await browser?.close();
   await server.close();

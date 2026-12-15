@@ -38,6 +38,19 @@ test.each(["title", "subtitle"] as const)("%s 资产列表排除停用花字", (
   expect(screen.getByRole("button", { name: /应用花字/ })).toBeTruthy();
 });
 
+// 场景：花字和气泡只显示封面，读屏与点击仍能识别所选素材。
+test.each(["flower", "bubble"] as const)("%s 卡片不展示素材名和编号", (category) => {
+  const asset = { ...readCatalog().find((item) => item.category === category)!, preview_url: "data:image/png;base64,AA==" };
+  const selected: EffectAsset[] = [];
+  render(<EffectAssets catalog={[asset]} textTarget="title" onTextTarget={() => {}} onAsset={(value) => selected.push(value)} />);
+  if (category === "bubble") fireEvent.click(screen.getByRole("radio", { name: "气泡" }));
+  const button = screen.getByRole("button", { name: `应用${category === "flower" ? "花字" : "气泡"}：${asset.name}` });
+  expect(button.textContent).toBe("");
+  expect(button.querySelector("img")).toBeTruthy();
+  fireEvent.click(button);
+  expect(selected).toEqual([asset]);
+});
+
 // 场景：顶部搜索在分类切换时保留输入，特效网格只显示当前分类的匹配项。
 test("资产分类切换保留顶部搜索并筛选特效", () => {
   const catalog = readCatalog();

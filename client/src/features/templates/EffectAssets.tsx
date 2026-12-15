@@ -15,8 +15,9 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/
 /** 目录封面失败时展示明确占位，保留名称和选择入口。 */
 function AssetCover({ asset }: { asset: EffectAsset }) {
   const [failed, setFailed] = useState(false);
+  // SDK 花字封面下半部留空，横向卡片只展示上方字样。气泡需要完整保留外框。
   return asset.preview_url && !failed ? (
-    <img src={asset.preview_url} alt="" loading="lazy" className="h-full w-full object-contain" onError={() => setFailed(true)} />
+    <img src={asset.preview_url} alt="" loading="lazy" className={asset.category === "flower" ? "size-full object-cover object-top" : "size-full object-contain"} onError={() => setFailed(true)} />
   ) : (
     <CoverPlaceholder text={failed ? "封面加载失败" : "暂无封面"} />
   );
@@ -58,6 +59,7 @@ export function EffectAssets({ editor = defaultEditor, catalog, textTarget, onTe
       <div className="flex items-center justify-between gap-2"><h2 className="text-[13px] font-semibold">特效资产</h2><span className="rounded-md bg-muted px-1.5 py-1 text-[11px] text-muted-foreground">{selectableAssets.length} 项</span></div>
       <AssetBrowser
         grid
+        previewOnly={category === "flower" || category === "bubble"}
         categories={(Object.keys(assetCategories) as Category[]).map((value) => ({ value, label: assetCategories[value], count: selectableAssets.filter((asset) => asset.category === value).length }))}
         category={category}
         onCategory={(value) => setCategory(value as Category)}

@@ -90,6 +90,7 @@ export function SpriteCatalog({ catalog, placed, onAdd }: { catalog: Catalog; pl
       {catalog.assets && !catalog.assets.length && <p role="status" className="text-[11px] text-muted-foreground">还没有资产，请在字效工作区预览成功版本后点击右上角「保存资产」。</p>}
       {!!catalog.assets?.length && shown && (
         <AssetBrowser
+          previewOnly={category === "title" || category === "subtitle" || category === "bilingual"}
           categories={CATEGORIES.map((item) => ({ value: item.id, label: item.label, count: catalog.assets!.filter((asset) => categoryOf(asset) === item.id).length }))}
           category={category}
           onCategory={(value) => setChosen(value as CategoryId)}
@@ -107,12 +108,12 @@ export function SpriteCatalog({ catalog, placed, onAdd }: { catalog: Catalog; pl
               label: `添加 AI 资产：${asset.name}`,
               cover: (active) => <SpriteCover asset={asset} active={active} />,
               onSelect: () => onAdd(asset),
-              // 禁用的按钮不触发悬停提示，原因在资产行内说明。
+              // 在用资产的删除按钮保留读屏说明，悬停在禁用按钮外层时也能看到原因。
               actions: <>
                 <Hint label="重命名资产"><Button type="button" variant="secondary" size="icon" className="size-6" aria-label={`重命名 AI 资产：${asset.name}`} onClick={() => { setRenaming(asset); setNewName(asset.name); setNewTextCategory(textCategoryOf(asset)); setRenameError(""); }}><Pencil className="size-3.5" aria-hidden="true" /></Button></Hint>
-                <Hint label="删除资产" disabled={inUse}><Button type="button" variant="secondary" size="icon" className="size-6" disabled={inUse} aria-describedby={inUse ? `sprite-in-use-${asset.id}` : undefined} aria-label={`删除 AI 资产：${asset.name}`} onClick={() => { setDeleting(asset); setRemoveError(""); }}><Trash2 className="size-3.5" aria-hidden="true" /></Button></Hint>
+                <Hint label={inUse ? "当前模板正在使用，移除片段后才能删除" : "删除资产"}><span className="inline-flex"><Button type="button" variant="secondary" size="icon" className="size-6" disabled={inUse} aria-describedby={inUse ? `sprite-in-use-${asset.id}` : undefined} aria-label={`删除 AI 资产：${asset.name}`} onClick={() => { setDeleting(asset); setRemoveError(""); }}><Trash2 className="size-3.5" aria-hidden="true" /></Button></span></Hint>
               </>,
-              // 画布规格必须一致才能叠加，所以每行都标出预览长度与画布；双语字效额外标明中英两行。
+              // 列表标出画布规格，纯预览卡片只保留辅助说明。
               note: <span className="block px-1 pt-1 text-[10px] tabular-nums text-muted-foreground">预览 {Number(asset.seconds.toFixed(1))} 秒 · {asset.width}×{asset.height} @ {asset.fps} FPS{asset.bilingual && <span className="block">{asset.lines === 4 ? "双栏双语：上下两组，每组中文与英文" : "双语字效：上栏中文、下栏英文"}</span>}{inUse && <span id={`sprite-in-use-${asset.id}`} className="block">当前模板正在使用，移除片段后才能删除</span>}</span>,
             };
           }}

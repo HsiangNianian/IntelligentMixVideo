@@ -1,11 +1,12 @@
 /**
- * AI 资产封面：在卡片里加载资产自己的隔离同步预览页，并定格到动画中的几帧；封面只读取现有预览接口，不新增服务端产物。
+ * AI 资产封面：在卡片里加载资产自己的透明隔离同步预览页，并定格到动画中的几帧；封面只读取现有预览接口，不新增服务端产物。
  * 预览页的字体由本页读取一次后转交，卡片多时不重复下载。
  */
 import { useEffect, useRef, useState } from "react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { apiBase } from "@/lib/api-base";
 import { HOST_FONTS, sendPreviewFonts } from "@/features/sprites/previewFonts";
+import { SpriteKind } from "@/generated/imv/sprite/v1/sprite_pb";
 import type { SpriteAsset } from "@/features/sprites/model";
 import { CoverPlaceholder } from "./AssetBrowser";
 
@@ -43,7 +44,9 @@ function CoverPlayer({ asset, active }: { asset: SpriteAsset; active: boolean })
   const [status, setStatus] = useState<Status>("loading");
   const [position, setPosition] = useState(0);
   const [shown, setShown] = useState(false);
-  const aspect = asset.aspect;
+  // 字效常只占竖屏画布的一小块。让发布的内容框完整居中，播放器仍按原画布比例渲染。
+  const crop = asset.kind === SpriteKind.TEXT && asset.box.width > 0 && asset.box.height > 0 ? asset.box : null;
+  const aspect = crop ? crop.width / crop.height : asset.aspect;
 
   // 可见性：进入视口才加载；离开视口卸载并回到初始状态，已判定为不支持或失败的资产不重复尝试。
   useEffect(() => {
@@ -106,17 +109,22 @@ function CoverPlayer({ asset, active }: { asset: SpriteAsset; active: boolean })
 
   const unavailable = status === "unsupported" || status === "failed";
   return (
-    // 方形槽位内按完整画布比例缩放，竖屏减小宽度，横屏减小高度。
-    <div ref={box} aria-hidden="true" className="relative shrink-0 overflow-hidden" style={{ width: `${Math.min(1, aspect) * 100}%`, aspectRatio: aspect }}>
+    // 预览卡片按内容框等比缩放，其他资产沿用方形槽位。
+    <div ref={box} aria-hidden="true" className="relative shrink-0 overflow-hidden" style={{ width: crop ? `min(100cqw, ${aspect * 100}cqh)` : `${Math.min(1, aspect) * 100}%`, aspectRatio: aspect }}>
       {visible && !unavailable && (
         <iframe
           ref={frame}
           title={`AI 资产封面：${asset.name}`}
           sandbox="allow-scripts"
           tabIndex={-1}
-          src={`${apiBase()}/api/sprites/${encodeURIComponent(asset.id)}/preview?sync=1&${HOST_FONTS}${asset.sourceVersionId ? `&version=${encodeURIComponent(asset.sourceVersionId)}` : ""}#${channel}`}
+          src={`${apiBase()}/api/sprites/${encodeURIComponent(asset.id)}/preview?overlay=true&sync=1&${HOST_FONTS}${asset.sourceVersionId ? `&version=${encodeURIComponent(asset.sourceVersionId)}` : ""}#${channel}`}
           className="pointer-events-none absolute inset-0 h-full w-full border-0"
-          style={{ colorScheme: "light", visibility: shown ? "visible" : "hidden" }}
+          style={{ colorScheme: "light", visibility: shown ? "visible" : "hidden",
+            ...(crop && {
+              width: `${asset.width / crop.width * 100}%`, height: `${asset.height / crop.height * 100}%`,
+              left: `${-crop.x / crop.width * 100}%`, top: `${-crop.y / crop.height * 100}%`,
+            }),
+          }}
         />
       )}
       {!unavailable && !shown && <Skeleton className="absolute inset-0 rounded-none" />}

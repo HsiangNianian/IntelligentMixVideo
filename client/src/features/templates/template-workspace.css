@@ -144,6 +144,17 @@ form.template-workspace {
 .template-workspace .template-asset-card.is-selected { color: var(--color-brand); border-color: var(--color-brand); background: color-mix(in oklch, var(--color-brand) 6%, var(--color-surface)); }
 .template-workspace .template-object-row[aria-pressed="true"] { background: color-mix(in oklch, var(--color-brand) 8%, transparent); }
 
+/* 两到三列横向效果卡；素材栏拉宽后保留预览面积，聚焦与选中靠边框区分。 */
+.template-asset-previews { grid-template-columns: repeat(auto-fill, minmax(max(68px, (100% - 12px) / 3), 1fr)); }
+.template-workspace .template-asset-card.template-asset-preview { padding: 0; background: var(--muted); border-color: transparent; }
+.template-workspace .template-asset-preview:hover { border-color: var(--color-line-strong); }
+.template-workspace .template-asset-preview.is-selected { border-color: var(--primary); }
+
+/* 鼠标或键盘进入卡片才显示管理按钮，触屏保留操作入口。 */
+@media (hover: hover) {
+  :not(:hover, :focus-within) > .template-preview-actions { opacity: 0; pointer-events: none; }
+}
+
 /* 截图时只把合成画布放入视口，工具和拖动边框排除在图片之外。 */
 .template-workspace fieldset:disabled:has([data-capturing]) { opacity: 1; }
 .template-preview-canvas[data-capturing] {

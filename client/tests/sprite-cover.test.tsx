@@ -40,14 +40,14 @@ function player() {
   return { frame, channel, post, ready: (sync: boolean | undefined) => send({ type: "imv-preview-ready", sync }), send };
 }
 
-// 场景：卡片没进入视口前不加载预览页；进入后使用不带控制条的同步页，离开视口即卸载。
+// 场景：卡片没进入视口前不加载预览页；进入后使用透明背景、不带控制条的同步页，离开视口即卸载。
 test("封面进入视口才加载播放器，离开视口卸载", async () => {
   render(<SpriteCover asset={asset} active={false} />);
   expect(screen.queryByTitle("AI 资产封面：霓虹标题")).toBeNull();
   await intersect(true);
   const { frame, channel } = player();
   expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
-  expect(frame.src).toBe(`http://api.test:8000/api/sprites/s1/preview?sync=1&fonts=host#${channel}`);
+  expect(frame.src).toBe(`http://api.test:8000/api/sprites/s1/preview?overlay=true&sync=1&fonts=host#${channel}`);
   await intersect(false);
   expect(screen.queryByTitle("AI 资产封面：霓虹标题")).toBeNull();
 });
