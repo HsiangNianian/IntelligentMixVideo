@@ -240,10 +240,10 @@ test("快捷键删除气泡并多步撤销和重做", async () => {
   expect(screen.getByLabelText<HTMLInputElement>("示例文字").value).toBe("周末出发");
 });
 
-// 场景：输入、调参、弹窗和隐藏页不拦截编辑键，切换模板后不能恢复上一份草稿。
+// 场景：从主页进入编辑器后，输入、调参、弹窗和隐藏页不拦截编辑键，切换模板后不能恢复上一份草稿。
 test("模板快捷键保护编辑控件并隔离模板历史", async () => {
-  const selection = creation();
-  const view = render(<TemplateWorkspace selection={selection} onHome={() => {}} />);
+  render(<HomePage />);
+  await createFromHome();
   const remove = await screen.findByRole<HTMLButtonElement>("button", { name: "删除所选" });
   expect(remove.disabled).toBe(true);
   fireEvent.click(await screen.findByRole("tab", { name: "蒙版" }));
@@ -256,12 +256,17 @@ test("模板快捷键保护编辑控件并隔离模板历史", async () => {
   expect(fireEvent.keyDown(duration, { key: "Backspace" })).toBe(true);
   expect(fireEvent.keyDown(duration, { key: "z", ctrlKey: true })).toBe(true);
   expect(fireEvent.keyDown(window, { key: "Delete", isComposing: true })).toBe(true);
-  view.rerender(<TemplateWorkspace selection={selection} active={false} onHome={() => {}} />);
-  fireEvent.keyDown(window, { key: "Backspace" });
-  fireEvent.keyDown(window, { key: "z", ctrlKey: true });
-  expect(screen.getByRole("region", { name: "圆形蒙版设置" })).toBeTruthy();
-  view.rerender(<TemplateWorkspace selection={creation("另一模板")} onHome={() => {}} />);
-  const dialog = await screen.findByRole("dialog");
+  fireEvent.click(screen.getByRole("button", { name: "主页" }));
+  // 逐键检查，避免一次错误删除被紧接着的撤销掩盖。向页面主体派发，排除导航按钮的焦点保护。
+  expect(fireEvent.keyDown(document.body, { key: "Backspace" })).toBe(true);
+  expect(duration.isConnected).toBe(true);
+  expect(fireEvent.keyDown(document.body, { key: "z", ctrlKey: true })).toBe(true);
+  expect(duration.isConnected).toBe(true);
+  expect(fireEvent.keyDown(document.body, { key: "y", ctrlKey: true })).toBe(true);
+  expect(fireEvent.keyDown(document.body, { key: "s", ctrlKey: true })).toBe(true);
+  expect(fetchMock.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+  await createFromHome("另一模板");
+  const dialog = await screen.findByRole("dialog", { name: "保存当前修改？" });
   expect(fireEvent.keyDown(window, { key: "Delete" })).toBe(true);
   expect(fireEvent.keyDown(window, { key: "z", metaKey: true })).toBe(true);
   fireEvent.click(within(dialog).getByRole("button", { name: "放弃修改" }));

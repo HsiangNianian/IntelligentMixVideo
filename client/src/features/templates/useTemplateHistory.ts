@@ -11,6 +11,7 @@ interface Snapshot {
   textTarget: TextRole;
   inspectorPage: "objects" | "layout";
   inspectorTab: InspectorTab;
+  spriteTab: InspectorTab;
   transitionRandom: readonly [number, number];
 }
 
@@ -26,7 +27,7 @@ const LIMIT = 100;
 /** 表单捕获阶段划分连续操作，子控件仍逐次更新预览。切换模板和历史跳转均结束当前操作。 */
 export function useTemplateHistory(current: Snapshot | null, restore: (snapshot: Snapshot) => void) {
   const [history, setHistory] = useState<History>({ past: [], future: [] });
-  const group = useRef<{ control: Element; kind: "input" | "pointer" | "key"; before?: { history: History; value: string } } | null>(null);
+  const group = useRef<{ control: Element; kind: "input" | "pointer" | "key"; key?: string; before?: { history: History; value: string } } | null>(null);
 
   /** 只在第一次有效修改时压栈；同一操作回到原值时连同原重做记录一起恢复。 */
   function record(next: Draft) {
@@ -85,9 +86,12 @@ export function useTemplateHistory(current: Snapshot | null, restore: (snapshot:
     onLostPointerCapture() { if (isDragging()) finish(); },
     onKeyDownCapture(event) {
       const control = (event.target as Element).closest('[role="slider"]');
-      if (control && event.key.startsWith("Arrow") && !event.repeat) group.current = { control, kind: "key" };
+      if (!control || !event.key.startsWith("Arrow")) return;
+      if (event.repeat && group.current?.control === control && group.current.key === event.key) return;
+      group.current = { control, kind: "key", key: event.key };
     },
-    onKeyUpCapture() { if (group.current?.kind === "key") finish(); },
+    // 松开 Shift 只改变移动步长，松开本次方向键才结束微调。
+    onKeyUpCapture(event) { if (group.current?.kind === "key" && group.current.key === event.key) finish(); },
     onChangeCapture(event) {
       const control = event.target;
       // Radix 滑块用隐藏文本框派发同步事件，不能把它当作用户切换了输入框。

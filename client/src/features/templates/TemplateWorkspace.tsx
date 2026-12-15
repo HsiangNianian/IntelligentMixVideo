@@ -92,10 +92,11 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
   const [openRequest, setOpenRequest] = useState<TemplateSelection | null>(null);
   const [attempt, setAttempt] = useState(0);
   const [assetSource, setAssetSource] = useState("effects");
-  const [target, setTarget] = useState<string | null>("title");
+  const [target, setTargetId] = useState<string | null>("title");
   const inspectorId = useId();
   const [inspectorPage, setInspectorPage] = useState<"objects" | "layout">("objects");
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("timing");
+  const [spriteTab, setSpriteTab] = useState<InspectorTab>("appearance");
   const [textTarget, setTextTarget] = useState<TextRole>("title");
   const lastTextTrack = useRef<string | null>("title");
   const lock = useRef(false);
@@ -105,14 +106,15 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
   const spriteCatalog = useSpriteCatalog((draft?.clips.length ?? 0) > 0, active);
   const { hiddenClips, visibleDraft, previewSelection, previewDraft, preview, previewLength, spriteClips, coverAssetsReady, transitionRandom, setTransitionRandom } = useTemplatePreviewModel(draft, media, spriteCatalog.assets);
   const history = useTemplateHistory(draft && {
-    draft, target, lastTextTrack: lastTextTrack.current, textTarget, inspectorPage, inspectorTab, transitionRandom,
+    draft, target, lastTextTrack: lastTextTrack.current, textTarget, inspectorPage, inspectorTab, spriteTab, transitionRandom,
   }, (snapshot) => {
     setDraft(snapshot.draft);
-    setTarget(snapshot.target);
+    setTargetId(snapshot.target);
     lastTextTrack.current = snapshot.lastTextTrack;
     setTextTarget(snapshot.textTarget);
     setInspectorPage(snapshot.inspectorPage);
     setInspectorTab(snapshot.inspectorTab);
+    setSpriteTab(snapshot.spriteTab);
     setTransitionRandom(snapshot.transitionRandom);
     setError("");
   });
@@ -157,10 +159,11 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
     if (!deleting && !(command && (key === "s" || key === "z" || key === "y"))) return;
     if (!draft || event.defaultPrevented || event.isComposing || event.altKey || history.isDragging()
       || document.querySelector('[role="dialog"], [role="alertdialog"], [role="listbox"], [role="menu"]')) return;
-    if (command && key === "s") { event.preventDefault(); form.current?.requestSubmit(); return; }
     const focus = event.target instanceof Element ? event.target : document.activeElement;
-    if (editingLocked || lock.current || (focus && focus !== document.body && !form.current?.contains(focus))
-      || focus?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="combobox"], [role="spinbutton"]')) return;
+    if (focus && focus !== document.body && !form.current?.contains(focus)) return;
+    // 表单保存会一并提交当前名称或描述；输入框仍自行处理删除和撤销。
+    if (command && key === "s") { event.preventDefault(); form.current?.requestSubmit(); return; }
+    if (editingLocked || lock.current || focus?.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"], [role="combobox"], [role="spinbutton"]')) return;
     if (command && (key === "z" || (key === "y" && !event.shiftKey))) {
       event.preventDefault();
       history.step(key === "y" || event.shiftKey ? "redo" : "undo");
@@ -248,7 +251,8 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
         setEditing(null);
         setMedia(undefined);
         setBaseline(JSON.stringify(next));
-        setTarget(next.tracks[0]?.id ?? null);
+        setTargetId(next.tracks[0]?.id ?? null);
+        setSpriteTab("appearance");
         setInspectorPage("objects");
         const initialText = next.tracks.find((track) => isTextTarget(track.target));
         lastTextTrack.current = initialText?.id ?? null;
@@ -264,6 +268,12 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
     void read();
     return () => controller.abort();
   }, [openRequest, attempt]);
+
+  /** 同一字效可以通过片段或绑定文字选中；普通切换到别的对象才重置页签。 */
+  function setTarget(next: string | null) {
+    if (next !== selectedClip?.id && next !== clipText?.id) setSpriteTab("appearance");
+    setTargetId(next);
+  }
 
   /** 资产和已添加对象共用选中状态，文字资产沿用最近选择的文字对象。 */
   function selectTarget(next: string) {
@@ -356,16 +366,28 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
   }
 
   /** 成功保存响应建立新基线；失败保留原草稿和待切换目标，不自动重发。 */
-  async function persist(nextSelection?: TemplateSelection, savingDraft = draft) {
+  async function persist(nextSelection?: TemplateSelection) {
     const trace = beginDiagnostic("前端模板", "保存模板");
-    if (!savingDraft || lock.current || loading || maskUploading) {
+    if (!draft || lock.current || loading || maskUploading) {
       trace.finish("未执行：没有模板草稿，或仍在加载、上传、保存", "警告");
       return;
     }
     if (editing?.field === "name" && !editing.value.trim()) { trace.finish("校验失败：模板名称为空", "警告"); setError("请输入模板名称"); return; }
+    // 失焦、快捷键和表单提交共用这份草稿，校验或保存失败时也保留刚提交的输入。
+    const savingDraft = editing ? { ...draft, [editing.field]: editing.value.trim() } : draft;
+    if (editing) {
+      setEditing(null);
+      history.record(savingDraft);
+      setDraft(savingDraft);
+    }
     // 时间输入保留局部编辑值，写入前检查；模板配置继续由 saveTemplate 校验。
     const timingInputs = form.current?.querySelectorAll<HTMLInputElement>('[aria-label="轨道时间设置"] input');
-    if (timingInputs && [...timingInputs].some((input) => !input.checkValidity())) { trace.finish("校验失败：轨道时间无效，未提交", "警告"); setInspectorTab("timing"); return; }
+    if (timingInputs && [...timingInputs].some((input) => !input.checkValidity())) {
+      trace.finish("校验失败：轨道时间无效，未提交", "警告");
+      if (selectedClip) setSpriteTab("timing");
+      else setInspectorTab("timing");
+      return;
+    }
     const transitionInput = form.current?.querySelector<HTMLInputElement>('[aria-label="转场时间设置"] input[type="number"]');
     if (transitionInput && !transitionInput.checkValidity()) { trace.finish("校验失败：转场时间无效，未提交", "警告"); transitionInput.reportValidity(); return; }
     // 数字人输入有独立字符串草稿；按钮、快捷键和元数据自动保存都不能把未完成输入当成旧有效值保存。
@@ -412,19 +434,6 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
       lock.current = false;
       if (mounted.current) setBusy(false);
     }
-  }
-
-  /** 名称或描述失焦时复用完整保存流程；无变化不写入，失败仍保留新值供重试。 */
-  function saveMetadata() {
-    if (!draft || !editing) return;
-    const value = editing.value.trim();
-    if (editing.field === "name" && !value) { setError("请输入模板名称"); return; }
-    setEditing(null);
-    if (value === draft[editing.field]) return;
-    const next = { ...draft, [editing.field]: value };
-    history.record(next);
-    setDraft(next);
-    void persist(undefined, next);
   }
 
   // 双语状态仍归文字对象所有，两种外观面板共用同一组控件。
@@ -481,7 +490,11 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                       <dd className={cn("min-w-0", editing?.field === field && (field === "description" ? "w-[max(25%,12rem)] max-w-full" : "flex-1"))}>
                         {editing?.field === field ? <Input autoFocus aria-label={label} value={editing.value}
                           required={field === "name"} maxLength={field === "name" ? 100 : 1000} className="h-8 w-full"
-                          onChange={(event) => setEditing({ field, value: event.target.value })} onBlur={saveMetadata}
+                          onChange={(event) => setEditing({ field, value: event.target.value })}
+                          onBlur={() => {
+                            if (editing.value.trim() === draft[field]) setEditing(null);
+                            else void persist();
+                          }}
                           onKeyDown={(event) => {
                             if (event.key === "Escape") { event.preventDefault(); setEditing(null); setError(""); }
                             if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.blur(); }
@@ -557,7 +570,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                   onRemove={() => removeObject(FRAME_MASK_OBJECT_ID)} onClose={() => setTarget(null)} />}
                 {target === "avatar-mask" && draft.avatar_effects?.openingEnabled && <AvatarEffectsEditor value={draft.avatar_effects} onChange={(avatar_effects) => editTrack(() => ({ ...draft, avatar_effects }))} onClose={() => setTarget(null)}
                   onRemove={() => removeObject("avatar-mask")}>{avatarPreviewControls}</AvatarEffectsEditor>}
-                {selectedClip && <SpriteClipInspector key={selectedClip.id} clip={selectedClip} asset={spriteCatalog.assets?.find((item) => item.id === selectedClip.sprite_id)} duration={preview.timeline?.duration}
+                {selectedClip && <SpriteClipInspector key={selectedClip.id} clip={selectedClip} tab={spriteTab} onTabChange={setSpriteTab} asset={spriteCatalog.assets?.find((item) => item.id === selectedClip.sprite_id)} duration={preview.timeline?.duration}
                   appearanceControls={bilingualControls} textTrack={clipText} textTracks={visibleDraft!.tracks} textResolved={clipText && preview.timeline?.tracks[clipText.id]} onOpenRemotion={onOpenRemotion}
                   onSample={(value) => clipText && editTrack(() => {
                     const role = clipText.target as "title" | "subtitle";

@@ -12,6 +12,7 @@ import { Button } from "@/components/ui/button";
 import { previewOpeningDuration } from "./avatarPreview";
 import { Hint } from "@/components/Hint";
 import { Spinner } from "@/components/ui/spinner";
+import { cn } from "@/lib/utils";
 import { textKey, type Draft, type EffectAsset, type PreviewMedia } from "./model";
 import { isTextTarget } from "./effects";
 import { CAN_PLAY_TIMEOUT_MS, deferLicenseRequest, STALL_TIMEOUT_MS, loadSDK, readCatalog, waitForCanPlay, watchMattingFailures, watchPlayer, watchSdkMedia, type CanPlayResult, type Player } from "./sdk";
@@ -731,7 +732,9 @@ export function TemplatePreview({ captureRef, coverAssetsReady = true, draft: ed
             // 气泡按半幅宽度从左上角定位，用约 2:1 的点击区覆盖装饰背景；标题、字幕的 X 是文字中心。
             const label = role === "bubble" ? trackLabel(item, draft.tracks) : `${item.language === "en" ? "英文" : "中文"}${role === "title" ? "标题" : "字幕"}`;
             return <button key={item.id} type="button" aria-label={`选择${label}`} aria-pressed={selectedId === item.id}
-              className={`absolute rounded-sm border border-dashed hover:border-primary focus-visible:ring-2 focus-visible:ring-ring ${role === "bubble" ? "w-1/2 aspect-[2/1]" : "w-[90%] -translate-x-1/2"} ${selectedId === item.id ? "border-primary" : "border-transparent"}`}
+              className={cn("absolute rounded-sm border border-dashed hover:border-primary focus-visible:ring-2 focus-visible:ring-ring",
+                role === "bubble" ? "w-1/2 aspect-[2/1]" : "w-[90%] -translate-x-1/2",
+                selectedId === item.id ? "border-primary" : "border-transparent")}
               style={{ left: `${point.x}%`, top: `${point.y}%`, height: role === "bubble" ? undefined : `${item.editor[`${role}Size`] * 1.5 / PREVIEW_CANVAS.height * 100}%`, minHeight: 12 }}
               onClick={() => onSelect(item.id)} />;
           })}
