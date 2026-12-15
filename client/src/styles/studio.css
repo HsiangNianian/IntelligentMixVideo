@@ -192,15 +192,16 @@
   }
 }
 
-/* 深灰主题：正文和辅助文字统一用白色，面板用中性灰区分，媒体和字样不叠加纸纹。 */
+/* 暗色主题共用模板编辑的底色和面板色，控件抬高一层，正文与辅助文字统一为白色。 */
 .dark {
-  --color-rail: #2b2b2b;
-  --color-sunken: #202020;
-  --color-canvas: #242424;
-  --color-surface: #303030;
-  --color-overlay: #363636;
-  --color-raised: #3a3a3a;
-  --color-hover: #444;
+  --color-canvas: #1b1c20;
+  --color-sunken: var(--color-canvas);
+  --color-surface: #26282d;
+  --color-rail: var(--color-surface);
+  --color-overlay: var(--color-surface);
+  --color-raised: #30333a;
+  --color-hover: #3b3e46;
+  --color-entry-icon-bg: var(--color-hover);
   --color-line: oklch(1 0 0 / 0.1);
   --color-line-strong: oklch(1 0 0 / 0.18);
   --color-fg: #fff;
@@ -228,8 +229,8 @@
     letter-spacing: .035em;
   }
 }
-/* 纸纹只画在容器背景上，不用覆盖层或滤镜污染媒体、字体预览和输入控件。 */
-.paper-surface {
+/* 纸纹只画在浅色容器背景上，不用覆盖层或滤镜污染媒体、字体预览和输入控件。 */
+:root:not(.dark) .paper-surface {
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='p'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.82' numOctaves='3' stitchTiles='stitch'/%3E%3CfeColorMatrix type='saturate' values='0'/%3E%3CfeComponentTransfer%3E%3CfeFuncA type='linear' slope='.045'/%3E%3C/feComponentTransfer%3E%3C/filter%3E%3Crect width='100%25' height='100%25' opacity='.6' filter='url(%23p)'/%3E%3C/svg%3E");
 }
 /* 空会话将标题与输入框放在中间；消息出现后输入框自然回到底部。 */

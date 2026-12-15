@@ -38,8 +38,8 @@ test.each(["title", "subtitle"] as const)("%s 资产列表排除停用花字", (
   expect(screen.getByRole("button", { name: /应用花字/ })).toBeTruthy();
 });
 
-// 场景：顶部搜索在纵向分类切换时保留输入，右侧列表只显示当前分类的匹配项。
-test("资产分类切换保留顶部搜索并筛选单列资产", () => {
+// 场景：顶部搜索在分类切换时保留输入，特效网格只显示当前分类的匹配项。
+test("资产分类切换保留顶部搜索并筛选特效", () => {
   const catalog = readCatalog();
   const filter = catalog.find((asset) => asset.category === "filter")!;
   render(<EffectAssets catalog={catalog} textTarget="title" onTextTarget={() => {}} onAsset={() => {}} />);

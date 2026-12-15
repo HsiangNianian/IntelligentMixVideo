@@ -67,6 +67,8 @@ export function PreviewTimeline({ ref, rows, disabled, time, onSeek, duration = 
   const cache = useRef(new Map<string, string>());
   const [width, setWidth] = useState(400);
   const [editableRows, setEditableRows] = useState(() => structuredClone(rows));
+  // 左侧标签和时间轴主体共用行高，避免缩放后片段与标签错位。
+  const rowHeight = 32;
   const startLeft = 20;
   const scale = Math.max(1 / 30, duration) / 5;
   const scaleWidth = Math.max(40, (width - 42) / 5);
@@ -94,24 +96,24 @@ export function PreviewTimeline({ ref, rows, disabled, time, onSeek, duration = 
   }
   return (
     <div className="preview-timeline flex min-w-0 gap-3" role="group" aria-label="视频轨道">
-      <div className="template-timeline-labels w-[90px] shrink-0" aria-label="时间轴轨道标签">
+      <div className="template-timeline-labels grid w-[90px] shrink-0" style={{ gridAutoRows: rowHeight }} aria-label="时间轴轨道标签">
         <div className="h-8" aria-hidden="true" />
         {rows.map((row) => {
           const clip = row.actions[0];
           if (row.id === "transitions" && !clip) {
             const Icon = objectIcons.transition;
-            return <button key={row.id} type="button" data-object="transition" onClick={() => onSelect?.("transitions")} className="template-timeline-label flex h-[42px] w-full items-center gap-1.5 text-left"><Icon className="size-3.5 shrink-0" aria-hidden="true" /><span className="text-[11px]">镜头转场</span></button>;
+            return <button key={row.id} type="button" data-object="transition" onClick={() => onSelect?.("transitions")} className="template-timeline-label flex w-full items-center gap-1.5 text-left"><Icon className="size-3.5 shrink-0" aria-hidden="true" /><span className="text-[11px]">镜头转场</span></button>;
           }
           if (!clip) throw new Error("时间轴轨道缺少片段");
           if (clip.effectId === "frame-mask" || clip.effectId === "avatar-mask") {
             const circular = clip.effectId === "avatar-mask";
             const Icon = circular ? Circle : Layers;
             return <button key={row.id} type="button" data-object={clip.effectId} aria-label={circular ? `编辑${clip.label}` : "编辑蒙版轨道"} aria-pressed={selectedId === clip.targetId}
-              onClick={() => onSelect?.(clip.targetId!)} className="template-timeline-label flex h-[42px] w-full items-center gap-1.5 text-left"><Icon className="size-3.5 shrink-0" aria-hidden="true" /><span className="text-[11px]">{circular ? clip.label : "蒙版"}</span></button>;
+              onClick={() => onSelect?.(clip.targetId!)} className="template-timeline-label flex w-full items-center gap-1.5 text-left"><Icon className="size-3.5 shrink-0" aria-hidden="true" /><span className="text-[11px]">{circular ? clip.label : "蒙版"}</span></button>;
           }
           const Icon = clip.effectId === "video" ? Film : clip.effectId === "remotion" ? Wand2 : objectIcons[clip.effectId as EffectTarget];
           if (!Icon) throw new Error("时间轴轨道类型无效");
-          return <div key={row.id} data-object={clip.effectId} className="template-timeline-label flex h-[42px] min-w-0 items-center gap-1.5" title={clip.label}><Icon className="size-3.5 shrink-0" aria-hidden="true" /><span className="truncate text-[11px]">{clip.effectId === "video" ? "视频" : clip.effectId === "transition" ? "镜头转场" : clip.label}</span></div>;
+          return <div key={row.id} data-object={clip.effectId} className="template-timeline-label flex min-w-0 items-center gap-1.5" title={clip.label}><Icon className="size-3.5 shrink-0" aria-hidden="true" /><span className="truncate text-[11px]">{clip.effectId === "video" ? "视频" : clip.effectId === "transition" ? "镜头转场" : clip.label}</span></div>;
         })}
       </div>
       <div
@@ -145,8 +147,8 @@ export function PreviewTimeline({ ref, rows, disabled, time, onSeek, duration = 
           getScaleRender={(value) => Number(value.toFixed(2))}
           minScaleCount={5}
           maxScaleCount={5}
-          rowHeight={42}
-          style={{ width: "100%", height: 32 + rows.length * 42 }}
+          rowHeight={rowHeight}
+          style={{ width: "100%", height: 32 + rows.length * rowHeight }}
           getActionRender={(action) => {
             // editorData 保留完整 PreviewClip；使用当前 action 的数据，适配组件内部的异步更新。
             const clip = action as PreviewClip;

@@ -57,6 +57,7 @@ export function EffectAssets({ editor = defaultEditor, catalog, textTarget, onTe
     <section aria-label="特效资产" className="flex min-w-0 flex-col gap-2.5 p-3">
       <div className="flex items-center justify-between gap-2"><h2 className="text-[13px] font-semibold">特效资产</h2><span className="rounded-md bg-muted px-1.5 py-1 text-[11px] text-muted-foreground">{selectableAssets.length} 项</span></div>
       <AssetBrowser
+        grid
         categories={(Object.keys(assetCategories) as Category[]).map((value) => ({ value, label: assetCategories[value], count: selectableAssets.filter((asset) => asset.category === value).length }))}
         category={category}
         onCategory={(value) => setCategory(value as Category)}

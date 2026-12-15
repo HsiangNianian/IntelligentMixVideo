@@ -2,7 +2,7 @@
 
 适用于 `client/src/features/templates/`，补充根目录与 `client/` 的 `AGENTS.md`。
 
-界面行为（主页、模板库三栏、资产、时间轴、转场面板、关键词、上下蒙版等）见 `client/README.md`「示例视频配置」「模板行为」「开发结构」；保存结构与服务端校验见 `server/src/server/template/AGENTS.md`；Remotion 资产接口见 `server/src/server/remotion_templates/AGENTS.md`；桌面预览媒体服务与 Windows localhost 页面服务见 `client/src-tauri/AGENTS.md`。
+界面行为（主页、模板编辑布局、资产、时间轴、转场面板、关键词、上下蒙版等）见 `client/README.md`「示例视频配置」「模板行为」「开发结构」；保存结构与服务端校验见 `server/src/server/template/AGENTS.md`；Remotion 资产接口见 `server/src/server/remotion_templates/AGENTS.md`；桌面预览媒体服务与 Windows localhost 页面服务见 `client/src-tauri/AGENTS.md`。
 
 ## 结构与草稿
 

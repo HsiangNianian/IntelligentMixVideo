@@ -40,20 +40,32 @@ import { Spinner } from "@/components/ui/spinner";
 import { Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { debugLog, describe } from "@/lib/diagnostics";
 
-/** 窗口宽度仅改变排列和调整权限，保留各栏组件、输入草稿与播放器实例。 */
-function WorkspaceColumns({ assets, canvas, inspector }: { assets: ReactNode; canvas: ReactNode; inspector: ReactNode }) {
-  const [desktop, setDesktop] = useState(() => window.innerWidth >= 1280);
-  useEffect(() => {
-    const update = () => setDesktop(window.innerWidth >= 1280);
-    window.addEventListener("resize", update);
-    return () => window.removeEventListener("resize", update);
-  }, []);
-  return <ResizablePanelGroup orientation="horizontal" disabled={!desktop} data-layout={desktop ? "desktop" : "narrow"} className="template-workspace-columns" style={{ height: desktop ? "100%" : "auto", minHeight: desktop ? 0 : undefined }}>
-    <ResizablePanel id="assets" data-workspace-panel="assets" defaultSize="30%" minSize={240} maxSize="38%" className="min-w-0">{assets}</ResizablePanel>
-    <ResizableHandle withHandle aria-label="调整资产与画布宽度" className="template-workspace-handle" />
-    <ResizablePanel id="canvas" data-workspace-panel="canvas" defaultSize="48%" minSize={340} className="min-w-0">{canvas}</ResizablePanel>
-    <ResizableHandle withHandle aria-label="调整画布与参数宽度" className="template-workspace-handle" />
-    <ResizablePanel id="inspector" data-workspace-panel="inspector" defaultSize="22%" minSize={280} maxSize="42%" className="min-w-0">{inspector}</ResizablePanel>
+/** 素材栏占满高度，右侧上排调节预览和参数宽度，横向分隔线调节下方时间轴高度。窄屏只改变排列，保留播放器与草稿。 */
+function WorkspaceColumns({ assets, canvas, inspector }: {
+  assets: ReactNode;
+  canvas: (timelineHost: HTMLDivElement | null) => ReactNode;
+  inspector: ReactNode;
+}) {
+  const [timelineHost, setTimelineHost] = useState<HTMLDivElement | null>(null);
+  // 窄屏通过样式隐藏分隔线并纵向排列面板，避免窗口缩放时重复注册分栏。
+  return <ResizablePanelGroup orientation="horizontal" className="template-workspace-columns">
+    <ResizablePanel id="assets" data-workspace-panel="assets" defaultSize="20%" minSize={240} maxSize="36%">{assets}</ResizablePanel>
+    <ResizableHandle aria-label="调整资产与画布宽度" className="template-workspace-handle" />
+    <ResizablePanel id="editing" data-workspace-panel="editing" minSize={640}>
+      <ResizablePanelGroup orientation="vertical" className="template-workspace-columns">
+        <ResizablePanel id="monitor" data-workspace-panel="monitor" minSize="32%">
+          <ResizablePanelGroup orientation="horizontal" className="template-workspace-columns">
+            <ResizablePanel id="canvas" data-workspace-panel="canvas" minSize={340}>{canvas(timelineHost)}</ResizablePanel>
+            <ResizableHandle aria-label="调整画布与参数宽度" className="template-workspace-handle" />
+            <ResizablePanel id="inspector" data-workspace-panel="inspector" defaultSize="28%" minSize={280} maxSize="49%">{inspector}</ResizablePanel>
+          </ResizablePanelGroup>
+        </ResizablePanel>
+        <ResizableHandle aria-label="调整预览与时间轴高度" className="template-workspace-handle" />
+        <ResizablePanel id="timeline" data-workspace-panel="timeline" defaultSize={Math.max(260, Math.min(window.innerHeight * 0.32, 340))} minSize="15%">
+          <div ref={setTimelineHost} className="template-workspace-tracks" />
+        </ResizablePanel>
+      </ResizablePanelGroup>
+    </ResizablePanel>
   </ResizablePanelGroup>;
 }
 
@@ -457,7 +469,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
   </div>;
 
   return (
-    <div className={cn("@container min-w-0", draft ? "space-y-3" : "flex min-h-full flex-col gap-3")}>
+    <div className={cn("@container min-w-0", draft ? "flex flex-col gap-2 lg:h-full" : "flex min-h-full flex-col gap-3")}>
       {current && (coverError || (current.cover && current.cover.revision !== current.cover.publishedRevision)) && <div role="alert" className="flex items-center gap-2 text-sm text-warning">
         <span>封面更新失败{coverError ? ` · ${coverError}` : ""}</span><Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void retryCover()}>重试</Button>
       </div>}
@@ -478,14 +490,14 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
           </Empty>
         </section>
       ) : (
-        <form ref={form} {...history.bindings} noValidate className="template-workspace overflow-hidden bg-card" onSubmit={(event) => { event.preventDefault(); void persist(); }}>
+        <form ref={form} {...history.bindings} noValidate className="template-workspace min-h-0 flex-1 overflow-hidden" onSubmit={(event) => { event.preventDefault(); void persist(); }}>
           <fieldset disabled={busy || loading} className="min-w-0 disabled:opacity-60">
-            <section aria-label="模板信息" className="template-workspace-header flex min-h-16 flex-wrap items-center justify-between gap-4 border-b px-5 py-3 lg:px-7">
-              <div className="flex min-w-0 flex-1 items-center gap-4"><Button type="button" variant="ghost" size="icon-sm" aria-label="返回主页" onClick={onHome}><ArrowLeft className="size-4" /></Button>
-                <dl className="min-w-0 flex-1 space-y-1">
+            <section aria-label="模板信息" className="template-workspace-header flex flex-wrap items-center justify-between gap-2 px-2 py-1.5 sm:px-3">
+              <div className="flex min-w-0 flex-1 items-center gap-2 max-sm:basis-full"><Button type="button" variant="ghost" size="icon-sm" aria-label="返回主页" onClick={onHome}><ArrowLeft className="size-4" /></Button>
+                <dl className="flex min-w-0 flex-1 flex-col gap-1 sm:flex-row sm:items-center sm:gap-4">
                   {(["name", "description"] as const).map((field) => {
                     const label = field === "name" ? "模板名称" : "模板描述";
-                    return <div key={field} className="flex h-9 w-full min-w-0 items-center gap-2">
+                    return <div key={field} className="flex h-8 min-w-0 items-center gap-1 sm:max-w-[49%]">
                       <dt className="sr-only">{label}</dt>
                       <dd className={cn("min-w-0", editing?.field === field && (field === "description" ? "w-[max(25%,12rem)] max-w-full" : "flex-1"))}>
                         {editing?.field === field ? <Input autoFocus aria-label={label} value={editing.value}
@@ -499,7 +511,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                             if (event.key === "Escape") { event.preventDefault(); setEditing(null); setError(""); }
                             if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.blur(); }
                           }} />
-                          : <span aria-label={label} className={field === "name" ? "sketch-text block truncate text-[22px]" : "block truncate text-[11px] text-muted-foreground"}>{draft[field] || "暂无模板描述"}</span>}
+                          : <span aria-label={label} className={field === "name" ? "block truncate text-sm font-semibold sm:text-base" : "block truncate text-[11px] text-muted-foreground"}>{draft[field] || "暂无模板描述"}</span>}
                       </dd>
                       {editing?.field !== field && <Hint label={`编辑${label}`}><Button type="button" variant="ghost" size="icon-xs" aria-label={`编辑${label}`}
                         onClick={() => { setEditing({ field, value: draft[field] }); setError(""); }}><Pencil className="size-3" aria-hidden="true" /></Button></Hint>}
@@ -517,12 +529,12 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                   </Button>
                 </div>
                 <span className="template-workspace-status flex items-center gap-2 text-[11px] text-muted-foreground"><span className={`size-1.5 rounded-full ${dirty ? "bg-warning" : "bg-success"}`} />{current ? dirty ? "有未保存的修改" : "已保存" : "新模板 · 尚未保存"}</span>
-                <Button data-update-draft={`模板 · ${draft.name || "未命名模板"}`} data-update-invalid-only={!dirty || undefined} type="submit" disabled={maskUploading} className="template-workspace-save h-9 gap-2 rounded-lg px-4 text-xs">{busy ? <Spinner /> : <CircleCheck className="size-4" aria-hidden="true" />}{busy ? "正在保存…" : "保存模板"}</Button>
+                <Button data-update-draft={`模板 · ${draft.name || "未命名模板"}`} data-update-invalid-only={!dirty || undefined} type="submit" disabled={maskUploading} className="template-workspace-save h-8 gap-1.5 rounded-md px-3 text-sm">{busy ? <Spinner /> : <CircleCheck className="size-4" aria-hidden="true" />}{busy ? "正在保存…" : "保存模板"}</Button>
               </div>
             </section>
             <WorkspaceColumns
-              assets={<aside className="template-workspace-assets h-full min-w-0 overflow-y-auto border-b xl:border-b-0">
-                <div className="flex h-14 items-center gap-1 border-b border-line px-3" role="tablist" aria-label="素材来源">
+              assets={<aside className="template-workspace-assets h-full min-w-0 overflow-y-auto">
+                <div className="sticky top-0 z-10 flex h-10 items-center justify-center gap-1 border-b border-line bg-card" role="tablist" aria-label="素材来源">
                   <button type="button" role="tab" aria-selected={assetSource === "effects"} className="studio-source-tab" onClick={() => setAssetSource("effects")}>特效素材</button>
                   <button type="button" role="tab" aria-selected={assetSource === "ai"} className="studio-source-tab" onClick={() => { setAssetSource("ai"); spriteCatalog.refresh(); }}>AI 资产</button>
                   <button type="button" role="tab" aria-selected={assetSource === "masks"} className="studio-source-tab" onClick={() => setAssetSource("masks")}>蒙版</button>
@@ -554,12 +566,12 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                   selectTarget("avatar-mask");
                 }} /></div>
               </aside>}
-              canvas={<main className="template-workspace-canvas h-full min-w-0 overflow-y-auto border-b xl:border-b-0">
-                <TemplatePreview captureRef={capture} coverAssetsReady={coverAssetsReady} draft={previewDraft!} media={media} avatarSource={avatarPreview.source} previewCenter={avatarPreview} resolved={preview.timeline} mediaError={mediaError || preview.error} onRetryMedia={() => setMediaAttempt((value) => value + 1)} onMediaChange={(next) => { if (media?.every((item, i) => item.url === next[i].url)) return; setMediaChanged(true); setMedia(next); setMediaError(""); if (draft.avatar_preview) editTrack(() => ({ ...draft, avatar_preview: { ...avatarPreview, x: 50, y: 50 } })); }} videoInputKey={current?.template_id ?? draft.name} onCatalog={setCatalog} selectedId={effectiveTarget} selectionTargets={previewSelection?.targets} onSelect={(id) => { selectTarget(previewSelection?.targets.get(id) ?? id); }} sprites={spriteClips} onSpriteMove={(id, x, y) => editTrack(() => setClipTransform(draft, previewSelection?.targets.get(id) ?? id, { x, y }))}
+              canvas={(timelineHost) => <main className="template-workspace-canvas h-full min-w-0">
+                <TemplatePreview timelineHost={timelineHost} captureRef={capture} coverAssetsReady={coverAssetsReady} draft={previewDraft!} media={media} avatarSource={avatarPreview.source} previewCenter={avatarPreview} resolved={preview.timeline} mediaError={mediaError || preview.error} onRetryMedia={() => setMediaAttempt((value) => value + 1)} onMediaChange={(next) => { if (media?.every((item, i) => item.url === next[i].url)) return; setMediaChanged(true); setMedia(next); setMediaError(""); if (draft.avatar_preview) editTrack(() => ({ ...draft, avatar_preview: { ...avatarPreview, x: 50, y: 50 } })); }} videoInputKey={current?.template_id ?? draft.name} onCatalog={setCatalog} selectedId={effectiveTarget} selectionTargets={previewSelection?.targets} onSelect={(id) => { selectTarget(previewSelection?.targets.get(id) ?? id); }} sprites={spriteClips} onSpriteMove={(id, x, y) => editTrack(() => setClipTransform(draft, previewSelection?.targets.get(id) ?? id, { x, y }))}
                 />
               </main>}
-              inspector={<aside className="template-workspace-inspector relative h-full min-w-0 overflow-y-auto xl:border-l">
-                <div role="tablist" aria-label="模板设置分类" className="grid grid-cols-2 border-b px-4">
+              inspector={<aside className="template-workspace-inspector relative h-full min-w-0 overflow-y-auto">
+                <div role="tablist" aria-label="模板设置分类" className="sticky top-0 z-10 grid grid-cols-2 border-b bg-card px-4">
                   {([["objects", "画面对象"], ["layout", "画面布局"]] as const).map(([page, label]) => <button key={page} type="button" role="tab" id={`${inspectorId}-${page}`} aria-controls={`${inspectorId}-panel-${page}`} aria-selected={inspectorPage === page} onClick={() => setInspectorPage(page)} className="border-b-2 border-transparent px-1 py-3 text-xs text-muted-foreground data-[selected=true]:border-primary data-[selected=true]:text-primary" data-selected={inspectorPage === page}>{label}</button>)}
                 </div>
                 <div role="tabpanel" id={`${inspectorId}-panel-objects`} aria-labelledby={`${inspectorId}-objects`} hidden={inspectorPage !== "objects"}>

@@ -140,10 +140,10 @@ test("转场时长清空后阻止保存并支持修正", async () => {
   expect(screen.getByLabelText<HTMLInputElement>("IMS 转场持续时间 / 秒").value).toBe("3");
 });
 
-// 场景：往返经过 1280px 时保留未完成输入、焦点及预览节点，空白时间继续阻止保存。
+// 场景：往返经过 1024px 时保留未完成输入、焦点、预览和时间轴节点，空白时间继续阻止保存。
 test("跨越布局断点保留输入草稿和时间校验", async () => {
   const originalWidth = window.innerWidth;
-  Reflect.set(window, "innerWidth", 1200);
+  Reflect.set(window, "innerWidth", 960);
   const view = render(<TemplateWorkspace selection={creation()} onHome={() => {}} />);
   try {
     await addText();
@@ -152,16 +152,18 @@ test("跨越布局断点保留输入草稿和时间校验", async () => {
     const start = screen.getByLabelText<HTMLInputElement>("开始时间 / 秒");
     fireEvent.change(start, { target: { value: "" } });
     const preview = screen.getByRole("region", { name: "实时预览" });
+    const timeline = screen.getByRole("group", { name: "视频轨道" });
     const error = "开始时间须为非负秒数，或 0% 至小于 100% 的百分比";
     start.focus();
 
-    for (const width of [1279, 1280, 1400, 1280, 1279, 1200]) {
+    for (const width of [1023, 1024, 1400, 1024, 1023, 960]) {
       Reflect.set(window, "innerWidth", width);
       fireEvent(window, new Event("resize"));
       expect(screen.getByLabelText("开始时间 / 秒")).toBe(start);
       expect(start.value).toBe("");
       expect(document.activeElement).toBe(start);
       expect(screen.getByRole("region", { name: "实时预览" })).toBe(preview);
+      expect(screen.getByRole("group", { name: "视频轨道" })).toBe(timeline);
       fireEvent.submit(screen.getByRole("button", { name: "保存模板" }).closest("form")!);
       expect(screen.getByText(error)).toBeTruthy();
       expect(screen.queryByText("请至少选择一个效果")).toBeNull();
