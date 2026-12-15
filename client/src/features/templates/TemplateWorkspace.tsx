@@ -9,7 +9,7 @@ import { useUpdateBlocker } from "@/lib/update-guard";
 import { beginDiagnostic, briefly } from "@/lib/diagnostics";
 import { recovery } from "@/features/updates/recovery";
 import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { ArrowLeft, CircleCheck, Pencil, Redo2, SquarePen, Trash2, Undo2 } from "lucide-react";
+import { CircleCheck, Pencil, Redo2, SquarePen, Trash2, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Hint } from "@/components/Hint";
@@ -47,6 +47,21 @@ function WorkspaceColumns({ assets, canvas, inspector }: {
   inspector: ReactNode;
 }) {
   const [timelineHost, setTimelineHost] = useState<HTMLDivElement | null>(null);
+  const divider = useRef<HTMLDivElement>(null);
+  const [minTimeline, setMinTimeline] = useState(15);
+  // 工具栏、刻度、标题、字幕、转场各 32px，视频行 80px，底部留白 4px。
+  // 按分栏实际高度换算百分比，窄屏隐藏分隔线时不让临时尺寸重置用户的拖动比例。
+  useEffect(() => {
+    const handle = divider.current;
+    const group = handle?.parentElement;
+    if (!handle || !group) return;
+    const observer = new ResizeObserver(() => {
+      const available = group.clientHeight - handle.offsetHeight;
+      if (handle.offsetHeight && available > 0) setMinTimeline(Math.min(68, 244 / available * 100));
+    });
+    observer.observe(group);
+    return () => observer.disconnect();
+  }, []);
   // 窄屏通过样式隐藏分隔线并纵向排列面板，避免窗口缩放时重复注册分栏。
   return <ResizablePanelGroup orientation="horizontal" className="template-workspace-columns">
     <ResizablePanel id="assets" data-workspace-panel="assets" defaultSize="20%" minSize={240} maxSize="36%">{assets}</ResizablePanel>
@@ -60,8 +75,8 @@ function WorkspaceColumns({ assets, canvas, inspector }: {
             <ResizablePanel id="inspector" data-workspace-panel="inspector" defaultSize="28%" minSize={280} maxSize="49%">{inspector}</ResizablePanel>
           </ResizablePanelGroup>
         </ResizablePanel>
-        <ResizableHandle aria-label="调整预览与时间轴高度" className="template-workspace-handle" />
-        <ResizablePanel id="timeline" data-workspace-panel="timeline" defaultSize={Math.max(260, Math.min(window.innerHeight * 0.32, 340))} minSize="15%">
+        <ResizableHandle elementRef={divider} aria-label="调整预览与时间轴高度" className="template-workspace-handle" />
+        <ResizablePanel id="timeline" data-workspace-panel="timeline" defaultSize={Math.max(260, Math.min(window.innerHeight * 0.32, 340))} minSize={`${minTimeline}%`}>
           <div ref={setTimelineHost} className="template-workspace-tracks" />
         </ResizablePanel>
       </ResizablePanelGroup>
@@ -493,32 +508,30 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
         <form ref={form} {...history.bindings} noValidate className="template-workspace min-h-0 flex-1 overflow-hidden" onSubmit={(event) => { event.preventDefault(); void persist(); }}>
           <fieldset disabled={busy || loading} className="min-w-0 disabled:opacity-60">
             <section aria-label="模板信息" className="template-workspace-header flex flex-wrap items-center justify-between gap-2 px-2 py-1.5 sm:px-3">
-              <div className="flex min-w-0 flex-1 items-center gap-2 max-sm:basis-full"><Button type="button" variant="ghost" size="icon-sm" aria-label="返回主页" onClick={onHome}><ArrowLeft className="size-4" /></Button>
-                <dl className="flex min-w-0 flex-1 flex-col gap-1 sm:flex-row sm:items-center sm:gap-4">
-                  {(["name", "description"] as const).map((field) => {
-                    const label = field === "name" ? "模板名称" : "模板描述";
-                    return <div key={field} className="flex h-8 min-w-0 items-center gap-1 sm:max-w-[49%]">
-                      <dt className="sr-only">{label}</dt>
-                      <dd className={cn("min-w-0", editing?.field === field && (field === "description" ? "w-[max(25%,12rem)] max-w-full" : "flex-1"))}>
-                        {editing?.field === field ? <Input autoFocus aria-label={label} value={editing.value}
-                          required={field === "name"} maxLength={field === "name" ? 100 : 1000} className="h-8 w-full"
-                          onChange={(event) => setEditing({ field, value: event.target.value })}
-                          onBlur={() => {
-                            if (editing.value.trim() === draft[field]) setEditing(null);
-                            else void persist();
-                          }}
-                          onKeyDown={(event) => {
-                            if (event.key === "Escape") { event.preventDefault(); setEditing(null); setError(""); }
-                            if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.blur(); }
-                          }} />
-                          : <span aria-label={label} className={field === "name" ? "block truncate text-sm font-semibold sm:text-base" : "block truncate text-[11px] text-muted-foreground"}>{draft[field] || "暂无模板描述"}</span>}
-                      </dd>
-                      {editing?.field !== field && <Hint label={`编辑${label}`}><Button type="button" variant="ghost" size="icon-xs" aria-label={`编辑${label}`}
-                        onClick={() => { setEditing({ field, value: draft[field] }); setError(""); }}><Pencil className="size-3" aria-hidden="true" /></Button></Hint>}
-                    </div>;
-                  })}
-                </dl>
-              </div>
+              <dl className="flex min-w-0 flex-1 flex-col gap-1 max-sm:basis-full sm:flex-row sm:items-center sm:gap-4">
+                {(["name", "description"] as const).map((field) => {
+                  const label = field === "name" ? "模板名称" : "模板描述";
+                  return <div key={field} className="flex h-8 min-w-0 items-center gap-1 sm:max-w-[49%]">
+                    <dt className="sr-only">{label}</dt>
+                    <dd className={cn("min-w-0", editing?.field === field && (field === "description" ? "w-[max(25%,12rem)] max-w-full" : "flex-1"))}>
+                      {editing?.field === field ? <Input autoFocus aria-label={label} value={editing.value}
+                        required={field === "name"} maxLength={field === "name" ? 100 : 1000} className="h-8 w-full"
+                        onChange={(event) => setEditing({ field, value: event.target.value })}
+                        onBlur={() => {
+                          if (editing.value.trim() === draft[field]) setEditing(null);
+                          else void persist();
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === "Escape") { event.preventDefault(); setEditing(null); setError(""); }
+                          if (event.key === "Enter" && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.blur(); }
+                        }} />
+                        : <span aria-label={label} className={field === "name" ? "block truncate text-sm font-semibold sm:text-base" : "block truncate text-[11px] text-muted-foreground"}>{draft[field] || "暂无模板描述"}</span>}
+                    </dd>
+                    {editing?.field !== field && <Hint label={`编辑${label}`}><Button type="button" variant="ghost" size="icon-xs" aria-label={`编辑${label}`}
+                      onClick={() => { setEditing({ field, value: draft[field] }); setError(""); }}><Pencil className="size-3" aria-hidden="true" /></Button></Hint>}
+                  </div>;
+                })}
+              </dl>
               <div className="flex flex-wrap items-center gap-3">
                 <div className="flex items-center gap-1">
                   <Hint label="撤销（Ctrl+Z / ⌘Z）"><Button type="button" variant="ghost" size="icon-sm" aria-label="撤销" aria-keyshortcuts="Control+Z Meta+Z" disabled={editingLocked || !history.canUndo} onClick={() => history.step("undo")}><Undo2 /></Button></Hint>

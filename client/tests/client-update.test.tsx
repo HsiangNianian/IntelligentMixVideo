@@ -76,7 +76,7 @@ test('去处理保留失败的设置和隐藏聊天，最后一项完成自动�
     fireEvent.click(await screen.findByRole('button', { name: '稍后提醒' }));
     fireEvent.click(screen.getByRole('button', { name: 'AI 字效' }));
     fireEvent.change(screen.getByLabelText('字效描述'), { target: { value: '待发送的字幕' } });
-    fireEvent.click(screen.getByRole('button', { name: '主页' }));
+    fireEvent.click(screen.getByRole('button', { name: '返回主页' }));
     fireEvent.click(screen.getByRole('button', { name: '设置' }));
     const url = screen.getByLabelText<HTMLInputElement>('后端服务地址');
     fireEvent.change(url, { target: { value: 'https://saved.test' } });
@@ -99,7 +99,6 @@ test('去处理保留失败的设置和隐藏聊天，最后一项完成自动�
     const chat = screen.getByLabelText<HTMLTextAreaElement>('字效描述');
     await waitFor(() => expect(document.activeElement === chat).toBe(true));
     expect(chat.value).toBe('待发送的字幕');
-    expect(screen.getByRole('button', { name: 'AI 字效' }).getAttribute('aria-current')).toBe('page');
     fireEvent.change(chat, { target: { value: '' } });
     await waitFor(() => expect(calls.mock.calls.filter(([, args]) => args?.operation === 'apply')).toHaveLength(1), { timeout: 3000 });
     expect(calls.mock.calls.filter(([, args]) => args?.operation === 'download')).toHaveLength(1);

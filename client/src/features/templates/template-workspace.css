@@ -26,14 +26,11 @@ form.template-workspace {
 /* 可用高度由编辑区分配；预览随容器等比缩放，封面截图与全屏使用自己的尺寸。 */
 @media (min-width: 1024px) {
   .template-workspace > fieldset { display: flex; height: 100%; min-height: 0; flex-direction: column; }
-  /* 返回与描述在左，模板名居中，保存操作留在右侧。 */
-  .template-workspace-header { flex-shrink: 0; display: grid; grid-template-columns: auto repeat(2, minmax(0, 1fr)) minmax(max-content, 1fr); }
-  .template-workspace-header > div:first-child, .template-workspace-header dl { display: contents; }
-  .template-workspace-header dl > div { max-width: 100%; }
-  .template-workspace-header dl > div:first-child { grid-area: 1 / 3; justify-content: center; }
-  .template-workspace-header > div:last-child { justify-self: end; }
+  .template-workspace-header { flex-shrink: 0; }
   .template-workspace-columns { flex: 1; min-height: 0; }
-  .template-workspace-tracks { height: 100%; overflow: auto; }
+  /* 额外轨道超出面板时从底部滚动，缩小时保留视频行，空间充足时内容仍靠上。 */
+  .template-workspace-tracks { display: flex; flex-direction: column-reverse; height: 100%; overflow: auto; }
+  .template-workspace-tracks > .template-preview-timeline { flex: none; margin-bottom: auto; }
   .template-workspace-canvas .template-preview-stage { height: 100%; }
   .template-workspace-canvas .template-preview-monitor { min-height: 0; flex: 1; container-type: size; }
   .template-workspace-canvas .template-preview-monitor > .template-preview-canvas:not(:fullscreen, [data-capturing]) {

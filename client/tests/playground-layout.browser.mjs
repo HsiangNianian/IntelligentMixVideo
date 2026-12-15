@@ -39,7 +39,8 @@ try {
   await page.getByText("styleId style-1", { exact: true }).waitFor();
 
   // 在播放器上滚动不能卷走应用；窗口变矮后，竖屏画面应随可用高度缩小。
-  const nav = page.getByRole("navigation", { name: "主导航" });
+  const main = page.getByRole("main");
+  const bar = page.getByRole("banner", { name: "窗口标题栏" });
   const original = await video.boundingBox();
   for (const height of [800, 600]) {
     await page.setViewportSize({ width: 1440, height });
@@ -47,14 +48,14 @@ try {
     await page.mouse.wheel(0, 800);
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     assert.equal(await page.evaluate(() => document.documentElement.scrollHeight), height);
-    assert.equal((await nav.boundingBox()).y, 0);
+    assert.equal((await bar.boundingBox()).y, 0);
     const frame = await video.boundingBox();
     assert.ok(frame.y >= 0 && frame.y + frame.height <= height);
     assert.ok(Math.abs(frame.width / frame.height - 9 / 16) < 0.01);
     if (height === 600) assert.ok(frame.height < original.height);
   }
 
-  // 滚到列表末尾并选中最后一项，视频和导航保持原位；窄屏只允许工作区内部滚动。
+  // 滚到列表末尾并选中最后一项，视频和顶栏保持原位；窄屏只允许工作区内部滚动。
   const before = await video.boundingBox();
   await list.getByText("模板 0", { exact: true }).hover();
   await page.mouse.wheel(0, 3000);
@@ -67,10 +68,11 @@ try {
   assert.deepEqual(await video.boundingBox(), before);
   for (const width of [1440, 1100, 900]) {
     await page.setViewportSize({ width, height: 700 });
+    assert.equal((await main.boundingBox()).width, width);
     assert.equal(await page.evaluate(() => document.documentElement.scrollHeight), 700);
-    assert.equal((await nav.boundingBox()).y, 0);
+    assert.equal((await bar.boundingBox()).y, 0);
   }
-  console.log("PASS: 操练场模板列表独立滚动，导航固定，视频随窗口高度缩放。");
+  console.log("PASS: 操练场模板列表独立滚动，顶栏固定，工作区占满宽度，视频随窗口高度缩放。");
 } finally {
   await browser?.close();
   await server.close();

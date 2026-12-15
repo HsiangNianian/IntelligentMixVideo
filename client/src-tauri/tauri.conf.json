@@ -13,6 +13,7 @@
     "windows": [
       {
         "title": "IntelligentMixVideo",
+        "decorations": false,
         "width": 1280,
         "height": 800
       }

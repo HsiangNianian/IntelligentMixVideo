@@ -6,7 +6,7 @@
  * 2. 渲染（Video、Intelligent）：强调色播放头从左向右扫过，扫过的素材擦除成文字；刚被扫到的字母先滚动随机字符
  *    再锁定（解码），「Mix」锁定时闪一下强调色光。
  * 3. 落版：标尺与播放头退场，圆形标志浮现，下方是「智能混剪工作台」。
- * 转场：背景淡出露出主页，标志飞到左上角导航栏里同一个标志的位置，完成交接。
+ * 转场：背景淡出露出主页，标志飞到左上角顶栏里同一个标志的位置，完成交接。
  *
  * 播完时内置服务仍在启动（holding）就停在落版画面并显示启动进度，就绪后再转场；
  * 系统要求减少动态效果时直接显示落版画面，只做淡入淡出。
@@ -86,7 +86,7 @@ const reducedSequence: AnimationSequence = [
   [".sp-meta", { opacity: 1 }, { duration: 1.2, at: 0.4 }],
 ];
 
-/** 转场：背景淡出；handoff 时标志飞到导航栏标志的位置与大小，否则一起淡出。 */
+/** 转场：背景淡出；handoff 时标志飞到顶栏标志的位置与大小，否则一起淡出。 */
 function exitSequence(root: HTMLElement, handoff: boolean): AnimationSequence {
   const fade: AnimationSequence = [
     [".sp-bg", { opacity: 0 }, { duration: 0.55, ease: "easeInOut" }],
@@ -104,7 +104,7 @@ function exitSequence(root: HTMLElement, handoff: boolean): AnimationSequence {
 interface SplashProps {
   /** 内置服务仍在启动：落版后停留等待，变为 false 后转场。 */
   holding: boolean;
-  /** 转场时把标志交给导航栏；导航栏不可见（例如启动失败）时为 false。 */
+  /** 转场时把标志交给顶栏；主页未就绪（例如启动失败）时为 false。 */
   handoff: boolean;
   onDone: () => void;
 }

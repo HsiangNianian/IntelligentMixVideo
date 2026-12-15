@@ -258,7 +258,7 @@ test("模板快捷键保护编辑控件并隔离模板历史", async () => {
   expect(fireEvent.keyDown(duration, { key: "Backspace" })).toBe(true);
   expect(fireEvent.keyDown(duration, { key: "z", ctrlKey: true })).toBe(true);
   expect(fireEvent.keyDown(window, { key: "Delete", isComposing: true })).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "主页" }));
+  fireEvent.click(screen.getByRole("button", { name: "返回主页" }));
   // 逐键检查，避免一次错误删除被紧接着的撤销掩盖。向页面主体派发，排除导航按钮的焦点保护。
   expect(fireEvent.keyDown(document.body, { key: "Backspace" })).toBe(true);
   expect(duration.isConnected).toBe(true);
@@ -272,7 +272,7 @@ test("模板快捷键保护编辑控件并隔离模板历史", async () => {
   expect(fireEvent.keyDown(window, { key: "Delete" })).toBe(true);
   expect(fireEvent.keyDown(window, { key: "z", metaKey: true })).toBe(true);
   fireEvent.click(within(dialog).getByRole("button", { name: "放弃修改" }));
-  await screen.findByText("另一模板");
+  await waitFor(() => expect(screen.getByLabelText("模板名称").textContent).toBe("另一模板"));
   fireEvent.keyDown(window, { key: "z", ctrlKey: true });
   fireEvent.keyDown(window, { key: "Delete" });
   expect(screen.getByLabelText("模板名称").textContent).toBe("另一模板");
@@ -410,15 +410,15 @@ async function createFromHome(name = "旅行模板") {
   return screen.findByLabelText("模板信息");
 }
 
-// 场景：导航通过 aria-current 表达当前页，切换后编辑入口可用。
-test("工作室导航标记当前页面", () => {
+// 场景：主页保留主导航，进入任一工作区后从顶栏返回。
+test.each(["模板编辑", "AI 字效", "字体库", "操练场"])("%s 隐藏侧栏，顶栏返回后恢复", label => {
   render(<HomePage />);
-  const home = screen.getByRole("button", { name: "主页" });
-  const editor = screen.getByRole("button", { name: "模板编辑" });
-  expect(home.getAttribute("aria-current")).toBe("page");
-  fireEvent.click(editor);
-  expect(editor.getAttribute("aria-current")).toBe("page");
-  expect(home.getAttribute("aria-current")).toBeNull();
+  const nav = () => screen.queryByRole("navigation", { name: "主导航" });
+  fireEvent.click(within(nav()!).getByRole("button", { name: label }));
+  expect(nav()).toBeNull();
+  const bar = screen.getByRole("banner", { name: "窗口标题栏" });
+  fireEvent.click(within(bar).getByRole("button", { name: "返回主页" }));
+  expect(within(nav()!).getByRole("button", { name: "主页", current: "page" })).toBeTruthy();
 });
 
 // 场景：StrictMode 首次只读一次列表；普通切页沿用缓存，成功保存或手动刷新才重新读取。
@@ -440,7 +440,7 @@ test("主页缓存列表并在成功保存后刷新", async () => {
   expect(reads).toBe(1);
   fireEvent.change(screen.getByRole("searchbox", { name: "搜索模板名称" }), { target: { value: template.name } });
   fireEvent.click(screen.getByRole("button", { name: "模板编辑" }));
-  fireEvent.click(screen.getByRole("button", { name: "主页" }));
+  fireEvent.click(screen.getByRole("button", { name: "返回主页" }));
   expect(screen.getByRole<HTMLInputElement>("searchbox", { name: "搜索模板名称" }).value).toBe(template.name);
   expect(reads).toBe(1);
   fireEvent.click(screen.getByRole("button", { name: `选择模板：${template.name}` }));
@@ -448,7 +448,7 @@ test("主页缓存列表并在成功保存后刷新", async () => {
   fireEvent.submit(screen.getByRole("button", { name: "保存模板" }).closest("form")!);
   await waitFor(() => expect(reads).toBe(2));
   expect(saves).toBe(1);
-  fireEvent.click(screen.getByRole("button", { name: "主页" }));
+  fireEvent.click(screen.getByRole("button", { name: "返回主页" }));
   await screen.findByRole("region", { name: "全部模板" });
   expect(reads).toBe(2);
   fireEvent.click(screen.getByRole("button", { name: "刷新模板及封面" }));
@@ -461,9 +461,9 @@ test.each([
 ] as const)("更新后恢复 %s 工作区", (workspace, label) => {
   restoreRecovery({ workspace });
   render(<HomePage />);
-  expect(screen.getByRole("button", { name: label }).getAttribute("aria-current")).toBe("page");
+  expect(workspace === "library" ? screen.getByRole("button", { name: "前往主页" }) : screen.getByRole("heading", { name: label })).toBeTruthy();
   expect(recovery.workspace).toBe(workspace);
-  fireEvent.click(screen.getByRole("button", { name: "主页" }));
+  fireEvent.click(screen.getByRole("button", { name: "返回主页" }));
   expect(recovery.workspace).toBe("home");
 });
 
@@ -476,7 +476,7 @@ test("新版导航恢复已保存模板且切页保留位置", async () => {
   render(<HomePage />);
   expect((await screen.findByLabelText("模板名称")).textContent).toBe(template.name);
   expect(recovery.template).toEqual(selection);
-  fireEvent.click(screen.getByRole("button", { name: "主页" }));
+  fireEvent.click(screen.getByRole("button", { name: "返回主页" }));
   expect(recovery.template).toEqual(selection);
   fireEvent.click(screen.getByRole("button", { name: "模板编辑" }));
   expect(screen.getByLabelText("模板名称").textContent).toBe(template.name);
@@ -517,19 +517,13 @@ test("新建模板弹窗沿用更新保护", async () => {
   await waitFor(() => expect(updateBlockers()).not.toContain("新建云端模板"));
 });
 
-// 场景：直接进入模板库显示主页入口，主页与 Remotion 页头都不显示时钟。
-test("未选择模板时通过主页开始创作", async () => {
+// 场景：空编辑页提供创作入口，不允许保存空模板。
+test("未选择模板时通过主页开始创作", () => {
   render(<HomePage />);
-  expect(screen.getByRole("button", { name: "主页" }).getAttribute("aria-current")).toBe("page");
-  expect(screen.queryByRole("region", { name: "当前时间" })).toBeNull();
-  // Remotion 页头同样不显示当前时间。
-  fireEvent.click(screen.getByRole("button", { name: "AI 字效" }));
-  expect(screen.queryByRole("region", { name: "当前时间" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "模板编辑" }));
   expect(screen.getByText("请从主页选择已有模板或创建新模板。")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "保存模板" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "前往主页" }));
-  expect(screen.getByRole("button", { name: "主页" }).getAttribute("aria-current")).toBe("page");
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "新建云端模板" }).disabled).toBe(false);
 });
 
@@ -537,7 +531,6 @@ test("未选择模板时通过主页开始创作", async () => {
 test("主页创建后显示名称与描述及编辑入口", async () => {
   render(<HomePage />);
   const info = await createFromHome("  旅行模板  ");
-  expect(screen.getByRole("button", { name: "模板编辑" }).getAttribute("aria-current")).toBe("page");
   expect(within(info).getByLabelText("模板名称").textContent).toBe("旅行模板");
   expect(within(info).getByLabelText("模板描述").textContent).toBe("适用于旅行视频");
   expect(within(info).queryByRole("textbox")).toBeNull();
@@ -630,12 +623,11 @@ test("主页与模板库切换保留未保存内容", async () => {
   await createFromHome();
   await addText();
   fireEvent.change(screen.getByLabelText("示例文字"), { target: { value: "保留标题" } });
-  expect(screen.getByLabelText<HTMLInputElement>("示例文字").value).toBe("保留标题");
-  fireEvent.click(screen.getByRole("button", { name: "主页" }));
+  fireEvent.click(screen.getByRole("button", { name: "返回主页" }));
   fireEvent.click(screen.getByRole("button", { name: "模板编辑" }));
   expect(screen.getByLabelText<HTMLInputElement>("示例文字").value).toBe("保留标题");
   expect(screen.getByLabelText("模板名称").textContent).toBe("旅行模板");
-  fireEvent.click(screen.getByRole("button", { name: "主页" }));
+  fireEvent.click(screen.getByRole("button", { name: "返回主页" }));
   await createFromHome("另一模板");
   const dialog = await screen.findByRole("dialog", { name: "保存当前修改？" });
   fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));

@@ -26,6 +26,14 @@ fn localhost_capability(url: &tauri::Url, label: &str) -> tauri::ipc::Capability
         .permission("desktop-commands")
         .permission("core:event:allow-listen")
         .permission("core:event:allow-unlisten")
+        // 自绘标题栏与开发窗口使用同一组窗口操作，仅对本次绑定的页面开放。
+        .permission("core:window:allow-set-title")
+        .permission("core:window:allow-is-maximized")
+        .permission("core:window:allow-start-dragging")
+        .permission("core:window:allow-internal-toggle-maximize")
+        .permission("core:window:allow-minimize")
+        .permission("core:window:allow-toggle-maximize")
+        .permission("core:window:allow-close")
 }
 
 /// 启动主窗口与事件循环；初始化失败时报告错误。
@@ -209,6 +217,7 @@ mod tests {
                     "diagnostics_open",
                     "diagnostics_log",
                     "plugin:event|listen",
+                    "plugin:window|is_maximized",
                 ] {
                     let result = tauri::test::get_ipc_response(
                         &view,
