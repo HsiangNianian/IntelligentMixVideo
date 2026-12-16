@@ -151,12 +151,12 @@ export function SpriteCatalog({ catalog, placed, onAdd }: { catalog: Catalog; pl
   );
 }
 
-/** 右侧片段列表：显示名称、时间与是否改过参数，点选打开参数设置，可移除。资产已不可用时提示先移除，否则服务端会拒绝保存。 */
-export function SpriteClips({ clips, catalog, duration, hidden, selected, onSelect, onRemove }: {
+/** 右侧片段列表：显示名称、时间与是否改过参数，点选打开参数设置。资产已不可用时提示先移除，否则服务端会拒绝保存。 */
+export function SpriteClips({ clips, catalog, duration, hidden, selected, onSelect }: {
   clips: RemotionClip[]; catalog: Catalog; duration: number | undefined;
   /** 所作用文字在当前预览中不显示的字效，与文字一起标为未应用。 */
   hidden?: ReadonlySet<string>;
-  selected: string | null; onSelect: (id: string) => void; onRemove: (id: string) => void;
+  selected: string | null; onSelect: (id: string) => void;
 }) {
   const { assets } = catalog;
   if (!clips.length && !catalog.error) return null;
@@ -174,9 +174,8 @@ export function SpriteClips({ clips, catalog, duration, hidden, selected, onSele
           const edited = Object.keys(clip.parameters).length + Object.keys(clip.transform).length > 0;
           const slot = clipSlot(clip, asset);
           const place = slot === "title" || slot === "subtitle" ? `${clip.language === "en" ? slot === "title" ? "英文标题" : "英文字幕" : `${textRoles[slot]}${asset?.bilingual ? "（中英双语）" : ""}`}字效` : slot === "transition" ? `镜头转场 ${clip.transition_boundary ?? ""}`.trim() : slot ? effectTargets[slot] : asset ? "未选择作用对象" : "";
-          return <li key={clip.id} aria-label={`AI 资产：${name}`} className={cn("flex items-center justify-between gap-2 rounded-md border px-2 py-1.5", selected === clip.id && "border-primary ring-1 ring-primary/20")}>
-            <button type="button" className="min-w-0 flex-1 text-left" aria-pressed={selected === clip.id} aria-label={`设置 AI 资产：${name}`} onClick={() => onSelect(clip.id)}><span className="block truncate text-[12px] font-medium">{name}</span><span className="block text-[11px] tabular-nums text-muted-foreground">{place && `${place} · `}{timing}{edited && " · 已调整参数"}{assets && !asset && " · 资产已不可用，保存前请移除"}</span></button>
-            <Button type="button" variant="ghost" size="icon" className="size-6" aria-label={`移除 AI 资产：${name}`} onClick={() => onRemove(clip.id)}><Trash2 className="size-3.5" aria-hidden="true" /></Button>
+          return <li key={clip.id} aria-label={`AI 资产：${name}`} className={cn("rounded-md border", selected === clip.id && "border-primary ring-1 ring-primary/20")}>
+            <button type="button" className="block w-full min-w-0 px-2 py-1.5 text-left" aria-pressed={selected === clip.id} aria-label={`设置 AI 资产：${name}`} onClick={() => onSelect(clip.id)}><span className="block truncate text-[12px] font-medium">{name}</span><span className="block text-[11px] tabular-nums text-muted-foreground">{place && `${place} · `}{timing}{edited && " · 已调整参数"}{assets && !asset && " · 资产已不可用，保存前请移除"}</span></button>
           </li>;
         })}
       </ul>

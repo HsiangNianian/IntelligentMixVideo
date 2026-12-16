@@ -218,16 +218,14 @@ try {
   await page.getByRole("switch", { name: "双语字幕", exact: true }).click();
   await page.setViewportSize({ width: 1440, height: 1000 });
   await createWork();
-  await page
-    .getByText("正在渲染预览…", { exact: true })
-    .waitFor({ state: "hidden" });
-  await page.getByLabel("字号", { exact: true }).waitFor();
+  // 首帧完成前不请求诊断，等待可编辑的 V2 到位再展开代码。
+  await page.getByLabel("字号", { exact: true }).and(page.locator(":enabled")).waitFor();
   // 在真实浏览器验证诊断定位和折叠缓存；不执行生成的 TSX。
   const codeToggle = page.getByRole("button", { name: "展开 V2 代码", exact: true });
   await codeToggle.click();
   await page.getByLabel("第 1 行：error", { exact: true }).waitFor();
-  assert.equal(await page.getByRole("button", { name: /contract.tsx.*调用点类型不匹配/ }).count(), 0);
-  await page.getByRole("button", { name: /Export.tsx.*导出类型不匹配/ }).click();
+  assert.equal(await page.getByRole("button", { name: "contract.tsx" }).filter({ hasText: "调用点类型不匹配" }).count(), 0);
+  await page.getByRole("button", { name: "Export.tsx" }).filter({ hasText: "导出类型不匹配" }).click();
   assert.equal(await page.locator('[data-line="1"]:focus').count(), 1);
   await codeToggle.click();
   await codeToggle.click();
@@ -296,6 +294,7 @@ try {
     .first()
     .boundingBox();
   const box = await handle.boundingBox();
+  assert.equal(box.width, 7, "聊天与预览之间保留完整拖动区域");
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.down();
   await page.mouse.move(box.x + 60, box.y + box.height / 2, { steps: 8 });
@@ -364,6 +363,7 @@ try {
   // 三栏横排；第二条分隔支持拖动、键盘和刷新恢复，预览保留最小宽度。
   const secondHandle = page.getByRole("separator", { name: "调整预览与参数宽度" });
   const second = await secondHandle.boundingBox();
+  assert.equal(second.width, box.width, "两侧分隔带同宽");
   const previewBefore = await page.locator("#preview").boundingBox();
   const parametersBefore = await page.locator("#parameters").boundingBox();
   assert(Math.abs(previewBefore.y - parametersBefore.y) < 2);

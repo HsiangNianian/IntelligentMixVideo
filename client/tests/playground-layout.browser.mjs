@@ -1,4 +1,4 @@
-/** 操练场滚动回归：模拟模板与合成接口，使用随包视频检查真实浏览器布局。执行 bun tests/playground-layout.browser.mjs。 */
+/** 操练场分栏与滚动回归：模拟模板与合成接口，使用随包视频检查真实浏览器布局。执行 bun tests/playground-layout.browser.mjs。 */
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 import { createServer } from "vite";
@@ -38,6 +38,24 @@ try {
   await list.getByText("模板 1", { exact: true }).click();
   await page.getByText("styleId style-1", { exact: true }).waitFor();
 
+  // 拖动左侧分隔带、键盘调整右侧分隔带，保留播放器和模板选择。
+  const settings = page.getByRole("complementary", { name: "合成设置" });
+  const task = page.getByRole("region", { name: "合成任务" });
+  const left = page.getByRole("separator", { name: "调整合成设置与视频宽度" });
+  const right = page.getByRole("separator", { name: "调整视频与任务宽度" });
+  const player = await video.elementHandle();
+  const handle = await left.boundingBox();
+  const widthBefore = (await settings.boundingBox()).width;
+  await page.mouse.move(handle.x + handle.width / 2, handle.y + handle.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(handle.x + 64, handle.y + handle.height / 2, { steps: 6 });
+  await page.mouse.up();
+  assert.ok((await settings.boundingBox()).width > widthBefore + 40);
+  const taskWidth = (await task.boundingBox()).width;
+  await right.press("ArrowLeft");
+  await page.waitForFunction(width => document.querySelector('[aria-label="合成任务"]').getBoundingClientRect().width > width, taskWidth);
+  assert.ok(await list.getByRole("radio").nth(1).isChecked());
+
   // 在播放器上滚动不能卷走应用；窗口变矮后，竖屏画面应随可用高度缩小。
   const main = page.getByRole("main");
   const bar = page.getByRole("banner", { name: "窗口标题栏" });
@@ -66,13 +84,16 @@ try {
   await list.getByText("模板 23", { exact: true }).click();
   await page.getByText("styleId style-23", { exact: true }).waitFor();
   assert.deepEqual(await video.boundingBox(), before);
-  for (const width of [1440, 1100, 900]) {
+  for (const width of [1440, 1100, 900, 1440]) {
     await page.setViewportSize({ width, height: 700 });
+    assert.equal(await left.isVisible(), width >= 1024);
+    assert.equal(await right.isVisible(), width >= 1280);
+    assert.equal(await video.evaluate((node, original) => node === original, player), true);
     assert.equal((await main.boundingBox()).width, width);
     assert.equal(await page.evaluate(() => document.documentElement.scrollHeight), 700);
     assert.equal((await bar.boundingBox()).y, 0);
   }
-  console.log("PASS: 操练场模板列表独立滚动，顶栏固定，工作区占满宽度，视频随窗口高度缩放。");
+  console.log("PASS: 操练场分栏可调，模板列表独立滚动，顶栏固定，工作区占满宽度，视频随窗口高度缩放。");
 } finally {
   await browser?.close();
   await server.close();

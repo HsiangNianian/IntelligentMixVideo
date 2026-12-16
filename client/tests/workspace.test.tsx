@@ -246,12 +246,11 @@ test("快捷键删除气泡并多步撤销和重做", async () => {
 test("模板快捷键保护编辑控件并隔离模板历史", async () => {
   render(<HomePage />);
   await createFromHome();
-  const remove = await screen.findByRole<HTMLButtonElement>("button", { name: "删除所选" });
-  expect(remove.disabled).toBe(true);
+  expect(fireEvent.keyDown(document.body, { key: "Delete" })).toBe(true);
   fireEvent.click(await screen.findByRole("tab", { name: "蒙版" }));
   fireEvent.click(screen.getByRole("button", { name: "添加圆形蒙版" }));
-  expect(remove.disabled).toBe(false);
-  fireEvent.click(remove);
+  expect(screen.queryByRole("button", { name: "删除所选" })).toBeNull();
+  fireEvent.keyDown(document.body, { key: "Delete" });
   expect(screen.queryAllByRole("region", { name: "圆形蒙版设置" }).length).toBe(0);
   fireEvent.keyDown(window, { key: "z", ctrlKey: true });
   const duration = screen.getByLabelText("开场时长（秒）");

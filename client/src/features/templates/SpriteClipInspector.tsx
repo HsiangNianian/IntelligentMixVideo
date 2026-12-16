@@ -6,7 +6,7 @@
  * 修改只进入草稿，随模板保存时服务端再按发布契约检查。
  */
 import type { ReactNode } from "react";
-import { Bold, Italic, RotateCcw, Strikethrough, Trash2, Underline, X } from "lucide-react";
+import { Bold, Italic, RotateCcw, Strikethrough, Underline, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -43,8 +43,8 @@ const KEYWORD_STYLES = [
 /** 示例文字允许的最大长度，与 IMS 标题、字幕一致。 */
 const SAMPLE_MAX_LENGTH = { title: 60, subtitle: 100 } as const;
 
-/** 选中片段的右栏；工作区控制页签以支持历史恢复，资产已不在目录中时只允许移除。 */
-export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, textTrack, textTracks, textResolved, onSample, onEnglishSample, onTextTiming, onOpenRemotion, onParameter, onTransform, onStart, onBind, appearanceControls, onRemove, onClose }: {
+/** 选中片段的右栏；工作区控制页签以支持历史恢复，资产不可用时提示用快捷键移除。 */
+export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, textTrack, textTracks, textResolved, onSample, onEnglishSample, onTextTiming, onOpenRemotion, onParameter, onTransform, onStart, onBind, appearanceControls, onClose }: {
   clip: RemotionClip;
   asset: SpriteAsset | undefined;
   tab: InspectorTab;
@@ -66,7 +66,6 @@ export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, t
   onBind: (binding: Parameters<typeof bindClip>[2]) => void;
   /** 文字对象的双语选项，仅随外观页显示。 */
   appearanceControls?: ReactNode;
-  onRemove: () => void;
   onClose: () => void;
 }) {
   const isText = asset?.kind === SpriteKind.TEXT;
@@ -139,7 +138,7 @@ export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, t
     <div className="flex items-start justify-between gap-2 px-4 pb-2 pt-3">
       <div className="flex min-w-0 items-center gap-2.5">
         {textTrack && <ObjectIcon target={textTrack.target} />}
-        <div className="min-w-0"><h2 className="truncate text-[13px] font-semibold leading-5">{textTrack ? trackLabel(textTrack, textTracks ?? [textTrack]) : asset?.name ?? "未找到的资产"}</h2><p title={asset?.name} className="mt-0.5 line-clamp-2 text-[11px] leading-5 text-muted-foreground">{asset ? textTrack ? `AI 字效 · ${asset.name}` : category : "资产已不可用，保存前请移除"}</p></div>
+        <div className="min-w-0"><h2 className="truncate text-[13px] font-semibold leading-5">{textTrack ? trackLabel(textTrack, textTracks ?? [textTrack]) : asset?.name ?? "未找到的资产"}</h2><p title={asset?.name} className="mt-0.5 line-clamp-2 text-[11px] leading-5 text-muted-foreground">{asset ? textTrack ? `AI 字效 · ${asset.name}` : category : "资产已不可用，保存前请按 Delete 或 Backspace 移除"}</p></div>
       </div>
       <Hint label="关闭资产设置"><Button type="button" variant="ghost" size="icon" className="size-6 shrink-0" aria-label="关闭资产设置" onClick={onClose}><X className="size-3.5" aria-hidden="true" /></Button></Hint>
     </div>
@@ -260,8 +259,8 @@ export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, t
       </fieldset>
     </>}
     {timedText && <div hidden={activeTab !== "timing"} className="border-t"><TrackTiming track={timedText} duration={duration ?? 0} resolved={textResolved} onChange={onTextTiming} /></div>}
-    <div className="space-y-3 border-t px-4 py-3">
-      {isText ? !clip.text_target && <div className="space-y-2">
+    {asset && (!isText || !clip.text_target) && <div className="space-y-3 border-t px-4 py-3">
+      {isText ? <div className="space-y-2">
         <h3 className="text-xs font-medium">作用对象</h3>
         <ToggleGroup type="single" variant="outline" size="sm" className="w-full flex-wrap" aria-label="字效作用对象" value=""
           onValueChange={(value) => { const option = textOptions.find((item) => item.value === value); if (option) onBind({ text_target: option.target, ...(option.language ? { language: option.language } : {}) }); }}>
@@ -273,7 +272,6 @@ export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, t
         <p className="text-[11px] text-muted-foreground">使用资产自身持续时间，选择方式在「镜头转场」中设置。</p>
       </div> : <ParameterControl field={{ key: "start", label: "开始时间（秒）", kind: "number", minimum: 0, maximum: duration }} value={clip.start} disabled={false}
         onChange={(value) => onStart(value as number)} />}
-      <Button type="button" variant="outline" className="w-full gap-1.5" onClick={onRemove}><Trash2 className="size-3.5" aria-hidden="true" />移除这个资产</Button>
-    </div>
+    </div>}
   </section>;
 }

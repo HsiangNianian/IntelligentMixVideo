@@ -9,7 +9,7 @@ import { useUpdateBlocker } from "@/lib/update-guard";
 import { beginDiagnostic, briefly } from "@/lib/diagnostics";
 import { recovery } from "@/features/updates/recovery";
 import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { CircleCheck, Pencil, Redo2, SquarePen, Trash2, Undo2 } from "lucide-react";
+import { CircleCheck, Pencil, Redo2, SquarePen, Undo2 } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Hint } from "@/components/Hint";
@@ -536,10 +536,6 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                 <div className="flex items-center gap-1">
                   <Hint label="撤销（Ctrl+Z / ⌘Z）"><Button type="button" variant="ghost" size="icon-sm" aria-label="撤销" aria-keyshortcuts="Control+Z Meta+Z" disabled={editingLocked || !history.canUndo} onClick={() => history.step("undo")}><Undo2 /></Button></Hint>
                   <Hint label="重做（Ctrl+Y / ⇧⌘Z）"><Button type="button" variant="ghost" size="icon-sm" aria-label="重做" aria-keyshortcuts="Control+Y Control+Shift+Z Meta+Shift+Z" disabled={editingLocked || !history.canRedo} onClick={() => history.step("redo")}><Redo2 /></Button></Hint>
-                  <Button type="button" variant="outline" size="sm" className="ml-1 text-xs enabled:hover:text-destructive" aria-keyshortcuts="Delete Backspace"
-                    disabled={!removable} onClick={() => effectiveTarget && removeObject(effectiveTarget)}>
-                    <Trash2 aria-hidden="true" />删除所选<kbd aria-hidden="true" className="hidden text-[10px] text-muted-foreground lg:inline">Del</kbd>
-                  </Button>
                 </div>
                 <span className="template-workspace-status flex items-center gap-2 text-[11px] text-muted-foreground"><span className={`size-1.5 rounded-full ${dirty ? "bg-warning" : "bg-success"}`} />{current ? dirty ? "有未保存的修改" : "已保存" : "新模板 · 尚未保存"}</span>
                 <Button data-update-draft={`模板 · ${draft.name || "未命名模板"}`} data-update-invalid-only={!dirty || undefined} type="submit" disabled={maskUploading} className="template-workspace-save h-8 gap-1.5 rounded-md px-3 text-sm">{busy ? <Spinner /> : <CircleCheck className="size-4" aria-hidden="true" />}{busy ? "正在保存…" : "保存模板"}</Button>
@@ -589,7 +585,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                 </div>
                 <div role="tabpanel" id={`${inspectorId}-panel-objects`} aria-labelledby={`${inspectorId}-objects`} hidden={inspectorPage !== "objects"}>
                 <AppliedEffects draft={visibleDraft!} catalog={catalog} sprites={spriteCatalog.assets} resolved={preview.timeline} selected={selectedText?.id ?? target} onSelect={selectTarget} />
-                <SpriteClips clips={(timedClips ?? []).filter((clip) => !boundText(draft.tracks, clip))} catalog={spriteCatalog} duration={preview.timeline?.duration} hidden={hiddenClips} selected={selectedClip?.id ?? null} onSelect={selectTarget} onRemove={removeObject} />
+                <SpriteClips clips={(timedClips ?? []).filter((clip) => !boundText(draft.tracks, clip))} catalog={spriteCatalog} duration={preview.timeline?.duration} hidden={hiddenClips} selected={selectedClip?.id ?? null} onSelect={selectTarget} />
                 {target === FRAME_MASK_OBJECT_ID && draft.frame_mask && <FrameMaskPanel key={current?.template_id ?? "new"} mask={draft.frame_mask} onUploadingChange={setMaskUploading}
                   onChange={(frame_mask) => editTrack(() => ({ ...draft, frame_mask }))}
                   onRemove={() => removeObject(FRAME_MASK_OBJECT_ID)} onClose={() => setTarget(null)} />}
@@ -620,7 +616,6 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                     if (text && isTextTarget(text.target)) { setTextTarget(text.target); lastTextTrack.current = text.id; }
                     return next;
                   })}
-                  onRemove={() => removeObject(selectedClip.id)}
                   onClose={() => setTarget(null)} />}
                 {(target === "transitions" || selectedTrack?.target === "transition" || selectedClip?.transition_boundary !== undefined) && <TransitionInspector draft={draft} catalog={catalog} sprites={spriteCatalog.assets ?? []}
                   onChoose={(id, value) => editTrack(() => {
