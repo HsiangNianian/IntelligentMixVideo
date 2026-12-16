@@ -38,17 +38,27 @@ test.each(["title", "subtitle"] as const)("%s 资产列表排除停用花字", (
   expect(screen.getByRole("button", { name: /应用花字/ })).toBeTruthy();
 });
 
-// 场景：花字和气泡只显示封面，读屏与点击仍能识别所选素材。
-test.each(["flower", "bubble"] as const)("%s 卡片不展示素材名和编号", (category) => {
+// 场景：封面正常时只展示图片，加载失败后显示名称且仍能选择。
+test.each(["flower", "bubble"] as const)("%s 卡片在封面失效后显示名称", (category) => {
   const asset = { ...readCatalog().find((item) => item.category === category)!, preview_url: "data:image/png;base64,AA==" };
   const selected: EffectAsset[] = [];
   render(<EffectAssets catalog={[asset]} textTarget="title" onTextTarget={() => {}} onAsset={(value) => selected.push(value)} />);
   if (category === "bubble") fireEvent.click(screen.getByRole("radio", { name: "气泡" }));
   const button = screen.getByRole("button", { name: `应用${category === "flower" ? "花字" : "气泡"}：${asset.name}` });
   expect(button.textContent).toBe("");
-  expect(button.querySelector("img")).toBeTruthy();
+  fireEvent.error(button.querySelector("img")!);
+  expect(button.textContent).toBe(asset.name);
   fireEvent.click(button);
   expect(selected).toEqual([asset]);
+});
+
+// 场景：随包目录没有封面时，用户能通过名称或编号区分两项。
+test("无封面花字显示名称，缺少名称时显示编号", () => {
+  const flower = readCatalog().find(item => item.category === "flower")!;
+  const catalog = [{ ...flower, name: "描边", preview_url: "" },
+    { ...flower, id: "flower/F2", name: "", effect_id: "F2", preview_url: "" }];
+  render(<EffectAssets catalog={catalog} textTarget="title" onTextTarget={() => {}} onAsset={() => {}} />);
+  expect(screen.getAllByRole("button", { name: /^应用花字：/ }).map(button => button.textContent)).toEqual(["描边", "F2"]);
 });
 
 // 场景：顶部搜索在分类切换时保留输入，特效网格只显示当前分类的匹配项。
