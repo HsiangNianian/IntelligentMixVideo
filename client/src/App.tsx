@@ -38,7 +38,8 @@ export default function App() {
     return () => { active = false; };
   }, []);
   return <MotionConfig reducedMotion="user">
-    {ready ? <HomePage logoHidden={splash} /> : <div className="flex h-dvh flex-col"><TitleBar /><main className="flex flex-1 flex-col items-center justify-center gap-5 bg-canvas p-8 text-center">
+    {/* 仅启动页的窗口控件置于开场遮罩之上，工作区保持原有弹窗层级。 */}
+    {ready ? <HomePage logoHidden={splash} /> : <div className="flex h-dvh flex-col [&>header]:z-[81]"><TitleBar /><main className="flex flex-1 flex-col items-center justify-center gap-5 bg-canvas p-8 text-center">
       <LogoMark className="size-16" />
       <h1 className="text-lg font-semibold">{error ? "内置服务没有启动成功" : "正在启动内置服务"}</h1>
       <p role={error ? "alert" : "status"} className={error ? "max-w-xl whitespace-pre-wrap text-sm text-danger" : "max-w-xl text-sm text-fg-muted"}>{error || "首次运行需要初始化数据库，请稍候…"}</p>

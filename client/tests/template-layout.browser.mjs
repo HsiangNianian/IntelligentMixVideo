@@ -21,6 +21,27 @@ try {
   });
   const errors = [];
   page.on("pageerror", error => errors.push(error.message));
+  // 场景：内置服务尚未返回时跳过动画，真实鼠标点击仍能把关闭请求送到窗口。
+  await page.addInitScript(() => {
+    if (location.search !== "?startup") return;
+    window.isTauri = true;
+    window.commands = [];
+    window.__TAURI_INTERNALS__ = {
+      metadata: { currentWindow: { label: "main" } },
+      transformCallback: () => 0,
+      invoke: async command => {
+        window.commands.push(command);
+        if (command === "start_backend") return new Promise(() => {});
+        if (command === "local_settings") return {};
+      },
+    };
+  });
+  await page.goto(base + "?startup");
+  await page.waitForFunction(() => window.commands.includes("start_backend"));
+  await page.getByRole("button", { name: /开场动画/ }).click();
+  await page.getByText(/第一次运行需要初始化数据库/).waitFor();
+  await page.getByRole("button", { name: "关闭窗口" }).click({ timeout: 2000 });
+  assert.ok(await page.evaluate(() => window.commands.includes("plugin:window|close")));
   await page.goto(base);
   // 场景：顶栏随应用主题切换。
   const nav = page.getByRole("navigation", { name: "主导航" });
