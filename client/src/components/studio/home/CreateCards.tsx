@@ -12,13 +12,13 @@ export function CreateCards({ onCreateCloud, onOpenEffects }: CreateCardsProps) 
   return (
     <div className="grid gap-3 sm:grid-cols-2 sm:gap-4">
       <EntryCard
-        icon={<Icon name="cloud-plus" />}
+        icon={<Icon name="cloud-plus" className="text-entry-cloud" />}
         title="新建云端模板"
         description="与团队共享视频模板"
         onClick={onCreateCloud}
       />
       <EntryCard
-        icon={<Icon name="stars" variant="duotone" className="animate-entry-spark" />}
+        icon={<Icon name="stars" variant="duotone" className="animate-entry-spark text-entry-spark" />}
         title="AI 生成字效"
         description="用对话生成文字动效"
         onClick={onOpenEffects}
@@ -39,9 +39,9 @@ function EntryCard({ icon, title, description, onClick }: {
       type="button"
       aria-label={title}
       onClick={onClick}
-      className="group flex min-w-0 items-center gap-3 rounded-xl border border-line bg-surface px-4 py-5 text-left transition-colors hover:border-line-strong hover:bg-raised lg:gap-4 lg:px-6"
+      className="group flex min-w-0 items-center gap-3 rounded-2xl border border-line bg-surface px-4 py-5 text-left transition-colors hover:border-line-strong hover:bg-raised lg:gap-4 lg:px-6"
     >
-      <span className="grid size-11 shrink-0 place-items-center rounded-xl bg-entry-icon-bg text-white [&_svg]:size-6">{icon}</span>
+      <span className="grid size-11 shrink-0 place-items-center rounded-[14px] bg-hover [&_svg]:size-6">{icon}</span>
       <span className="flex flex-col gap-1">
         <span className="text-[15px] font-semibold">{title}</span>
         <span className="text-sm text-fg-muted">{description}</span>

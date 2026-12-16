@@ -123,7 +123,7 @@ try {
   assert.equal(first.x, second.x);
   assert.ok(second.y >= first.y + first.height);
 
-  // 场景：六列连续模板网格仍展示全部记录，但首屏不下载远处图片；滚动后新封面出现，旧图片从 DOM 释放。
+  // 场景：模板网格展示全部记录，首屏不下载远处图片，滚动后释放离屏封面。
   await page.evaluate(() => window.showTemplates());
   const grid = page.getByRole("region", { name: "全部模板" });
   await grid.locator("img").first().waitFor();

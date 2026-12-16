@@ -7,6 +7,9 @@ import { TemplateCard, TemplateCardSkeleton } from "./TemplateCard";
 
 export type SectionState = "ready" | "loading" | "error";
 
+/** 加载占位与模板卡片共用列宽，避免封面载入时重新排版。 */
+const templateGrid = "grid grid-cols-2 gap-x-3 gap-y-5 sm:grid-cols-[repeat(auto-fill,minmax(128px,1fr))] sm:gap-x-4 min-[75rem]:grid-cols-8";
+
 interface SectionProps {
   state: SectionState;
   templates: TemplateSummary[];
@@ -40,16 +43,16 @@ export function TemplateSection({ state, templates, searching, error, onRefresh,
         </div>
       )}
 
-      {state === "loading" && <div className="grid grid-cols-2 gap-5 sm:grid-cols-3 xl:grid-cols-6">
+      {state === "loading" && <div className={templateGrid}>
         <span role="status" className="sr-only">正在读取云端模板</span>
-        {[0, 1, 2, 3, 4, 5].map(index => <TemplateCardSkeleton key={index} />)}
+        {Array.from({ length: 8 }, (_, index) => <TemplateCardSkeleton key={index} />)}
       </div>}
       {state === "ready" && !empty && <>
         <div className={searching ? "flex items-center justify-between gap-3" : "sr-only"}>
           <h3 className="sketch-text text-xl">{searching ? "搜索结果" : "全部模板"}</h3>
           <span role="status" className="text-xs text-muted-foreground">共 {templates.length} 个模板</span>
         </div>
-        {templates.length === 0 ? <p className="py-12 text-center text-sm text-muted-foreground">没有找到匹配的模板，请换个名称试试。</p> : <div className="grid grid-cols-2 gap-x-5 gap-y-6 sm:grid-cols-3 xl:grid-cols-6">
+        {templates.length === 0 ? <p className="py-12 text-center text-sm text-muted-foreground">没有找到匹配的模板，请换个名称试试。</p> : <div className={templateGrid}>
           {templates.map((template) => <div key={template.template_id} className="min-w-0">
             <TemplateCard template={template} editing={template.template_id === editing?.id} dirty={editing?.dirty ?? false}
               onOpen={() => onOpen(template)} onDelete={() => onDelete(template)} onCopyId={() => onCopyId(template)} />
