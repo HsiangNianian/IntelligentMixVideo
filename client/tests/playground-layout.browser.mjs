@@ -93,7 +93,27 @@ try {
     assert.equal(await page.evaluate(() => document.documentElement.scrollHeight), 700);
     assert.equal((await bar.boundingBox()).y, 0);
   }
-  console.log("PASS: 操练场分栏可调，模板列表独立滚动，顶栏固定，工作区占满宽度，视频随窗口高度缩放。");
+  // 场景：两栏布局滚动右侧即可查询进度，左侧设置和顶栏不移动。先检查命中，避免 click 自动滚动掩盖遮挡。
+  const query = task.getByRole("button", { name: "查询进度" });
+  for (const width of [1024, 1100, 1200, 1279, 1280]) {
+    for (const height of [600, 700, 800]) {
+      await page.setViewportSize({ width, height });
+      await video.hover();
+      const top = (await settings.boundingBox()).y;
+      await page.mouse.wheel(0, 1200);
+      await page.waitForFunction(button => {
+        const rect = button.getBoundingClientRect();
+        return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2));
+      }, await query.elementHandle());
+      if (width === 1100 && height === 700) {
+        await Promise.all([page.waitForResponse("**/api/v1/video-compositions/sample"), query.click()]);
+      }
+      assert.equal((await settings.boundingBox()).y, top);
+      assert.equal((await bar.boundingBox()).y, 0);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollHeight), height);
+    }
+  }
+  console.log("PASS: 操练场分栏可调，模板列表独立滚动，顶栏固定，视频随窗口高度缩放，查询进度按钮可达。");
 } finally {
   await browser?.close();
   await server.close();
