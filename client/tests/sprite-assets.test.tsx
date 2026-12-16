@@ -124,6 +124,12 @@ async function openAssets() {
   return screen.findByRole("region", { name: "AI 资产" });
 }
 
+/** 纯预览字效通过卡片右上角的管理入口打开重命名弹窗。 */
+async function openTextAssetRename(region: HTMLElement, name: string) {
+  fireEvent.click(await within(region).findByRole("button", { name: `管理资产：${name}` }));
+  fireEvent.click(await screen.findByRole("button", { name: `重命名 AI 资产：${name}` }));
+}
+
 // 场景：卡片只选择资产分类（默认取 Agent 的判断），保存在工作区顶栏，卡片里不再有第二个保存按钮。
 test("版本卡片显示 Agent 判断的资产分类，改选交给工作区且不提供保存按钮", async () => {
   const chosen: SpriteKind[] = [];
@@ -1236,7 +1242,7 @@ test.each([TextEffectCategory.UNSPECIFIED, TextEffectCategory.TITLE])("只改名
   }) as typeof fetch);
   render(<TemplateWorkspace selection={{ templateId: savedTemplate().template_id }} onHome={() => {}} />);
   const region = await openAssets();
-  fireEvent.click(await within(region).findByRole("button", { name: "重命名 AI 资产：金色标题" }));
+  await openTextAssetRename(region, "金色标题");
   const dialog = await screen.findByRole("dialog", { name: "重命名 AI 资产" });
   const input = within(dialog).getByLabelText<HTMLInputElement>("资产名称");
   fireEvent.change(input, { target: { value: "新的名称" } });
@@ -1271,7 +1277,7 @@ test("重命名弹窗持久保存字效分类并在失败后保留草稿", async
   const tabs = await within(region).findByRole("radiogroup", { name: "AI 资产分类" });
   fireEvent.click(within(tabs).getByRole("radio", { name: "字幕字效" }));
   fireEvent.click(within(tabs).getByRole("radio", { name: "标题字效" }));
-  fireEvent.click(within(region).getByRole("button", { name: "重命名 AI 资产：金色标题" }));
+  await openTextAssetRename(region, "金色标题");
   const dialog = await screen.findByRole("dialog", { name: "重命名 AI 资产" });
   const selector = within(dialog).getByRole("combobox", { name: "字效分类" });
   expect(selector.textContent).toContain("标题字效");
@@ -1292,7 +1298,7 @@ test("重命名弹窗持久保存字效分类并在失败后保留草稿", async
   expect(within(region).getByRole("button", { name: "添加 AI 资产：金色标题" })).toBeTruthy();
   fireEvent.click(within(region).getByRole("button", { name: "刷新目录" }));
   await waitFor(() => expect(within(tabs).getByRole("radio", { name: "字幕字效" }).textContent).toBe("字幕字效 1"));
-  fireEvent.click(within(region).getByRole("button", { name: "重命名 AI 资产：金色标题" }));
+  await openTextAssetRename(region, "金色标题");
   const reopened = await screen.findByRole("dialog", { name: "重命名 AI 资产" });
   expect(within(reopened).getByRole("combobox", { name: "字效分类" }).textContent).toContain("字幕字效");
   fireEvent.click(within(reopened).getByRole("button", { name: "取消" }));
@@ -1314,7 +1320,7 @@ test("双语资产改名仍按内部契约归类，不能手动伪装成普通�
   }) as typeof fetch);
   render(<TemplateWorkspace selection={{ templateId: savedTemplate().template_id }} onHome={() => {}} />);
   const region = await openAssets();
-  fireEvent.click(await within(region).findByRole("button", { name: "重命名 AI 资产：中英字幕" }));
+  await openTextAssetRename(region, "中英字幕");
   const dialog = await screen.findByRole("dialog", { name: "重命名 AI 资产" });
   expect(within(dialog).queryByRole("combobox", { name: "字效分类" }) === null).toBe(true);
   expect(within(dialog).getByText(/由资产的中英双语内容自动识别/)).toBeTruthy();

@@ -1,10 +1,11 @@
 /** 资产浏览的共享骨架：可选的分类切换、搜索、资产网格或列表与分批显示；IMS 特效目录与 AI 资产目录各自独立使用，只提供各自的条目、封面和选择动作。 */
 import { useId, useState, type ReactNode } from "react";
-import { Check, Image, Plus, SearchX } from "lucide-react";
+import { Check, Ellipsis, Image, Plus, SearchX } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
 import { cn } from "@/lib/utils";
 
@@ -42,6 +43,7 @@ export interface AssetCard {
 /** 资产卡片：跟踪指针悬停与键盘聚焦（含操作按钮），把“正在被查看”的状态交给封面。 */
 function Card({ card, grid, previewOnly }: { card: AssetCard; grid: boolean; previewOnly: boolean }) {
   const [active, setActive] = useState(false);
+  const [actionsOpen, setActionsOpen] = useState(false);
   const { name, label, cover, selected, disabled, onSelect, actions, note } = card;
   return (
     <div
@@ -73,7 +75,19 @@ function Card({ card, grid, previewOnly }: { card: AssetCard; grid: boolean; pre
         </span>}
       </Button>
       {previewOnly && note && <span className="sr-only">{note}</span>}
-      {actions && <div className={cn("absolute bottom-1 flex gap-0.5", previewOnly ? "template-preview-actions right-1 rounded-md bg-muted" : "right-2")}>{actions}</div>}
+      {/* 窄预览只在角落放一个入口，给中央留出添加区域。 */}
+      {actions && (previewOnly ? (
+        <Popover open={actionsOpen} onOpenChange={setActionsOpen}>
+          <PopoverTrigger asChild>
+            <Button type="button" variant="secondary" size="icon" aria-label={`管理资产：${name}`} className="template-preview-actions absolute right-1 top-1 size-6 transition-colors">
+              <Ellipsis className="size-4" aria-hidden="true" />
+            </Button>
+          </PopoverTrigger>
+          <PopoverContent align="end" aria-label={`管理资产：${name}`} className="flex w-auto gap-1 p-1" onClick={() => setActionsOpen(false)}>
+            {actions}
+          </PopoverContent>
+        </Popover>
+      ) : <div className="absolute bottom-1 right-2 flex gap-0.5">{actions}</div>)}
     </div>
   );
 }

@@ -63,7 +63,7 @@ try {
     try { await inspect(); } catch (error) { failures.push(`${name}: ${error.message}`); }
   }
   // 场景：按不同栏宽显示无标题网格，完整画布可见，带内容框的字效放大到卡片宽度。
-  for (const width of [240, 300, 420]) {
+  for (const width of [240, 252, 300, 420]) {
     await page.evaluate(value => window.showAssets(value), width);
     await page.getByRole("button", { name: "添加 AI 资产：portrait", exact: true }).waitFor();
     for (const [name, aspect] of [["portrait", 9 / 16], ["landscape", 16 / 9]]) {
@@ -87,18 +87,31 @@ try {
     assert.ok(Math.abs(preview.width * 960 / 1080 - (tile.width - 2)) < 1);
     assert.ok(Math.abs(preview.y + preview.height / 2 - tile.y - tile.height / 2) < 1);
     await page.screenshot({ path: join(screenshots, `assets-${width}.png`) });
+    // 场景：默认窗口的素材栏宽约 252px，悬停后点击中心只添加一次，不打开重命名弹窗。
+    if (width === 252) {
+      const x = first.x + first.width / 2, y = first.y + first.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.click(x, y);
+      assert.deepEqual(await page.evaluate(() => window.added), ["portrait"]);
+      assert.equal(await page.getByRole("dialog").count(), 0);
+      await page.mouse.click(700, 100);
+    }
   }
   // 场景：管理操作在悬停或聚焦时显示，使用中的字效不能误删。
   const portrait = page.getByRole("button", { name: "添加 AI 资产：portrait" });
-  const rename = page.getByRole("button", { name: "重命名 AI 资产：portrait" });
-  const opacity = () => rename.evaluate(button => getComputedStyle(button.parentElement).opacity);
+  const manage = page.getByRole("button", { name: "管理资产：portrait" });
+  const opacity = () => manage.evaluate(button => getComputedStyle(button).opacity);
   assert.equal(await opacity(), "0");
   await portrait.hover();
   assert.equal(await opacity(), "1");
   await page.mouse.move(700, 100);
   await portrait.focus();
   assert.equal(await opacity(), "1");
+  await manage.press("Enter");
   assert.ok(await page.getByRole("button", { name: "删除 AI 资产：portrait" }).isDisabled());
+  await page.getByRole("button", { name: "重命名 AI 资产：portrait" }).click();
+  await page.getByRole("dialog", { name: "重命名 AI 资产" }).waitFor();
+  await page.getByRole("button", { name: "取消" }).click();
 
   // 场景：纵向分类只按上下键移动焦点；选择资产仍只调用添加动作一次。
   const categories = page.getByRole("radiogroup", { name: "AI 资产分类" });
@@ -113,7 +126,7 @@ try {
     assert.ok(await subtitle.evaluate(element => element === document.activeElement));
   });
   await page.getByRole("button", { name: "添加 AI 资产：landscape" }).click();
-  assert.deepEqual(await page.evaluate(() => window.added), ["landscape"]);
+  assert.deepEqual(await page.evaluate(() => window.added), ["portrait", "landscape"]);
 
   // 场景：滤镜继续显示名称和规格，保留单列操作空间。
   await categories.getByRole("radio", { name: "滤镜", exact: true }).click();
