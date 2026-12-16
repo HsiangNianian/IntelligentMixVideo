@@ -31,8 +31,9 @@ form.template-workspace {
   /* 额外轨道超出面板时从底部滚动，缩小时保留视频行，空间充足时内容仍靠上。 */
   .template-workspace-tracks { display: flex; flex-direction: column-reverse; height: 100%; overflow: auto; }
   .template-workspace-tracks > .template-preview-timeline { flex: none; margin-bottom: auto; }
-  .template-workspace-canvas .template-preview-stage { height: 100%; }
-  .template-workspace-canvas .template-preview-monitor { min-height: 0; flex: 1; container-type: size; }
+  /* 矮窗口优先保留画面；控件和降级提示放不下时仅预览面板滚动。 */
+  .template-workspace-canvas .template-preview-stage { height: 100%; overflow-y: auto; }
+  .template-workspace-canvas .template-preview-monitor { min-height: min(100%, 128px); flex: 1; container-type: size; }
   .template-workspace-canvas .template-preview-monitor > .template-preview-canvas:not(:fullscreen, [data-capturing]) {
     width: min(100cqw, calc(100cqh * var(--preview-ratio)));
     max-width: none !important;

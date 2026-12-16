@@ -134,6 +134,24 @@ try {
   const last = await tracks.locator(".template-timeline-video-clip").last().boundingBox();
   assert.ok(last.y >= panel.y && last.y + last.height <= panel.y + panel.height);
   assert.equal(await page.evaluate(() => document.documentElement.scrollHeight), 720);
+  // 场景：基础视频的降级提示占用高度时，压低窗口和调整时间轴都不能挤掉画布。
+  await page.getByText(/已切换基础视频预览/).waitFor();
+  for (const height of [800, 600, 440]) {
+    await page.setViewportSize({ width: 1280, height });
+    await page.waitForFunction(h => document.documentElement.scrollHeight === h, height);
+    for (const key of ["Home", "End"]) {
+      await divider.press(key);
+      // 等容器查询应用新的分栏高度，再检查画布比例。
+      await page.waitForFunction(() => {
+        const monitor = document.querySelector(".template-preview-monitor").getBoundingClientRect();
+        const frame = document.querySelector(".template-preview-canvas").getBoundingClientRect();
+        return frame.height >= 90 && frame.top >= monitor.top - 1 && frame.bottom <= monitor.bottom + 1;
+      });
+      const box = await canvas.boundingBox();
+      assert.ok(Math.abs(box.width / box.height - 9 / 16) < 0.01, JSON.stringify(box));
+    }
+  }
+  await page.getByRole("button", { name: "重试 IMS 预览" }).click({ trial: true });
   assert.deepEqual(errors, []);
   console.log("PASS: 模板预览与时间轴高度可调，视频保持比例，素材栏固定，窄屏顺序正确。");
 } finally {
