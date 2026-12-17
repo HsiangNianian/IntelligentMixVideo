@@ -3,6 +3,37 @@
 本项目的版本变更由发布工作流根据 Conventional Commits 自动生成。
 推送正式版本 tag 后，成功发布的版本记录会自动写入此文件。
 
+## [v0.9.24] - 2026-12-17
+### New Features
+- [`e84d10b`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/e84d10b93014bcd1e3662ed0700302824074b0e2) - **client**: add selection deletion and undo/redo to the template editor *(PR [#350](https://github.com/HsiangNianian/IntelligentMixVideo/pull/350) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`2e9d1a7`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/2e9d1a7b52032a99550a65969a70a656fa179559) - **client**: refine the home page and unify editing workspaces *(PR [#351](https://github.com/HsiangNianian/IntelligentMixVideo/pull/351) by [@zjq-yl](https://github.com/zjq-yl))*
+
+### Bug Fixes
+- [`43aa279`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/43aa2790709003239415af8a80a315d20905df1b) - **docs**: wait for homepage before capturing tutorial callouts *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`447af9c`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/447af9ce4ea465f09f101baf767aa89c96aef708) - **docs**: refine tutorial callouts to match the original guide *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`ac5e1ac`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/ac5e1ac64dc9a7268efc051700b5f07cfb842bbd) - **docs**: isolate SVG callouts from the page DOM *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`2c2fce4`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/2c2fce4d576874913b6a40563d23e5bd287ba90b) - **composition**: accept empty video URLs and extend final images *(PR [#347](https://github.com/HsiangNianian/IntelligentMixVideo/pull/347) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`61be61c`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/61be61c3ac1400ea1bff593a6b0e0704be4ae88a) - **templates**: keep video previews playable with image masks *(PR [#354](https://github.com/HsiangNianian/IntelligentMixVideo/pull/354) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+  - *fixes issue [#353](https://github.com/HsiangNianian/IntelligentMixVideo/issues/353) opened by [@zjq-yl](https://github.com/zjq-yl)*
+- [`07cf99a`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/07cf99a73e6a1cb21c024ce390ffd6783b765b62) - **docs**: align the illustrated tutorial with the current client *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`b292c28`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/b292c28491a89897f331670f66c3c8a4c4b8296e) - **templates**: cancel stale timeline updates when masks finish loading *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+
+### Performance Improvements
+- [`f24e7fc`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/f24e7fc678b2e6627e490257c85f3b60de854fd6) - **client**: compress the application logo losslessly *(PR [#346](https://github.com/HsiangNianian/IntelligentMixVideo/pull/346) by [@imgbot[bot]](https://github.com/apps/imgbot))*
+
+### Documentation Changes
+- [`db15f8c`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/db15f8c2cc497309167430fbb6976590ac4e67c5) - automate tutorial screenshots and PDF builds *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`1aecab0`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/1aecab09e8a614b1f00269d832039fb703535cda) - update CHANGELOG.md for v0.9.23 [skip ci] *(commit by [@github-actions[bot]](https://github.com/apps/github-actions))*
+- [`358deaa`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/358deaa04686dcf7e29a65855a2ee9d8bd7d74f5) - automate tutorial screenshots and PDF builds *(PR [#322](https://github.com/HsiangNianian/IntelligentMixVideo/pull/322) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+
+### Chores
+- [`62c573d`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/62c573d3669f3f947ae8bdbd87d76a5db7c04e99) - **client**: replace the first bundled template preview video *(PR [#352](https://github.com/HsiangNianian/IntelligentMixVideo/pull/352) by [@zjq-yl](https://github.com/zjq-yl))*
+- [`613fbd0`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/613fbd0ce880b1bf5558bfd08b31b3c2a2f78f04) - **docs**: sync tutorial with the latest dev interface *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`b996575`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/b996575ed6e5769e5f4c47ff83c91f1dace2c84f) - **deps**: bump cookie from 0.18.2 to 0.18.3 in the desktop client *(PR [#338](https://github.com/HsiangNianian/IntelligentMixVideo/pull/338) by [@dependabot[bot]](https://github.com/apps/dependabot))*
+- [`49f5655`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/49f565551a55882a6510951d28f044bc8ebb9e0a) - **release**: merge main into the v0.9.24 release branch *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`285f15f`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/285f15f1acba2461bc12bfa34e05a3ef667b1dff) - **release**: prepare v0.9.24 *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`cd69eee`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/cd69eee9324fd00e2d8cb60c04f2bd754b6e4343) - **release**: promote dev to main for v0.9.24 *(PR [#355](https://github.com/HsiangNianian/IntelligentMixVideo/pull/355) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+
 ## [v0.9.23] - 2026-12-03
 ### New Features
 - [`511b21a`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/511b21ad595903d7d572bc9a163defb093063371) - **diagnostics**: trace client actions through requests and tasks *(PR [#334](https://github.com/HsiangNianian/IntelligentMixVideo/pull/334) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
@@ -2052,3 +2083,5 @@ feat(client): 在模板工作区页头添加时钟 *(commit by [@HsiangNianian](
 [v0.9.22]: https://github.com/HsiangNianian/IntelligentMixVideo/compare/v0.9.21...v0.9.22
 
 [v0.9.23]: https://github.com/HsiangNianian/IntelligentMixVideo/compare/v0.9.22...v0.9.23
+
+[v0.9.24]: https://github.com/HsiangNianian/IntelligentMixVideo/compare/v0.9.23...v0.9.24
