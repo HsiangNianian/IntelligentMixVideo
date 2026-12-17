@@ -5,6 +5,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Skeleton } from "@/components/ui/skeleton";
 import { apiBase } from "@/lib/api-base";
+import { cn } from "@/lib/utils";
 import { HOST_FONTS, sendPreviewFonts } from "@/features/sprites/previewFonts";
 import { SpriteKind } from "@/generated/imv/sprite/v1/sprite_pb";
 import type { SpriteAsset } from "@/features/sprites/model";
@@ -28,7 +29,7 @@ function reducedMotion(): boolean {
 
 /**
  * 封面按资产画布比例显示，只在进入视口时挂载预览页，离开视口即卸载，卡片多时同时存在的播放器数量受滚动区域限制。
- * 就绪握手沿用叠加预览的 `imv-preview-ready` / `imv-preview-sync` 协议：旧版本资产不支持逐帧定位，显示“暂无封面”。
+ * 就绪握手沿用叠加预览的 `imv-preview-ready` / `imv-preview-sync` 协议，无法预览的字效改用资产名。
  */
 export function SpriteCover({ asset, active }: { asset: SpriteAsset; active: boolean }) {
   // 覆盖保留资产 ID，但来源版本改变：重建播放器，连失败状态、通道与计时器一起重置；单纯改名不重载。
@@ -107,11 +108,26 @@ function CoverPlayer({ asset, active }: { asset: SpriteAsset; active: boolean })
     return () => clearInterval(timer);
   }, [active, status]);
 
-  const unavailable = status === "unsupported" || status === "failed";
+  if (status === "unsupported" || status === "failed") {
+    const reason = status === "failed" ? "封面加载失败" : "暂无封面";
+    const name = asset.name || asset.id;
+    // 字效卡片没有独立标题。名称使用整个槽位，避开内容框裁剪和右上角的管理按钮。
+    return (
+      <div ref={box} aria-hidden="true" className="flex size-full items-center justify-center">
+        {asset.kind === SpriteKind.TEXT ? (
+          <span
+            title={`${name}（${reason}）`}
+            className={cn("line-clamp-2 break-all px-1 text-[11px] leading-[13px] [@media(hover:none)]:pr-7", active && "pr-7")}
+          >{name}</span>
+        ) : <CoverPlaceholder text={reason} />}
+      </div>
+    );
+  }
+
   return (
     // 预览卡片按内容框等比缩放，其他资产沿用方形槽位。
     <div ref={box} aria-hidden="true" className="relative shrink-0 overflow-hidden" style={{ width: crop ? `min(100cqw, ${aspect * 100}cqh)` : `${Math.min(1, aspect) * 100}%`, aspectRatio: aspect }}>
-      {visible && !unavailable && (
+      {visible && (
         <iframe
           ref={frame}
           title={`AI 资产封面：${asset.name}`}
@@ -127,8 +143,7 @@ function CoverPlayer({ asset, active }: { asset: SpriteAsset; active: boolean })
           }}
         />
       )}
-      {!unavailable && !shown && <Skeleton className="absolute inset-0 rounded-none" />}
-      {unavailable && <div className="absolute inset-0 flex items-center justify-center"><CoverPlaceholder text={status === "failed" ? "封面加载失败" : "暂无封面"} /></div>}
+      {!shown && <Skeleton className="absolute inset-0 rounded-none" />}
     </div>
   );
 }

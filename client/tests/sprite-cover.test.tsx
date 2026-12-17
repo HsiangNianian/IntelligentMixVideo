@@ -91,15 +91,35 @@ test("减少动态效果时悬停不轮播", async () => {
   expect(post.mock.calls.length).toBe(calls);
 });
 
-// 场景：旧版本资产不支持逐帧定位，播放器移除并显示“暂无封面”；预览页报错则显示加载失败。
-test("旧资产显示暂无封面，预览页报错显示加载失败", async () => {
-  const view = render(<SpriteCover asset={asset} active={false} />);
+// 回归：窄幅字效没有独立标题，旧包不支持同步、预览报错时都需要在卡片内显示可点击的资产名。
+test.each([
+  ["暂无封面", { type: "imv-preview-ready", sync: false }],
+  ["封面加载失败", { type: "imv-preview-error" }],
+] as const)("字效%s时可按名称添加资产", async (reason, message) => {
+  const narrow = { ...asset, box: { x: 60, y: 840, width: 960, height: 240 } };
+  const catalog = { assets: [narrow], error: "", refresh() {} } as unknown as ReturnType<typeof useSpriteCatalog>;
+  const added: SpriteAsset[] = [];
+  render(<SpriteCatalog catalog={catalog} placed={new Set()} onAdd={(item) => added.push(item)} />);
+  const card = screen.getByRole("button", { name: "添加 AI 资产：霓虹标题" });
+  await intersect(true);
+  expect(card.textContent).toBe("");
+  await player().send(message);
+  expect(card.textContent).toBe(narrow.name);
+  expect(within(card).getByTitle(`${narrow.name}（${reason}）`)).toBeTruthy();
+  fireEvent.click(within(card).getByText(narrow.name));
+  expect(added).toEqual([narrow]);
+});
+
+// 场景：滤镜有独立标题，封面仍区分旧包不支持同步和预览报错。
+test("非字效资产保留暂无封面和加载失败提示", async () => {
+  const filter = { ...asset, kind: SpriteKind.FILTER_OVERLAY };
+  const view = render(<SpriteCover asset={filter} active={false} />);
   await intersect(true);
   await player().ready(undefined);
   expect(screen.queryByTitle("AI 资产封面：霓虹标题")).toBeNull();
   expect(screen.getByText("暂无封面")).toBeTruthy();
   view.unmount();
-  render(<SpriteCover asset={asset} active={false} />);
+  render(<SpriteCover asset={filter} active={false} />);
   await intersect(true);
   await player().send({ type: "imv-preview-error" });
   expect(screen.getByText("封面加载失败")).toBeTruthy();
@@ -132,10 +152,10 @@ test("覆盖后可以从封面加载失败恢复", async () => {
   const view = render(<SpriteCover asset={{ ...asset, sourceVersionId: "v1" }} active={false} />);
   await intersect(true);
   await player().send({ type: "imv-preview-error" });
-  expect(screen.getByText("封面加载失败")).toBeTruthy();
+  expect(screen.getByText(asset.name)).toBeTruthy();
   view.rerender(<SpriteCover asset={{ ...asset, sourceVersionId: "v2" }} active={false} />);
   await intersect(true);
-  expect(screen.queryByText("封面加载失败")).toBeNull();
+  expect(screen.queryByText(asset.name)).toBeNull();
   const fresh = player();
   await fresh.ready(true);
   await waitFor(() => expect(fresh.frame.style.visibility).toBe("visible"));
