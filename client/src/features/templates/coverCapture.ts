@@ -127,6 +127,8 @@ export async function captureCoverFrame<T>(frame: HTMLElement, seek: (seconds: n
   const stage = frame.parentElement!;
   const ready = () => {
     if (!stage.isConnected) throw new Error("取帧已取消");
+    // 编辑器可继续播放缺图的画面，封面必须等图片恢复后再取。
+    if (stage.dataset.coverMaskError) throw new Error(stage.dataset.coverMaskError);
     return stage.dataset.coverReady === "true";
   };
   await waitForCover(ready, 60000);

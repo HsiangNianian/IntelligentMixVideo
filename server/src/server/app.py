@@ -16,6 +16,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
+from starlette.datastructures import MutableHeaders
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .database import close_database, initialize_database
@@ -85,6 +86,18 @@ class InternalErrors:
             raise
 
 
+class CacheAwareCORSMiddleware(CORSMiddleware):
+    """保留 Starlette 的来源校验，避免为已按来源缓存的图片重复追加 Origin。"""
+
+    @staticmethod
+    def allow_explicit_origin(headers: MutableHeaders, origin: str) -> None:
+        """仅在来源获准后调用，保留端点声明的其他缓存维度。"""
+        if "origin" in {key.strip().lower() for key in headers.get("vary", "").split(",")}:
+            headers["Access-Control-Allow-Origin"] = origin
+        else:
+            CORSMiddleware.allow_explicit_origin(headers, origin)
+
+
 # 文档版本直接读取已安装的服务端包元数据，与发布清单保持一致。
 app = FastAPI(title="IntelligentMixVideo API", version=version("imv-server"), lifespan=lifespan)
 # 先加入的中间件在内层：InternalErrors 位于 CORS 之内，500 也带跨域响应头。
@@ -92,7 +105,7 @@ app.add_middleware(InternalErrors)
 app.add_middleware(DiagnosticRequests)
 # 允许本地 Vite 与 Tauri 客户端访问 API；Windows 正式客户端使用动态 localhost 端口。
 app.add_middleware(
-    CORSMiddleware,
+    CacheAwareCORSMiddleware,
     allow_origins=[
         "http://localhost:1420", "http://localhost:4173",
         "tauri://localhost", "http://tauri.localhost",
