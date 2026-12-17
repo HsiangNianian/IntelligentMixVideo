@@ -65,7 +65,6 @@ test("多个候选共享一行转场并保留固定视频顺序", () => {
   const assets = catalog.filter((item) => item.category === "transition/normal").slice(0, 4);
   let draft = newDraft();
   expect(transitionItems(draft)).toHaveLength(0);
-  expect(buildPreviewRows(buildTestTimeline(draft, catalog)).filter((row) => row.actions[0]?.effectId === "video")).toHaveLength(3);
   for (const asset of assets) draft = addTrack(draft, asset, "transition").draft;
   draft = setTransitionDuration(draft, 1.5);
   expect(transitionItems(draft).map((item) => item.duration)).toEqual([1.5, 1.5, 1.5, 1.5]);

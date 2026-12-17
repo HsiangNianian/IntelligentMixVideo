@@ -28,7 +28,7 @@ interface Props {
 }
 
 /** 显示源素材缩略图，错误独立提示并允许重试；缓存随预览组件释放。 */
-function ClipThumbnails({ clip, cache }: { clip: PreviewClip; cache: Map<string, string> }) {
+function ClipThumbnails({ clip, width, cache }: { clip: PreviewClip; width: number; cache: Map<string, string> }) {
   const [images, setImages] = useState<string[]>([]);
   const [error, setError] = useState("");
   const [attempt, setAttempt] = useState(0);
@@ -45,12 +45,15 @@ function ClipThumbnails({ clip, cache }: { clip: PreviewClip; cache: Map<string,
     );
     return () => controller.abort();
   }, [clip.url, clip.sourceIn, clip.sourceOut, cache, attempt]);
+  // 74px 高的竖屏画面约宽 42px。按可用宽度均匀选帧，调整窗口时复用已提取的图片。
+  const count = Math.min(images.length, Math.max(1, Math.round(width / 42)));
+  const frames = Array.from({ length: count }, (_, i) => images[Math.floor((i + 0.5) * images.length / count)]);
   return (
     <div className="template-timeline-video-clip relative h-full overflow-hidden rounded-md" aria-label={`${clip.label}：${clip.start}～${clip.end} 秒`}>
       <div className="flex h-full" aria-hidden="true">
-        {images.map((src, index) => <img key={index} src={src} alt="" draggable={false} className="h-full min-w-0 flex-1 object-cover" />)}
+        {frames.map((src, index) => <img key={index} src={src} alt="" draggable={false} className="h-full min-w-0 flex-1 object-cover" />)}
       </div>
-      <span className="absolute inset-y-0 left-2 flex items-center gap-1 text-[11px] text-white"><Film className="size-3" aria-hidden="true" />{clip.label}</span>
+      <span className="absolute bottom-1 left-1 flex items-center gap-1 rounded bg-black/60 px-1 py-0.5 text-[11px] text-white"><Film className="size-3" aria-hidden="true" />{clip.label}</span>
       {error && <div className="absolute inset-y-0 right-1 flex items-center gap-1 text-[11px] text-white/80">
         <span role="status" className="sr-only" title={error}>{error}</span>
         <Button type="button" size="sm" variant="ghost" onClick={(event) => { event.stopPropagation(); setAttempt((value) => value + 1); }} className="h-5 px-1 text-[11px] text-white hover:bg-white/15 hover:text-white">重试缩略图</Button>
@@ -67,6 +70,9 @@ export function PreviewTimeline({ ref, rows, disabled, time, onSeek, duration = 
   const cache = useRef(new Map<string, string>());
   const [width, setWidth] = useState(400);
   const [editableRows, setEditableRows] = useState(() => structuredClone(rows));
+  // 首行是刻度尺，标签和轨道共用各行的实际高度，只有视频行加高。
+  const rowHeight = 32;
+  const heights = [32, ...rows.map((row) => row.rowHeight ?? rowHeight)];
   const startLeft = 20;
   const scale = Math.max(1 / 30, duration) / 5;
   const scaleWidth = Math.max(40, (width - 42) / 5);
@@ -94,24 +100,24 @@ export function PreviewTimeline({ ref, rows, disabled, time, onSeek, duration = 
   }
   return (
     <div className="preview-timeline flex min-w-0 gap-3" role="group" aria-label="视频轨道">
-      <div className="template-timeline-labels w-[90px] shrink-0" aria-label="时间轴轨道标签">
+      <div className="template-timeline-labels grid w-[90px] shrink-0" style={{ gridTemplateRows: heights.map((height) => `${height}px`).join(" ") }} aria-label="时间轴轨道标签">
         <div className="h-8" aria-hidden="true" />
         {rows.map((row) => {
           const clip = row.actions[0];
           if (row.id === "transitions" && !clip) {
             const Icon = objectIcons.transition;
-            return <button key={row.id} type="button" data-object="transition" onClick={() => onSelect?.("transitions")} className="template-timeline-label flex h-[42px] w-full items-center gap-1.5 text-left"><Icon className="size-3.5 shrink-0" aria-hidden="true" /><span className="text-[11px]">镜头转场</span></button>;
+            return <button key={row.id} type="button" data-object="transition" onClick={() => onSelect?.("transitions")} className="template-timeline-label flex w-full items-center gap-1.5 text-left"><Icon className="size-3.5 shrink-0" aria-hidden="true" /><span className="text-[11px]">镜头转场</span></button>;
           }
           if (!clip) throw new Error("时间轴轨道缺少片段");
           if (clip.effectId === "frame-mask" || clip.effectId === "avatar-mask") {
             const circular = clip.effectId === "avatar-mask";
             const Icon = circular ? Circle : Layers;
             return <button key={row.id} type="button" data-object={clip.effectId} aria-label={circular ? `编辑${clip.label}` : "编辑蒙版轨道"} aria-pressed={selectedId === clip.targetId}
-              onClick={() => onSelect?.(clip.targetId!)} className="template-timeline-label flex h-[42px] w-full items-center gap-1.5 text-left"><Icon className="size-3.5 shrink-0" aria-hidden="true" /><span className="text-[11px]">{circular ? clip.label : "蒙版"}</span></button>;
+              onClick={() => onSelect?.(clip.targetId!)} className="template-timeline-label flex w-full items-center gap-1.5 text-left"><Icon className="size-3.5 shrink-0" aria-hidden="true" /><span className="text-[11px]">{circular ? clip.label : "蒙版"}</span></button>;
           }
           const Icon = clip.effectId === "video" ? Film : clip.effectId === "remotion" ? Wand2 : objectIcons[clip.effectId as EffectTarget];
           if (!Icon) throw new Error("时间轴轨道类型无效");
-          return <div key={row.id} data-object={clip.effectId} className="template-timeline-label flex h-[42px] min-w-0 items-center gap-1.5" title={clip.label}><Icon className="size-3.5 shrink-0" aria-hidden="true" /><span className="truncate text-[11px]">{clip.effectId === "video" ? "视频" : clip.effectId === "transition" ? "镜头转场" : clip.label}</span></div>;
+          return <div key={row.id} data-object={clip.effectId} className="template-timeline-label flex min-w-0 items-center gap-1.5" title={clip.label}><Icon className="size-3.5 shrink-0" aria-hidden="true" /><span className="truncate text-[11px]">{clip.effectId === "video" ? "视频" : clip.effectId === "transition" ? "镜头转场" : clip.label}</span></div>;
         })}
       </div>
       <div
@@ -145,8 +151,8 @@ export function PreviewTimeline({ ref, rows, disabled, time, onSeek, duration = 
           getScaleRender={(value) => Number(value.toFixed(2))}
           minScaleCount={5}
           maxScaleCount={5}
-          rowHeight={42}
-          style={{ width: "100%", height: 32 + rows.length * 42 }}
+          rowHeight={rowHeight}
+          style={{ width: "100%", height: heights.reduce((total, height) => total + height, 0) }}
           getActionRender={(action) => {
             // editorData 保留完整 PreviewClip；使用当前 action 的数据，适配组件内部的异步更新。
             const clip = action as PreviewClip;
@@ -154,7 +160,7 @@ export function PreviewTimeline({ ref, rows, disabled, time, onSeek, duration = 
             // 片段展示效果名称，悬停时提供对象名称与完整时间范围。
             return clip.targetId ? <div data-object={clip.effectId} className={`template-timeline-clip flex h-full items-center overflow-hidden rounded-md px-2 text-[11px] ${selectedId === clip.targetId ? "is-selected" : ""}`} aria-label={label} title={label}>
               <span className="truncate">{clip.effectName ?? clip.label}</span>
-            </div> : <ClipThumbnails clip={clip} cache={cache.current} />;
+            </div> : <ClipThumbnails clip={clip} width={(clip.end - clip.start) * scaleWidth / scale} cache={cache.current} />;
           }}
           onClickAction={(_event, { action }) => { const target = rows.flatMap((row) => row.actions).find((clip) => clip.id === action.id)?.targetId; if (target) onSelect?.(target); }}
           onChange={() => false}

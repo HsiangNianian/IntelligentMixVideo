@@ -3,6 +3,8 @@
 import asyncio
 import base64
 import json
+import logging
+import re
 from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -10,6 +12,7 @@ from datetime import UTC, datetime
 from io import BytesIO
 from pathlib import Path
 from typing import TypeVar
+from weakref import WeakKeyDictionary
 
 import httpx
 from PIL import Image
@@ -38,12 +41,22 @@ def model_image(path: Path) -> bytes:
         return buffer.getvalue()
 
 
-def _image_content(paths: list[Path], *, label: str) -> list[dict]:
-    """Encode all images of one request in order, enforcing the shared 30 MiB pre-base64 limit."""
+# The long side of a low-detail image: enough to tell what a reference shows, for a layer that only routes the request.
+LOW_DETAIL_SIDE = 512
+
+
+def _image_content(paths: list[Path], *, label: str, detail: str = "high") -> list[dict]:
+    """Encode all request images under the shared 30 MiB pre-base64 limit; low detail also shrinks them."""
     content = []
     size = 0
     for path in paths:
         data = model_image(path)
+        if detail == "low":
+            with Image.open(BytesIO(data)) as image:
+                image.thumbnail((LOW_DETAIL_SIDE, LOW_DETAIL_SIDE))
+                buffer = BytesIO()
+                image.save(buffer, format="PNG")
+                data = buffer.getvalue()
         size += len(data)
         if size > _IMAGE_BYTE_LIMIT:
             raise ModelFailure(f"{label} images exceed the bounded model request size.")
@@ -52,18 +65,18 @@ def _image_content(paths: list[Path], *, label: str) -> list[dict]:
                 "type": "image_url",
                 "image_url": {
                     "url": "data:image/png;base64," + base64.b64encode(data).decode(),
-                    "detail": "high",
+                    "detail": detail,
                 },
             }
         )
     return content
 
 
-def expand_image_paths(messages: list[dict]) -> None:
+def expand_image_paths(messages: list[dict], detail: str = "high") -> None:
     """Encode all request image paths in place under one budget, preserving window and trailing-frame positions."""
     holders = [message for message in messages if isinstance(message.get("content"), list)]
     paths = [Path(item["path"]) for message in holders for item in message["content"] if item.get("type") == "image_path"]
-    encoded = iter(_image_content(paths, label="Reference"))
+    encoded = iter(_image_content(paths, label="Reference", detail=detail))
     for message in holders:
         message["content"] = [next(encoded) if item.get("type") == "image_path" else item for item in message["content"]]
 
@@ -139,6 +152,8 @@ class Budget:
     on_progress: Callable[[str], None] | None = None
     on_round: Callable[[dict], None] | None = None
     active_phase: str | None = None
+    # The public reply of a finished free-form task (summary, choices, suggestions), which the runtime shows the user.
+    reply: dict | None = None
     # Input tokens the provider served from its prefix cache in this run; None until it reports them, so a reported zero stays visible.
     cached_tokens: int | None = None
     _start: tuple[int, int] = (0, 0)
@@ -238,6 +253,46 @@ class Budget:
         return remaining
 
 
+# Maximum raw bytes read from a non-200 error response for private diagnostics.
+_ERROR_BODY_READ_LIMIT = 2048
+# Maximum characters stored in private audit / server logs for an upstream HTTP error detail.
+_ERROR_DETAIL_LIMIT = 300
+# ANSI CSI/OSC terminal escape sequences stripped before writing upstream errors to server logs.
+_ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b[@-Z\\-_]")
+
+
+def _sanitize_error_body(raw: bytes, secret: str) -> str:
+    """Extract a short, credential-free, control-character-free summary from an upstream non-200 body."""
+    text = raw.decode("utf-8", errors="replace").strip()
+    if not text:
+        return ""
+    detail = text
+    try:
+        parsed = json.loads(text)
+    except ValueError:
+        parsed = None
+    if isinstance(parsed, dict):
+        err = parsed.get("error")
+        if isinstance(err, dict):
+            parts = [str(err[k]).strip() for k in ("type", "code", "message") if err.get(k)]
+            if parts:
+                detail = " | ".join(parts)
+        elif isinstance(err, str) and err.strip():
+            detail = err.strip()
+        elif isinstance(parsed.get("message"), str) and parsed["message"].strip():
+            detail = parsed["message"].strip()
+    detail = _ANSI_ESCAPE.sub("", detail)
+    detail = "".join(
+        " " if ch in "\r\n\t" else ch
+        for ch in detail
+        if ch in "\r\n\t" or (ord(ch) >= 0x20 and not 0x7F <= ord(ch) <= 0x9F)
+    )
+    detail = " ".join(detail.split())
+    if secret:
+        detail = detail.replace(secret, "[redacted]")
+    return detail[:_ERROR_DETAIL_LIMIT]
+
+
 class Provider:
     """Cancellation closes the active HTTP request; no hidden retry extends the runtime budget."""
 
@@ -247,6 +302,40 @@ class Provider:
         """Allow tests to inject an offline transport, never credentials supplied by API users."""
         self.settings = settings
         self.transport = transport
+        # Track pooled clients per event loop so switching loops never orphans an earlier loop's client.
+        self._clients: WeakKeyDictionary[asyncio.AbstractEventLoop, httpx.AsyncClient] = WeakKeyDictionary()
+
+    @property
+    def _client(self) -> httpx.AsyncClient | None:
+        """Return the pooled client bound to the current running event loop, if any."""
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return None
+        return self._clients.get(loop)
+
+    def _get_client(self) -> httpx.AsyncClient:
+        """Reuse one pooled HTTPX client per event loop to avoid repeating TLS handshakes."""
+        loop = asyncio.get_running_loop()
+        client = self._clients.get(loop)
+        if client is not None and not client.is_closed:
+            return client
+        client = httpx.AsyncClient(transport=self.transport, follow_redirects=False)
+        self._clients[loop] = client
+        return client
+
+    async def close(self) -> None:
+        """Close this loop's pooled client and schedule cleanup on any other still-running loops."""
+        current = asyncio.get_running_loop()
+        client = self._clients.pop(current, None)
+        if client is not None and not client.is_closed:
+            await client.aclose()
+        for loop, other in list(self._clients.items()):
+            if loop.is_closed() or other.is_closed:
+                self._clients.pop(loop, None)
+            elif loop.is_running():
+                self._clients.pop(loop, None)
+                loop.call_soon_threadsafe(loop.create_task, other.aclose())
 
     async def ask(
         self,
@@ -293,12 +382,13 @@ class Provider:
         budget: Budget,
         *,
         images: list[Path] | None = None,
+        detail: str = "high",
         data: str | None = None,
     ) -> AssistantMessage:
         """Request real function calls with bounded recent conversation; never accept model tool results.
 
         ``data`` (the host's current snapshot) is sent after the window instead of inside ``system``, so the
-        system prompt and the window stay the same prefix from one turn to the next.
+        system prompt and the window stay the same prefix from one turn to the next; ``detail`` is the image detail this layer needs.
         """
         body = {
             "messages": [{"role": "system", "content": system}, *context.messages()],
@@ -316,7 +406,7 @@ class Provider:
                 "The images after this text, in order: the user's reference images when the snapshot has user_intent, one-to-one and in order with user_intent.reference_images (each entry's source and meaning say whether it came with the original request, with the current instruction, or as the answer to a numbered clarification), then the candidate frames when the snapshot lists candidate_frames: observations, not new user requirements. Interpret only the requested Sprite appearance, not application chrome or scenery.",
                 images,
             ))
-        expand_image_paths(body["messages"])
+        expand_image_paths(body["messages"], detail)
         # Trim whole old exchanges only in this request, preserving the latest exchange and image mapping.
         groups = context.groups
         dropped = context.pinned
@@ -403,26 +493,45 @@ class Provider:
             budget.record(event, **data)
 
         try:
-            async with httpx.AsyncClient(
+            client = self._get_client()
+            async with client.stream(
+                "POST",
+                base.rstrip("/") + "/chat/completions",
+                headers={"Authorization": "Bearer " + key.get_secret_value()},
+                json=body,
                 timeout=settings.model_timeout_seconds,
-                transport=self.transport,
-                follow_redirects=False,
-            ) as client:
-                async with client.stream(
-                    "POST",
-                    base.rstrip("/") + "/chat/completions",
-                    headers={"Authorization": "Bearer " + key.get_secret_value()},
-                    json=body,
-                ) as response:
-                    if response.status_code != 200:
-                        message = (
-                            f"Model endpoint returned HTTP {response.status_code}; "
-                            "check server model configuration or retry later."
-                        )
-                        if response.status_code in _RETRYABLE_STATUS:
-                            raise RetryableRequest(message)
-                        raise ModelFailure(message)
-                    return await read_completion(response, record_response)
+            ) as response:
+                if response.status_code != 200:
+                    raw = bytearray()
+                    async for chunk in response.aiter_bytes():
+                        remaining_bytes = _ERROR_BODY_READ_LIMIT - len(raw)
+                        if remaining_bytes <= 0:
+                            break
+                        raw.extend(chunk[:remaining_bytes])
+                        if len(raw) >= _ERROR_BODY_READ_LIMIT:
+                            break
+                    detail = _sanitize_error_body(bytes(raw), key.get_secret_value())
+                    budget.record(
+                        "model_http_error",
+                        phase=budget.active_phase,
+                        status_code=response.status_code,
+                        model=body.get("model"),
+                        detail=detail,
+                    )
+                    logging.getLogger("uvicorn.error").warning(
+                        "Model endpoint HTTP %s model=%s detail=%s",
+                        response.status_code,
+                        body.get("model"),
+                        detail,
+                    )
+                    message = (
+                        f"Model endpoint returned HTTP {response.status_code}; "
+                        "check server model configuration or retry later."
+                    )
+                    if response.status_code in _RETRYABLE_STATUS:
+                        raise RetryableRequest(message)
+                    raise ModelFailure(message)
+                return await read_completion(response, record_response)
         except (httpx.UnsupportedProtocol, httpx.LocalProtocolError, httpx.InvalidURL) as exc:
             raise ModelFailure("Model endpoint configuration is invalid.") from exc
         except httpx.TimeoutException as exc:
@@ -436,6 +545,8 @@ class Provider:
         except httpx.HTTPError as exc:
             raise ModelFailure("Model response could not be read.") from exc
         except StreamFailure as exc:
+            if exc.retryable:
+                raise RetryableRequest(str(exc), exc) from exc
             raise ModelFailure(str(exc)) from exc
 
     async def _request(

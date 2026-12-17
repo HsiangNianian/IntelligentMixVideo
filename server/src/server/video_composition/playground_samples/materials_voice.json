@@ -1,0 +1,231 @@
+{
+  "task_id": "254bac95-3fed-44c9-8a39-a58681d00747",
+  "status": "succeeded",
+  "data": {
+    "request": {
+      "text": "重大事件，上海瑞金医院刚刚装机的这台设备让全球医疗界集体失声，中国造出了人类历史上第一台相控阵CT机。知道这意味着什么吗？这意味着我们在医疗影像领域实现了维度碾压，不是技术代差，是物理原理的革命性突破。",
+      "title": "中国造出全球首台\n相控阵CT清晰度堪比",
+      "styleId": "596df03f-41de-4399-b820-338b0e7d4056",
+      "audioUrl": "https://oss.oemi.jdword.com/prod/temp/srt/V20261024113246002.wav",
+      "videoUrl": null,
+      "materials": [
+        {
+          "type": "video",
+          "fileUrl": "https://focus.jdword.com/feisu/assets-library/api/v1/media/b3dc1487-4358-4811-a757-11dff8333191?v=1792811513264&user_id=101175"
+        },
+        {
+          "type": "video",
+          "fileUrl": "https://focus.jdword.com/feisu/assets-library/api/v1/media/21b58046-0f50-40a3-b906-4cc6347ed8dc?v=1792811513024&user_id=101175"
+        },
+        {
+          "type": "video",
+          "fileUrl": "https://focus.jdword.com/feisu/assets-library/api/v1/media/fd9d9299-d7ff-4183-b395-66dd80cbd38f?v=1792811514523&user_id=101175"
+        },
+        {
+          "type": "video",
+          "fileUrl": "https://focus.jdword.com/feisu/assets-library/api/v1/media/476877d7-8558-488a-a7a2-c4516279b077?v=1792811457992&user_id=101175"
+        },
+        {
+          "type": "video",
+          "fileUrl": "https://focus.jdword.com/feisu/assets-library/api/v1/media/0c9d4cc5-bd7a-49e4-979a-ddd8393304ce?v=1792811458889&user_id=101175"
+        },
+        {
+          "type": "video",
+          "fileUrl": "https://focus.jdword.com/feisu/assets-library/api/v1/media/8e4e7c01-0b0a-4417-b0d6-ff69bcc3906a?v=1792811414265&user_id=101175"
+        }
+      ],
+      "packRules": {
+        "backgroundMusic": null
+      },
+      "callbackUrl": null,
+      "processRules": {
+        "videoDuration": null
+      },
+      "compositionMode": "materials_voice"
+    },
+    "duration_ms": 20440,
+    "segmentation": {
+      "title_keyword": "相控阵CT",
+      "title_keyword_en": "phased-array CT",
+      "title_en": "China builds the world's first\nphased-array CT with clarity comparable to",
+      "segments": [
+        {
+          "text": "重大事件，",
+          "level": 1,
+          "keyword": "",
+          "text_en": "A major event,",
+          "end_time": 0.96,
+          "group_id": [
+            1,
+            6
+          ],
+          "keyword_en": "",
+          "segment_id": 1,
+          "start_time": 0.2
+        },
+        {
+          "text": "上海瑞金医院",
+          "level": 2,
+          "keyword": "上海瑞金医院",
+          "text_en": "Shanghai Ruijin Hospital",
+          "end_time": 2.44,
+          "group_id": [
+            2,
+            6
+          ],
+          "keyword_en": "Shanghai Ruijin Hospital",
+          "segment_id": 2,
+          "start_time": 1.28
+        },
+        {
+          "text": "刚刚装机的这台设备",
+          "level": 2,
+          "keyword": "设备",
+          "text_en": "this device just installed",
+          "end_time": 4.16,
+          "group_id": [
+            3,
+            6
+          ],
+          "keyword_en": "device",
+          "segment_id": 3,
+          "start_time": 2.44
+        },
+        {
+          "text": "让全球医疗界集体失声，",
+          "level": 1,
+          "keyword": "",
+          "text_en": "has left the global medical community speechless,",
+          "end_time": 6.52,
+          "group_id": [
+            4,
+            6
+          ],
+          "keyword_en": "",
+          "segment_id": 4,
+          "start_time": 4.16
+        },
+        {
+          "text": "中国造出了人类历史上",
+          "level": 1,
+          "keyword": "",
+          "text_en": "China has built humanity's first",
+          "end_time": 8.9,
+          "group_id": [
+            5,
+            6
+          ],
+          "keyword_en": "",
+          "segment_id": 5,
+          "start_time": 6.96
+        },
+        {
+          "text": "第一台相控阵CT机。",
+          "level": 2,
+          "keyword": "相控阵CT机",
+          "text_en": "phased-array CT scanner.",
+          "end_time": 11.16,
+          "group_id": [
+            6,
+            6
+          ],
+          "keyword_en": "phased-array CT scanner",
+          "segment_id": 6,
+          "start_time": 8.9
+        },
+        {
+          "text": "知道这意味着什么吗？",
+          "level": 1,
+          "keyword": "",
+          "text_en": "Do you know what this means?",
+          "end_time": 12.72,
+          "group_id": [
+            1,
+            1
+          ],
+          "keyword_en": "",
+          "segment_id": 7,
+          "start_time": 11.36
+        },
+        {
+          "text": "这意味着我们",
+          "level": 1,
+          "keyword": "",
+          "text_en": "It means that we",
+          "end_time": 14.064,
+          "group_id": [
+            1,
+            5
+          ],
+          "keyword_en": "",
+          "segment_id": 8,
+          "start_time": 13.04
+        },
+        {
+          "text": "在医疗影像领域",
+          "level": 1,
+          "keyword": "",
+          "text_en": "in the field of medical imaging",
+          "end_time": 15.582,
+          "group_id": [
+            2,
+            5
+          ],
+          "keyword_en": "",
+          "segment_id": 9,
+          "start_time": 14.064
+        },
+        {
+          "text": "实现了维度碾压，",
+          "level": 1,
+          "keyword": "",
+          "text_en": "have achieved a dimensional crushing victory,",
+          "end_time": 17.04,
+          "group_id": [
+            3,
+            5
+          ],
+          "keyword_en": "",
+          "segment_id": 10,
+          "start_time": 15.582
+        },
+        {
+          "text": "不是技术代差，",
+          "level": 1,
+          "keyword": "",
+          "text_en": "not a generational technology gap,",
+          "end_time": 18.2,
+          "group_id": [
+            4,
+            5
+          ],
+          "keyword_en": "",
+          "segment_id": 11,
+          "start_time": 17.28
+        },
+        {
+          "text": "是物理原理的革命性突破。",
+          "level": 1,
+          "keyword": "",
+          "text_en": "but a revolutionary breakthrough in physical principles.",
+          "end_time": 20.44,
+          "group_id": [
+            5,
+            5
+          ],
+          "keyword_en": "",
+          "segment_id": 12,
+          "start_time": 18.44
+        }
+      ]
+    },
+    "material_durations": [
+      3.1,
+      2.633333,
+      4.1,
+      3.1,
+      4.0,
+      4.4
+    ]
+  }
+}

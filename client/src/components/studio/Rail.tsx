@@ -1,12 +1,6 @@
-/**
- * 左侧导航栏：72px 宽的竖向导航，图标下方始终显示文字，给编辑页留出最多的横向空间。
- * 图标默认线性，选中时换成双色并染上强调色，强调色底在项目之间滑动；
- * 正在编辑的模板有未保存修改时，「模板编辑」图标上显示呼吸圆点。底部是主题切换、设置入口与客户端版本号。
- */
-import { motion } from "motion/react";
+/** 主页侧栏：宽屏显示图标与文字，窄屏收紧；保留草稿提示与主题切换。 */
 import { cn } from "@/lib/utils";
 import { Icon, type IconName } from "./icons";
-import { LogoMark } from "./Logo";
 import { PulseDot, Tooltip } from "./ui";
 import { ThemeToggle } from "@/components/ThemeToggle";
 
@@ -22,65 +16,35 @@ const items: { page: Page; label: string; icon: IconName }[] = [
 ];
 
 interface RailProps {
-  page: Page;
   onNavigate: (page: Page) => void;
-  onSettings: () => void;
-  /** 当前打开的模板名称；没有打开时为 null。 */
   editing: string | null;
   dirty: boolean;
   version: string;
-  /** 开场播放期间隐藏标志，开场结束时由开场里的标志飞到这里交接。 */
-  logoHidden?: boolean;
 }
 
-/** 导航栏本体；选中项用 aria-current 标记，「模板编辑」的悬停提示补充当前模板与保存状态。 */
-export function Rail({ page, onNavigate, onSettings, editing, dirty, version, logoHidden }: RailProps) {
+/** 侧栏仅在主页挂载，切换工作区由外层页面处理。 */
+export function Rail({ onNavigate, editing, dirty, version }: RailProps) {
   return (
-    <nav aria-label="主导航" className="flex h-dvh w-[72px] shrink-0 flex-col items-center border-r border-line bg-rail pb-3 pt-4">
-      <Tooltip label="IntelligentMixVideo" side="right">
-        <span data-splash-target className={cn("mb-6 flex size-10 items-center justify-center", logoHidden && "opacity-0")}>
-          <LogoMark className="size-8 drop-shadow-[0_2px_6px_color-mix(in_oklch,var(--color-brand-to)_35%,transparent)]" />
-        </span>
-      </Tooltip>
-      <ul className="flex w-full flex-col gap-2 px-2">
+    <nav aria-label="主导航" className="@container/rail paper-surface flex h-full w-[76px] shrink-0 flex-col border-r border-line bg-rail px-2 py-5 xl:w-52 xl:px-5">
+      <ul className="flex flex-col gap-3">
         {items.map(({ page: target, label, icon }) => {
-          const active = page === target;
-          const showDot = target === "editor" && editing !== null && dirty;
+          const active = target === "home";
           const item = (
-            <button
-              type="button"
-              aria-current={active ? "page" : undefined}
-              onClick={() => onNavigate(target)}
-              className="group flex w-full flex-col items-center gap-1 rounded-xl py-1.5 focus-visible:outline-offset-0"
-            >
-              <span className={cn("relative flex h-8 w-12 items-center justify-center rounded-full transition-colors duration-150", active ? "text-brand" : "text-fg-subtle group-hover:bg-raised group-hover:text-fg")}>
-                {active && <motion.span layoutId="rail-pill" transition={{ type: "spring", stiffness: 500, damping: 38 }} className="absolute inset-0 rounded-full bg-brand/12" />}
-                <Icon name={icon} variant={active ? "duotone" : "linear"} className="relative size-[21px]" />
-                {showDot && <PulseDot className="absolute right-2 top-0.5 text-warning ring-2 ring-rail" />}
+            <button type="button" aria-label={label} aria-current={active ? "page" : undefined} onClick={() => onNavigate(target)}
+              className={cn("group relative flex min-h-12 w-full flex-col items-center justify-center gap-1 border-l-2 py-2 transition-colors @min-[110px]/rail:flex-row @min-[110px]/rail:justify-start @min-[110px]/rail:gap-3 @min-[110px]/rail:px-3", active ? "border-fg bg-fg/5 text-fg" : "border-transparent text-fg-muted hover:bg-fg/5 hover:text-fg")}>
+              <span className="relative shrink-0">
+                <Icon name={icon} className="size-5" />
+                {target === "editor" && editing !== null && dirty && <PulseDot className="absolute -right-1 -top-1 text-warning ring-2 ring-rail" />}
               </span>
-              <span className={cn("text-[11px] leading-none transition-colors", active ? "font-medium text-fg" : "text-fg-subtle group-hover:text-fg-muted")}>{label}</span>
+              <span className="font-serif text-[10px] @min-[110px]/rail:text-[13px]">{label}</span>
             </button>
           );
-          return (
-            <li key={target}>
-              {target === "editor" ? (
-                <Tooltip side="right" label={editing ? `正在编辑「${editing}」${dirty ? " · 有未保存的修改" : ""}` : "还没有打开模板"}>
-                  {item}
-                </Tooltip>
-              ) : item}
-            </li>
-          );
+          return <li key={target}>{target === "editor" ? <Tooltip side="right" label={editing ? `正在编辑「${editing}」${dirty ? " · 有未保存的修改" : ""}` : "还没有打开模板"}>{item}</Tooltip> : item}</li>;
         })}
       </ul>
-      <div className="mt-auto flex w-full flex-col items-center gap-2 px-2">
+      <div className="mt-auto flex flex-col items-center gap-3 border-t border-line pt-4">
         <ThemeToggle />
-        <button type="button" aria-haspopup="dialog" onClick={onSettings} className="group flex w-full flex-col items-center gap-1 rounded-xl py-1.5">
-          <span className="flex h-8 w-12 items-center justify-center rounded-full text-fg-subtle transition-colors group-hover:bg-raised group-hover:text-fg">
-            <Icon name="settings" className="size-[21px]" />
-          </span>
-          <span className="text-[11px] leading-none text-fg-subtle group-hover:text-fg-muted">设置</span>
-        </button>
-        <span className="font-mono text-[10px] text-fg-subtle/70">v{version}</span>
+        <span className="font-mono text-[10px] text-fg-subtle">v{version}</span>
       </div>
     </nav>
   );

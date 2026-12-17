@@ -107,7 +107,7 @@ test("新模板固定包含标题和字幕", () => {
   const preview = buildTimeline(empty, catalog);
   expect(preview.SubtitleTracks).toHaveLength(2);
   expect(preview.EffectTracks).toEqual([]);
-  expect(buildPreviewRows(preview)).toHaveLength(6);
+  expect(buildPreviewRows(preview)).toHaveLength(4);
   const added = addTrack(empty, vfx, "title");
   expect(added.draft.tracks?.map((track) => track.target)).toEqual(["title", "subtitle", "vfx"]);
   const restored = JSON.parse(JSON.stringify(added.draft));
@@ -239,7 +239,7 @@ test("视频保持三个来源的固定顺序", () => {
   expect(resolveTemplate(draft, previewContext(sampleMedia)).duration).toBe(30);
   expect(draft.tracks!.slice(0, 2)).toEqual(original.tracks);
   expect(timeline.SubtitleTracks.flatMap((track) => track.SubtitleTrackClips).map((clip) => clip.TimelineOut)).toEqual([30, 30]);
-  expect(buildPreviewRows(timeline).filter((row) => row.actions[0].effectId === "video")).toHaveLength(3);
+  expect(buildPreviewRows(timeline).filter((row) => row.actions[0].effectId === "video").map((row) => row.actions.length)).toEqual([3]);
   const selected = draft.tracks!.find((track) => track.id === added.id)!;
   const edited = updateTrack(draft, added.id, { ...trackDraft(draft, selected), transition_duration_seconds: 0.9707 });
   expect(resolveTemplate(edited, previewContext(sampleMedia)).duration).toBe(30);
@@ -307,7 +307,7 @@ test("图层顺序固定且 VFX 唯一", () => {
   expect(replaced.draft.tracks.filter((track) => track.target === "vfx")).toHaveLength(1);
   const transition = catalog.find((asset) => asset.id === "transition/normal/angular")!;
   const rows = buildPreviewRows(buildTimeline(addTrack(replaced.draft, transition, "title").draft, catalog));
-  expect(rows.map((row) => row.actions[0].effectId)).toEqual(["title", "subtitle", "transition", "vfx", "filter", "video", "video", "video"]);
+  expect(rows.map((row) => row.actions[0].effectId)).toEqual(["title", "subtitle", "transition", "vfx", "filter", "video"]);
   expect(rows.filter((row) => row.actions[0].effectId !== "video").every((row) => !row.actions[0].movable && !row.actions[0].flexible)).toBe(true);
 });
 

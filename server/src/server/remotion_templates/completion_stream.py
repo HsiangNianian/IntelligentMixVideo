@@ -9,6 +9,11 @@ import httpx
 class StreamFailure(RuntimeError):
     """A transport-level stream failure stops the task without exposing partial model output."""
 
+    def __init__(self, message: str, *, retryable: bool = False) -> None:
+        """Mark transient gateway drops that produced no partial output as safe to retry."""
+        super().__init__(message)
+        self.retryable = retryable
+
 
 class Completion:
     """Collect one choice and indexed tool fragments while retaining only the latest usage receipt."""
@@ -104,7 +109,8 @@ class Completion:
         """Return a complete message only after [DONE]; caller still validates finish reason and schemas."""
         if self.finish is None:
             raise StreamFailure(
-                "Model stream ended without a finish reason; no partial output was accepted."
+                "Model stream ended without a finish reason; no partial output was accepted.",
+                retryable=True,
             )
         if self.role != "assistant":
             raise ValueError("Stream is missing the assistant role")

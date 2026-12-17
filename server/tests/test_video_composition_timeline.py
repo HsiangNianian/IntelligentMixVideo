@@ -4,7 +4,9 @@ import json
 from copy import deepcopy
 
 import pytest
+from pydantic import ValidationError
 from server.template.schema import EffectTemplateEditor, TemplateSave, effect_catalog
+from server.video_composition.schema import MatchedSegment
 from server.video_composition.timeline import build_timeline, format_subtitle_keyword
 
 from .conftest import SPRITE_ID, remotion_track, template_track
@@ -350,6 +352,38 @@ def test_material_coverage_preserves_avatar_source_and_url(composition_case, kin
         assert material["Type"] == "Image" and material["Duration"] == 2
         assert "Out" not in material
         assert len(material["Effects"]) == 1
+
+
+def test_material_playback_interval_covers_following_unmatched_segment(composition_case):
+    """素材服务的播放区间覆盖其后未命中片段，数字人只填区间外；字幕仍用切片时间。"""
+    url, avatar = "https://media.example.test/a.mp4", composition_case["request"]["videoUrl"]
+    composition_case["matches"][0].update(matched_candidate_url=url, matched_candidate_type="video",
+                                          matched_candidate_start_time=1, matched_candidate_end_time=6.5)
+    timeline, _ = build_timeline(**composition_case)
+    clips = timeline["VideoTracks"][0]["VideoTrackClips"]
+    assert [(clip["MediaURL"], clip["TimelineIn"], clip["TimelineOut"], clip["In"], clip["Out"]) for clip in clips] == [
+        (avatar, 0, 1, 0, 1), (url, 1, 6.5, 0, 5.5), (avatar, 6.5, 8, 6.5, 8)]
+    _, subtitles, _ = [track["SubtitleTrackClips"] for track in timeline["SubtitleTracks"]]
+    assert [(clip["TimelineIn"], clip["TimelineOut"]) for clip in subtitles] == [(1, 3), (4, 6)]
+
+
+def test_material_playback_intervals_trim_overlap_and_tail(composition_case):
+    """后一素材的区间从前一素材终点开始，并截在成片总长内。"""
+    for match, (url, start, end) in zip(composition_case["matches"], [("https://media.example.test/a.mp4", 1, 5),
+                                                                      ("https://media.example.test/b.mp4", 4, 9)]):
+        match.update(matched_candidate_url=url, matched_candidate_type="video",
+                     matched_candidate_start_time=start, matched_candidate_end_time=end)
+    clips = build_timeline(**composition_case)[0]["VideoTracks"][0]["VideoTrackClips"]
+    assert [(clip["TimelineIn"], clip["TimelineOut"]) for clip in clips] == [(0, 1), (1, 5), (5, 8)]
+
+
+@pytest.mark.parametrize("start,end", [(1, None), (None, 2), (2, 2), (3, 2)])
+def test_material_playback_interval_must_be_paired_and_ordered(start, end):
+    """播放区间缺一端或终点不晚于起点时拒绝回执。"""
+    with pytest.raises(ValidationError):
+        MatchedSegment(segment_id=1, text="甲", start_time=1, end_time=2,
+                       matched_candidate_url="https://media.example.test/a.mp4", matched_candidate_type="video",
+                       matched_candidate_start_time=start, matched_candidate_end_time=end)
 
 
 @pytest.mark.parametrize("enabled,volume", [(False, 0.1), (True, 0), (True, 0.1), (True, 1)])

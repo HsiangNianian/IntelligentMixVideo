@@ -106,3 +106,63 @@ def test_a_lost_lease_fences_the_runtime_and_close_releases_it(stores, monkeypat
 
     asyncio.run(scenario())
     assert second.renew_lease() is True
+
+
+def test_close_stops_active_job_as_interrupted_before_closing_shared_provider(stores):
+    """关闭期间若有活动任务正使用共享 Provider，先取消并等待任务以 interrupted 结束，再关闭连接池并释放租约，不能把任务误记为 failed。"""
+    import httpx
+    from pydantic import SecretStr
+    from server.remotion_templates.harness import Harness
+    from server.remotion_templates.provider import Provider
+    from server.remotion_templates.renderer import Renderer
+
+    first, second = stores
+    events: list[str] = []
+    started: asyncio.Event | None = None
+
+    class BlockingStream(httpx.AsyncByteStream):
+        """Hold an in-flight model stream open until task cancellation closes it."""
+
+        async def __aiter__(self):
+            """Signal that the request is in flight, then wait until cancelled."""
+            assert started is not None
+            started.set()
+            try:
+                await asyncio.Future()
+            except asyncio.CancelledError:
+                events.append("request_cancelled")
+                raise
+            yield b""
+
+    settings = Settings(_env_file=None, actor_model="offline", actor_api_key=SecretStr("PRIVATE_KEY"))
+    provider = Provider(settings, transport=httpx.MockTransport(
+        lambda _request: httpx.Response(200, stream=BlockingStream(), headers={"content-type": "text/event-stream"})
+    ))
+    original_close = provider.close
+
+    async def tracked_close():
+        """Record when the shared provider is closed relative to active job cancellation."""
+        events.append("provider_closed")
+        await original_close()
+
+    provider.close = tracked_close
+    runtime = Runtime(first, Harness(provider, Renderer(settings)), settings)
+    runtime.initialize()
+    _work, job = first.create(GenerateTemplateRequest(description="关闭中的任务"), DEVICE)
+
+    async def scenario():
+        """Start the worker, wait until the shared provider is in flight, then close the runtime."""
+        nonlocal started
+        started = asyncio.Event()
+        runtime.notify()
+        await asyncio.wait_for(started.wait(), timeout=5)
+        client = provider._client
+        assert client is not None and not client.is_closed
+        await runtime.close()
+        assert client.is_closed and provider._client is None
+
+    asyncio.run(scenario())
+    assert first.job(job.id).status == "interrupted"
+    assert events == ["request_cancelled", "provider_closed"]
+    second.acquire_lease()
+    assert second.renew_lease() is True

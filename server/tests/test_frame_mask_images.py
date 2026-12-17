@@ -63,6 +63,20 @@ def test_upload_still_image_and_read(client, image_store, format):
         assert image.getpixel((20, 20))[3] == (255 if format == "JPEG" else 128)
 
 
+@pytest.mark.parametrize("origin", [None, "https://untrusted.test", "http://localhost:52182", "http://localhost:52183"])
+def test_mask_image_cache_varies_by_origin(client, image_store, origin):
+    """每份 PNG 缓存都区分来源，只有允许的桌面来源可跨域读取。"""
+    image_id = images.save_image(picture())
+    response = client.get(f"/template/frame-mask-images/{image_id}", headers={"Origin": origin} if origin else {})
+    assert response.status_code == 200 and response.content == image_store[image_id]
+    assert response.headers.get("vary") == "Origin"
+    assert "immutable" in response.headers["cache-control"]
+    if origin and origin.startswith("http://localhost:"):
+        assert response.headers["access-control-allow-origin"] == origin
+    else:
+        assert "access-control-allow-origin" not in response.headers
+
+
 def test_upload_limits_animation_invalid_and_storage_failure(client, image_store, monkeypatch):
     """超限、损坏和动图不写存储；存储故障返回 503 而不是成功引用。"""
     monkeypatch.setattr(images, "MAX_IMAGE_BYTES", 512)

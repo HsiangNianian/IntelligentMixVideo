@@ -90,6 +90,7 @@ export function SpriteCatalog({ catalog, placed, onAdd }: { catalog: Catalog; pl
       {catalog.assets && !catalog.assets.length && <p role="status" className="text-[11px] text-muted-foreground">还没有资产，请在字效工作区预览成功版本后点击右上角「保存资产」。</p>}
       {!!catalog.assets?.length && shown && (
         <AssetBrowser
+          previewOnly={category === "title" || category === "subtitle" || category === "bilingual"}
           categories={CATEGORIES.map((item) => ({ value: item.id, label: item.label, count: catalog.assets!.filter((asset) => categoryOf(asset) === item.id).length }))}
           category={category}
           onCategory={(value) => setChosen(value as CategoryId)}
@@ -106,14 +107,13 @@ export function SpriteCatalog({ catalog, placed, onAdd }: { catalog: Catalog; pl
               name: asset.name,
               label: `添加 AI 资产：${asset.name}`,
               cover: (active) => <SpriteCover asset={asset} active={active} />,
-              coverClassName: "h-auto",
               onSelect: () => onAdd(asset),
-              // 禁用的按钮不触发悬停提示，原因以卡片下方文字说明。
+              // 在用资产的删除按钮保留读屏说明，悬停在禁用按钮外层时也能看到原因。
               actions: <>
                 <Hint label="重命名资产"><Button type="button" variant="secondary" size="icon" className="size-6" aria-label={`重命名 AI 资产：${asset.name}`} onClick={() => { setRenaming(asset); setNewName(asset.name); setNewTextCategory(textCategoryOf(asset)); setRenameError(""); }}><Pencil className="size-3.5" aria-hidden="true" /></Button></Hint>
-                <Hint label="删除资产" disabled={inUse}><Button type="button" variant="secondary" size="icon" className="size-6" disabled={inUse} aria-describedby={inUse ? `sprite-in-use-${asset.id}` : undefined} aria-label={`删除 AI 资产：${asset.name}`} onClick={() => { setDeleting(asset); setRemoveError(""); }}><Trash2 className="size-3.5" aria-hidden="true" /></Button></Hint>
+                <Hint label={inUse ? "当前模板正在使用，移除片段后才能删除" : "删除资产"}><span className="inline-flex"><Button type="button" variant="secondary" size="icon" className="size-6" disabled={inUse} aria-describedby={inUse ? `sprite-in-use-${asset.id}` : undefined} aria-label={`删除 AI 资产：${asset.name}`} onClick={() => { setDeleting(asset); setRemoveError(""); }}><Trash2 className="size-3.5" aria-hidden="true" /></Button></span></Hint>
               </>,
-              // 画布规格必须一致才能叠加，所以每张卡片都标出预览长度与画布；双语字效额外标明中英两行。
+              // 列表标出画布规格，纯预览卡片只保留辅助说明。
               note: <span className="block px-1 pt-1 text-[10px] tabular-nums text-muted-foreground">预览 {Number(asset.seconds.toFixed(1))} 秒 · {asset.width}×{asset.height} @ {asset.fps} FPS{asset.bilingual && <span className="block">{asset.lines === 4 ? "双栏双语：上下两组，每组中文与英文" : "双语字效：上栏中文、下栏英文"}</span>}{inUse && <span id={`sprite-in-use-${asset.id}`} className="block">当前模板正在使用，移除片段后才能删除</span>}</span>,
             };
           }}
@@ -126,7 +126,7 @@ export function SpriteCatalog({ catalog, placed, onAdd }: { catalog: Catalog; pl
           <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void rename(); }}>
             <div className="space-y-2">
               <Label htmlFor={`${renameId}-name`}>资产名称</Label>
-              <Input id={`${renameId}-name`} required maxLength={100} value={newName} disabled={saving} onChange={(event) => { setNewName(event.target.value); setRenameError(""); }} />
+              <Input data-update-draft={renaming && (newName !== renaming.name || newTextCategory !== textCategoryOf(renaming)) ? `AI 资产 · ${renaming.name}` : undefined} id={`${renameId}-name`} required maxLength={100} value={newName} disabled={saving} onChange={(event) => { setNewName(event.target.value); setRenameError(""); }} />
             </div>
             {renaming?.bilingual && <p className="text-sm text-muted-foreground">字效分类：双语字效，由资产的中英双语内容自动识别。</p>}
             {renaming?.kind === SpriteKind.TEXT && !renaming.bilingual && <div className="space-y-2">
@@ -151,14 +151,15 @@ export function SpriteCatalog({ catalog, placed, onAdd }: { catalog: Catalog; pl
   );
 }
 
-/** 右侧片段列表：显示名称、时间与是否改过参数，点选打开参数设置，可移除。资产已不可用时提示先移除，否则服务端会拒绝保存。 */
-export function SpriteClips({ clips, catalog, duration, hidden, selected, onSelect, onRemove }: {
+/** 右侧片段列表：显示名称、时间与是否改过参数，点选打开参数设置。资产已不可用时提示先移除，否则服务端会拒绝保存。 */
+export function SpriteClips({ clips, catalog, duration, hidden, selected, onSelect }: {
   clips: RemotionClip[]; catalog: Catalog; duration: number | undefined;
   /** 所作用文字在当前预览中不显示的字效，与文字一起标为未应用。 */
   hidden?: ReadonlySet<string>;
-  selected: string | null; onSelect: (id: string) => void; onRemove: (id: string) => void;
+  selected: string | null; onSelect: (id: string) => void;
 }) {
   const { assets } = catalog;
+  if (!clips.length && !catalog.error) return null;
   return (
     <section aria-label="已添加 AI 资产" className="space-y-2 border-b p-4">
       <div className="flex items-center justify-between"><h2 className="text-[13px] font-semibold">AI 资产</h2><span className="text-[11px] tabular-nums text-muted-foreground">{clips.length}</span></div>
@@ -173,9 +174,8 @@ export function SpriteClips({ clips, catalog, duration, hidden, selected, onSele
           const edited = Object.keys(clip.parameters).length + Object.keys(clip.transform).length > 0;
           const slot = clipSlot(clip, asset);
           const place = slot === "title" || slot === "subtitle" ? `${clip.language === "en" ? slot === "title" ? "英文标题" : "英文字幕" : `${textRoles[slot]}${asset?.bilingual ? "（中英双语）" : ""}`}字效` : slot === "transition" ? `镜头转场 ${clip.transition_boundary ?? ""}`.trim() : slot ? effectTargets[slot] : asset ? "未选择作用对象" : "";
-          return <li key={clip.id} aria-label={`AI 资产：${name}`} className={cn("flex items-center justify-between gap-2 rounded-md border px-2 py-1.5", selected === clip.id && "border-primary ring-1 ring-primary/20")}>
-            <button type="button" className="min-w-0 flex-1 text-left" aria-pressed={selected === clip.id} aria-label={`设置 AI 资产：${name}`} onClick={() => onSelect(clip.id)}><span className="block truncate text-[12px] font-medium">{name}</span><span className="block text-[11px] tabular-nums text-muted-foreground">{place && `${place} · `}{timing}{edited && " · 已调整参数"}{assets && !asset && " · 资产已不可用，保存前请移除"}</span></button>
-            <Button type="button" variant="ghost" size="icon" className="size-6" aria-label={`移除 AI 资产：${name}`} onClick={() => onRemove(clip.id)}><Trash2 className="size-3.5" aria-hidden="true" /></Button>
+          return <li key={clip.id} aria-label={`AI 资产：${name}`} className={cn("rounded-md border", selected === clip.id && "border-primary ring-1 ring-primary/20")}>
+            <button type="button" className="block w-full min-w-0 px-2 py-1.5 text-left" aria-pressed={selected === clip.id} aria-label={`设置 AI 资产：${name}`} onClick={() => onSelect(clip.id)}><span className="block truncate text-[12px] font-medium">{name}</span><span className="block text-[11px] tabular-nums text-muted-foreground">{place && `${place} · `}{timing}{edited && " · 已调整参数"}{assets && !asset && " · 资产已不可用，保存前请移除"}</span></button>
           </li>;
         })}
       </ul>

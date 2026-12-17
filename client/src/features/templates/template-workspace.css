@@ -1,37 +1,60 @@
-/* 模板编辑工作区：三栏填满可用区域，各栏独立滚动，对象按类别使用低饱和标记色。 */
+/* 模板编辑工作区：桌面上素材贯穿左侧，预览、参数和时间轴分别占用可独立滚动的面板。 */
 .template-workspace {
   color: var(--foreground);
 }
+form.template-workspace {
+  background: var(--color-sunken);
+  padding: 0 7px 7px;
+}
+.template-workspace-assets,
+.template-workspace-inspector,
+.template-workspace-canvas,
+.template-workspace-tracks {
+  border-radius: 7px;
+  background: var(--card);
+}
+/* 横向分隔线中央显示拖动提示，整条分隔线均可调整高度。 */
+.template-workspace .template-workspace-handle { border: 0; background: transparent; }
+.template-workspace-handle[aria-orientation="vertical"] { width: 7px; }
+.template-workspace-handle[aria-orientation="horizontal"] { height: 7px; width: 100%; }
+.template-workspace-handle[aria-orientation="horizontal"]::before { content: ""; width: 40px; height: 3px; border-radius: 2px; background: var(--scrollbar); }
+.template-workspace-handle:hover,
+.template-workspace-handle:focus-visible { background: color-mix(in oklch, var(--primary) 24%, transparent); }
+.template-workspace-save { background: var(--color-creation-blue); color: var(--color-white); }
+.template-workspace-save:hover { background: color-mix(in oklch, var(--color-creation-blue) 90%, var(--color-black)); }
 
-@media (min-width: 1280px) {
-  .template-workspace { height: 100dvh; }
+/* 可用高度由编辑区分配；预览随容器等比缩放，封面截图与全屏使用自己的尺寸。 */
+@media (min-width: 1024px) {
   .template-workspace > fieldset { display: flex; height: 100%; min-height: 0; flex-direction: column; }
   .template-workspace-header { flex-shrink: 0; }
   .template-workspace-columns { flex: 1; min-height: 0; }
+  /* 额外轨道超出面板时从底部滚动，缩小时保留视频行，空间充足时内容仍靠上。 */
+  .template-workspace-tracks { display: flex; flex-direction: column-reverse; height: 100%; overflow: auto; }
+  .template-workspace-tracks > .template-preview-timeline { flex: none; margin-bottom: auto; }
+  /* 矮窗口优先保留画面；控件和降级提示放不下时仅预览面板滚动。 */
+  .template-workspace-canvas .template-preview-stage { height: 100%; overflow-y: auto; }
+  .template-workspace-canvas .template-preview-monitor { min-height: min(100%, 128px); flex: 1; container-type: size; }
+  .template-workspace-canvas .template-preview-monitor > .template-preview-canvas:not(:fullscreen, [data-capturing]) {
+    width: min(100cqw, calc(100cqh * var(--preview-ratio)));
+    max-width: none !important;
+    border-radius: 0;
+  }
 }
 
-/* 顶栏与三栏分界保持轻量：资产与参数为面板层，画布为监视器层，各栏独立滚动。 */
-.template-workspace-header { background: var(--card); }
-.template-workspace-mark { color: var(--primary-foreground); background: linear-gradient(135deg, var(--primary), color-mix(in oklch, var(--primary) 55%, transparent)); }
-.template-workspace-assets,
-.template-workspace-inspector { background: var(--card); }
-.template-workspace-canvas { background: var(--background); }
-.template-workspace-handle { width: 1px; border: 0; background: var(--color-surface); }
-.template-workspace-handle:hover,
-.template-workspace-handle:focus-visible { background: color-mix(in oklch, var(--primary) 30%, transparent); }
-.template-workspace-handle > div { color: var(--muted-foreground); border-color: var(--border); background: var(--muted); }
-
-/* 窄屏覆盖分栏库的内联排列与高度限制，保持原组件和 DOM 节点。 */
-.template-workspace-columns[data-layout="narrow"] { display: grid !important; grid-template-columns: minmax(0, 1fr); }
-.template-workspace-columns[data-layout="narrow"] > .template-workspace-handle { display: none; }
-.template-workspace-columns[data-layout="narrow"] > [data-panel],
-.template-workspace-columns[data-layout="narrow"] > [data-panel] > div { max-height: none !important; }
-.template-workspace-columns[data-layout="narrow"] > [data-panel] > div { overflow: visible !important; }
-.template-workspace-columns[data-layout="narrow"] > [data-panel] > div > :is(aside, main) { height: auto; }
-.template-workspace-columns[data-layout="narrow"] > [data-workspace-panel="canvas"] { order: 1; }
-.template-workspace-columns[data-layout="narrow"] > [data-workspace-panel="assets"] { order: 2; }
-.template-workspace-columns[data-layout="narrow"] > [data-workspace-panel="inspector"] { order: 3; }
-.template-workspace-columns[data-layout="narrow"] .template-workspace-inspector { border-top: 1px solid var(--border); }
+/* 窄屏只重排面板，不卸载输入框、预览或时间轴。 */
+@media (max-width: 1023.98px) {
+  .template-workspace-columns { height: auto !important; display: grid !important; grid-template-columns: minmax(0, 1fr); gap: 7px; }
+  .template-workspace-columns > .template-workspace-handle { display: none; }
+  .template-workspace-columns > [data-panel],
+  .template-workspace-columns > [data-panel] > div { max-height: none !important; overflow: visible !important; }
+  .template-workspace-columns > [data-panel] > div > :is(aside, main) { height: auto; }
+  .template-workspace-columns > [data-workspace-panel="editing"] { order: -1; }
+  .template-workspace-columns [data-workspace-panel="monitor"],
+  .template-workspace-columns [data-workspace-panel="monitor"] > div,
+  .template-workspace-columns [data-workspace-panel="monitor"] .template-workspace-columns,
+  .template-workspace-columns [data-workspace-panel="monitor"] [data-panel] { display: contents !important; }
+  .template-workspace-columns > [data-workspace-panel="timeline"] { grid-row: 2; }
+}
 
 /* 可操作的设置页签、资产分类和特效卡片使用手型指针。 */
 .template-workspace :is([role="tab"], .template-category-pill, .template-asset-card):not(:disabled) { cursor: pointer; }
@@ -93,40 +116,59 @@
 .template-workspace button:hover > .template-transition-card { border-color: color-mix(in oklch, var(--foreground) 25%, transparent); }
 .template-workspace .template-transition-swatch { background: linear-gradient(90deg, oklch(0.5 0.1 260) 0 49%, oklch(0.72 0.12 50) 49% 100%); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 8%); }
 
-/* 预览为黑色监视器画面，控制栏使用强调色播放按钮与进度条；全屏时画布撑满屏幕，画面框（播放器与 AI 资产叠加层）按视频比例居中。 */
-.template-workspace .template-preview-stage { border-color: var(--border); }
+/* 预览为黑色监视器画面，控制栏使用进度条和播放按钮；全屏时画布撑满屏幕，画面框（播放器与 AI 资产叠加层）按视频比例居中。 */
+.template-workspace .template-preview-monitor { background: var(--card); border-radius: 7px; }
 .template-workspace .template-preview-canvas { background: #000; box-shadow: var(--shadow-pop); }
 .template-workspace .template-preview-canvas:fullscreen { display: flex; width: 100vw; height: 100vh; max-width: none !important; align-items: center; justify-content: center; aspect-ratio: auto !important; border-radius: 0; }
 .template-workspace .template-preview-canvas:fullscreen .template-preview-frame { position: relative; width: min(100vw, calc(100vh * var(--preview-ratio))); height: min(100vh, calc(100vw / var(--preview-ratio))); }
 .template-workspace .template-preview-fullscreen { color: #fff; border: 1px solid rgb(255 255 255 / 25%); background: rgb(0 0 0 / 55%); }
 .template-workspace .template-preview-fullscreen:hover { color: #fff; background: rgb(0 0 0 / 80%); }
-.template-workspace .template-live-dot { background: var(--success); box-shadow: 0 0 0 3px color-mix(in oklch, var(--success) 22%, transparent); }
 .template-workspace .template-preview-controls { color: var(--foreground); }
-.template-workspace .template-preview-controls .template-preview-play { color: var(--primary-foreground); background: var(--primary); }
-.template-workspace .template-preview-controls .template-preview-play:hover { background: color-mix(in oklch, var(--primary) 82%, var(--background)); }
-.template-workspace .template-preview-controls :is(.template-preview-restart, .template-master-video-trigger) { color: var(--muted-foreground); }
-.template-workspace .template-preview-controls :is(.template-preview-restart, .template-master-video-trigger):hover { color: var(--foreground); background: var(--accent); }
+.template-workspace .template-preview-controls .template-master-video-trigger { color: var(--muted-foreground); }
+.template-workspace .template-preview-controls .template-master-video-trigger:hover { color: var(--foreground); background: var(--accent); }
 .template-workspace .template-preview-controls button[data-variant="outline"] { color: var(--foreground); border-color: var(--input); background: transparent; }
 .template-workspace .template-preview-controls button[data-variant="outline"]:hover { background: var(--accent); }
 .template-workspace .template-preview-progress { height: 4px; border-radius: 999px; appearance: none; background: linear-gradient(90deg, var(--primary) var(--preview-progress), var(--scrollbar) var(--preview-progress)); cursor: pointer; }
 .template-workspace .template-preview-progress::-webkit-slider-thumb { width: 12px; height: 12px; border: 2px solid var(--background); border-radius: 50%; appearance: none; background: var(--primary); box-shadow: 0 1px 4px rgb(0 0 0 / 40%); }
 .template-workspace .template-preview-progress::-moz-range-thumb { width: 9px; height: 9px; border: 2px solid var(--background); border-radius: 50%; background: var(--primary); box-shadow: 0 1px 4px rgb(0 0 0 / 40%); }
 .template-workspace .template-preview-progress:disabled { cursor: default; opacity: .45; }
-.template-workspace .template-preview-timeline { background: var(--color-surface); }
-.template-workspace .template-timeline-mark { color: var(--primary); background: color-mix(in oklch, var(--primary) 14%, transparent); }
 
-/* 来源页签与工作台点阵背景；实际 SDK 画布和时间轴仍由业务组件驱动。 */
-.studio-source-tab { padding: 8px 12px; border-radius: 8px; font-size: 13px; color: var(--color-fg-muted); }
-.studio-source-tab[aria-selected="true"] { background: var(--color-raised); color: var(--color-fg); font-weight: 600; }
-.template-workspace .template-preview-stage { background-color: var(--color-canvas); background-image: radial-gradient(var(--color-line-strong) 1px, transparent 1px); background-size: 18px 18px; }
-.template-workspace .template-preview-controls { margin-top: 16px; padding: 10px; border: 1px solid var(--border); border-radius: 12px; background: var(--color-surface); }
-.template-workspace .template-category-pill { height: 32px; border-radius: 8px; font-size: 12px; }
+/* 来源页签与纸面工作台；实际 SDK 画布和时间轴仍由业务组件驱动，不加装饰纹理。 */
+.studio-source-tab { padding: 8px 9px; border-bottom: 1px solid transparent; font-size: 13px; color: var(--color-fg-muted); }
+.studio-source-tab[aria-selected="true"] { border-bottom-color: var(--color-fg); color: var(--color-fg); }
+.template-workspace .template-category-pill { height: 28px; border-radius: 6px; font-size: 10px; }
 .template-workspace .template-category-pill[data-state="on"] { color: var(--color-brand); border-color: color-mix(in oklch, var(--color-brand) 25%, transparent); background: color-mix(in oklch, var(--color-brand) 8%, transparent); }
 .template-workspace .template-asset-card { border: 1px solid var(--border); border-radius: 10px; padding: 6px; background: var(--color-surface); }
 .template-workspace .template-asset-card.is-selected { color: var(--color-brand); border-color: var(--color-brand); background: color-mix(in oklch, var(--color-brand) 6%, var(--color-surface)); }
 .template-workspace .template-object-row[aria-pressed="true"] { background: color-mix(in oklch, var(--color-brand) 8%, transparent); }
-.template-workspace .template-workspace-header { padding: 10px 16px; min-height: 64px; }
-.template-workspace .template-workspace-header dl { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; }
-.template-workspace .template-workspace-header dl > div { margin: 0; }
-.template-workspace .template-workspace-header dl > div:last-child { max-width: 320px; }
-.template-workspace .template-workspace-handle > div { display: none; }
+
+/* 两到三列横向效果卡；素材栏拉宽后保留预览面积，聚焦与选中靠边框区分。 */
+.template-asset-previews { grid-template-columns: repeat(auto-fill, minmax(max(68px, (100% - 12px) / 3), 1fr)); }
+.template-workspace .template-asset-card.template-asset-preview { padding: 0; background: var(--muted); border-color: transparent; }
+.template-workspace .template-asset-preview:hover { border-color: var(--color-line-strong); }
+.template-workspace .template-asset-preview.is-selected { border-color: var(--primary); }
+
+/* 鼠标或键盘进入卡片才显示管理按钮，触屏保留操作入口。 */
+@media (hover: hover) {
+  :not(:hover, :focus-within) > .template-preview-actions { opacity: 0; pointer-events: none; }
+}
+
+/* 截图时只把合成画布放入视口，工具和拖动边框排除在图片之外。 */
+.template-workspace fieldset:disabled:has([data-capturing]) { opacity: 1; }
+.template-preview-canvas[data-capturing] {
+  position: fixed; inset: 0; z-index: 100; margin: auto;
+  width: min(432px, 90vw, 50dvh); height: min(768px, 160vw, 88.88889dvh); max-width: none !important;
+  max-height: none; border-radius: 0; border: 0;
+}
+.template-preview-canvas[data-capturing] :is(button, [role="button"], [role="slider"], [role="status"]) { visibility: hidden; }
+
+/* 主页补图只初始化一块独立画布。字体、媒体和字效加载时保持主页可见；系统采样时仅画布参与合成。 */
+.home-cover-capture { position: fixed; inset: 0; z-index: -1; pointer-events: none; }
+.home-cover-capture:has([data-snapshot]) { z-index: 40; }
+.home-cover-capture [data-snapshot] { pointer-events: auto; }
+/* 支持整页快照的平台在视口右侧采样，主页和焦点始终留在原位。 */
+html:has(.home-cover-capture[data-offscreen]) { overflow: hidden; }
+.home-cover-capture[data-offscreen]:has([data-snapshot]) { position: absolute; inset: 0 auto auto 100vw; width: 432px; height: 768px; }
+/* 定位和采样使用同一尺寸，移动到视口外时保留字效已确认的布局。 */
+.home-cover-capture[data-offscreen] [data-capturing] { width: 432px; height: 768px; }
+.home-cover-capture[data-offscreen] [data-snapshot] { position: absolute; inset: 0; }

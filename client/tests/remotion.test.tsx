@@ -217,7 +217,7 @@ test("生成、复制并新增独立会话", async () => {
   fireEvent.change(screen.getByRole("textbox", { name: "背景视频直链" }), {
     target: { value: "https://media.test/video.mp4" },
   });
-  fireEvent.click(screen.getByRole("button", { name: "新建会话" }));
+  fireEvent.click(within(screen.getByRole("complementary", { name: "字效历史会话" })).getByRole("button", { name: "新建会话" }));
   expect(
     within(screen.getByRole("log")).queryByText("制作今日灵感标题") === null,
   ).toBe(true);
@@ -226,6 +226,22 @@ test("生成、复制并新增独立会话", async () => {
     "",
   );
   expect(screen.queryByRole("button", { name: "复制代码" })).toBeNull();
+});
+
+// 场景：顶栏圆形加号可新建对话；历史栏在当前聊天区域内展开，刷新旁的按钮可收起。
+test("顶栏新建快捷入口与历史栏收起", async () => {
+  server();
+  render(<RemotionWorkspace />);
+  expect(screen.queryByText("描述想法，预览字效，保留每一次灵感。")).toBeNull();
+  const history = screen.getByRole("button", { name: "展开历史" });
+  fireEvent.click(history);
+  expect(history.getAttribute("aria-expanded")).toBe("true");
+  expect(screen.getByRole("complementary", { name: "字效历史会话" }).closest("#chat")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "收起历史栏" }));
+  expect(history.getAttribute("aria-expanded")).toBe("false");
+  await generate();
+  fireEvent.click(within(screen.getByRole("heading", { name: "AI 字效" }).closest("header")!).getByRole("button", { name: "新建会话" }));
+  expect(screen.queryByTitle("Remotion 字效播放器")).toBeNull();
 });
 
 // 澄清答案通过统一 messages 接口绑定提出问题的 job，普通修改不会伪装成答案。
@@ -354,14 +370,14 @@ test("新增会话提示未保存参数，取消或放弃", async () => {
   render(<RemotionWorkspace />);
   await generate();
   fireEvent.change(screen.getByLabelText("字号"), { target: { value: "80" } });
-  fireEvent.click(screen.getByRole("button", { name: "新建会话" }));
+  fireEvent.click(within(screen.getByRole("complementary", { name: "字效历史会话" })).getByRole("button", { name: "新建会话" }));
   const dialog = await screen.findByRole("dialog", { name: "参数尚未保存" });
   expect(
     within(dialog).getByRole("button", { name: "保存并切换" }),
   ).toBeDefined();
   fireEvent.click(within(dialog).getByRole("button", { name: "取消" }));
   expect(screen.getByLabelText<HTMLInputElement>("字号").value).toBe("80");
-  fireEvent.click(screen.getByRole("button", { name: "新建会话" }));
+  fireEvent.click(within(screen.getByRole("complementary", { name: "字效历史会话" })).getByRole("button", { name: "新建会话" }));
   fireEvent.click(screen.getByRole("button", { name: "放弃修改并切换" }));
   expect(screen.queryByTitle("Remotion 字效播放器")).toBeNull();
   expect(
@@ -418,7 +434,7 @@ test("新增隔离迟到的创建响应并保留旧任务", async () => {
     screen.getByRole("button", { name: "发送" }).closest("form")!,
   );
   await waitFor(() => expect(resolve).toBeDefined());
-  fireEvent.click(screen.getByRole("button", { name: "新建会话" }));
+  fireEvent.click(within(screen.getByRole("complementary", { name: "字效历史会话" })).getByRole("button", { name: "新建会话" }));
   await act(async () =>
     resolve!(
       Response.json({ work: { id: "work-1" }, job: remotionJob("running") }),
@@ -699,6 +715,7 @@ test("纯图片生成使用上传 ID，背景链接留在客户端", async () =>
   expect(uploaded).toBe(true);
   expect(created).toEqual({
     images: [{ asset_id: "image-1" }],
+    assets: ["image-1"].map((id) => ({ id, data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==" })),
     composition: {
       width: 1080,
       height: 1920,
@@ -794,7 +811,9 @@ test("开始对话后可粘贴参考图提交，任务进行中说明锁定原�
   expect(uploads).toBe(1);
   expect(body).toEqual({
     images: [{ asset_id: "image-2" }],
+    assets: ["image-2"].map((id) => ({ id, data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==" })),
     base_version_id: "version-1",
+    context: { work_id: "work-1", job_id: "job-1", state: "[]" },
   });
   await screen.findByText("当前任务完成或停止后，可继续发送消息和上传图片。");
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "图片" }).disabled).toBe(true);
@@ -845,7 +864,9 @@ test("一条消息附多张参考图并按顺序提交", async () => {
   expect(body).toEqual({
     instruction: "参考这几张",
     images: [{ asset_id: "image-1" }, { asset_id: "image-2" }, { asset_id: "image-3" }],
+    assets: ["image-1", "image-2", "image-3"].map((id) => ({ id, data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==" })),
     base_version_id: "version-1",
+    context: { work_id: "work-1", job_id: "job-1", state: "[]" },
   });
 });
 
@@ -910,7 +931,9 @@ test("澄清回答可只附参考图", async () => {
   await waitFor(() =>
     expect(body).toEqual({
       images: [{ asset_id: "image-3" }],
+    assets: ["image-3"].map((id) => ({ id, data: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==" })),
       reply_to_job_id: "job-1",
+      context: { work_id: "work-1", job_id: "job-1", state: "[]" },
     }),
   );
 });

@@ -1,8 +1,5 @@
-/**
- * 云端模板网格：读取失败显示原因与重试，空列表提供新建入口。
- */
+/** 主页模板网格按传入顺序展示封面与摘要，处理加载、失败、空列表和搜索无结果状态。 */
 import type { ReactNode } from "react";
-import { AnimatePresence } from "motion/react";
 import { Icon } from "../icons";
 import { Button } from "../ui";
 import type { TemplateSummary } from "../types";
@@ -10,32 +7,34 @@ import { TemplateCard, TemplateCardSkeleton } from "./TemplateCard";
 
 export type SectionState = "ready" | "loading" | "error";
 
+/** 加载占位与模板卡片共用列宽，避免封面载入时重新排版。 */
+const templateGrid = "grid grid-cols-2 gap-x-3 gap-y-5 sm:grid-cols-[repeat(auto-fill,minmax(128px,1fr))] sm:gap-x-4 min-[75rem]:grid-cols-8";
+
 interface SectionProps {
   state: SectionState;
   templates: TemplateSummary[];
   error?: string;
   onRefresh: () => void;
   onCreate: () => void;
-  editing: { id: string | null; dirty: boolean } | null;
+  searching: boolean;
+  editing?: { id: string | null; dirty: boolean } | null;
   onOpen: (template: TemplateSummary) => void;
   onDelete: (template: TemplateSummary) => void;
   onCopyId: (template: TemplateSummary) => void;
 }
 
-/** 卡片网格按可用宽度自动排列，最小约 196px，窄屏自然变成两列或一列。 */
-const grid = "grid grid-cols-[repeat(auto-fill,minmax(196px,1fr))] gap-x-4 gap-y-7";
-
-/** 按读取状态显示错误说明、空列表或卡片网格。 */
-export function TemplateSection({ state, templates, error, onRefresh, onCreate, editing, onOpen, onDelete, onCopyId }: SectionProps) {
+/** 搜索无结果时保留搜索提示，普通空列表提供新建入口。 */
+export function TemplateSection({ state, templates, searching, error, onRefresh, onCreate, editing, onOpen, onDelete, onCopyId }: SectionProps) {
+  const empty = !searching && templates.length === 0;
   return (
-    <section aria-label="模板列表" className="space-y-5">
+    <section aria-label={state === "ready" ? "全部模板" : "模板列表"} className="space-y-4">
       {state === "error" && (
         <Notice icon={<Icon name="cloud-cross" variant="duotone" />} title="云端模板读取失败" action={<Button size="sm" onClick={onRefresh}><Icon name="restart" />重试</Button>}>
           <span className="font-mono text-xs text-fg-muted">{error}</span>
         </Notice>
       )}
 
-      {state === "ready" && templates.length === 0 && (
+      {state === "ready" && empty && (
         <div className="flex flex-col items-center rounded-2xl border border-dashed border-line-strong px-6 py-10 text-center">
           <EmptyFrames />
           <p className="mt-5 text-sm font-medium">还没有云端模板</p>
@@ -44,27 +43,25 @@ export function TemplateSection({ state, templates, error, onRefresh, onCreate, 
         </div>
       )}
 
-      {(state === "loading" || templates.length > 0) && (
-        <div className={grid}>
-          <AnimatePresence>
-            {state === "loading" ? [
-              <span key="status" role="status" className="sr-only">正在读取云端模板</span>,
-              ...Array.from({ length: 5 }, (_, index) => <TemplateCardSkeleton key={`loading-${index}`} />),
-            ] : state === "ready" ? templates.map((template, index) => (
-              <TemplateCard
-                key={template.template_id}
-                template={template}
-                index={index}
-                editing={template.template_id === editing?.id}
-                dirty={editing?.dirty ?? false}
-                onOpen={() => onOpen(template)}
-                onDelete={() => onDelete(template)}
-                onCopyId={() => onCopyId(template)}
-              />
-            )) : []}
-          </AnimatePresence>
+      {state === "loading" && <div className={templateGrid}>
+        <span role="status" className="sr-only">正在读取云端模板</span>
+        {Array.from({ length: 8 }, (_, index) => <TemplateCardSkeleton key={index} />)}
+      </div>}
+      {state === "ready" && !empty && <>
+        <div className={searching ? "flex items-center justify-between gap-3" : "sr-only"}>
+          <h3 className="sketch-text text-xl">{searching ? "搜索结果" : "全部模板"}</h3>
+          <span role="status" className="text-xs text-muted-foreground">共 {templates.length} 个模板</span>
         </div>
-      )}
+        {templates.length === 0 ? <p className="py-12 text-center text-sm text-muted-foreground">没有找到匹配的模板，请换个名称试试。</p> : <div className={templateGrid}>
+          {templates.map((template) => <div key={template.template_id} className="min-w-0">
+            <TemplateCard template={template} editing={template.template_id === editing?.id} dirty={editing?.dirty ?? false}
+              onOpen={() => onOpen(template)} onDelete={() => onDelete(template)} onCopyId={() => onCopyId(template)} />
+            <h4 title={template.name} className="mt-3 truncate text-sm">{template.name}</h4>
+            <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{template.description || "暂无模板说明"}</p>
+            <p className="mt-1 text-[11px] text-fg-subtle">{template.updated_at.slice(0, 10)} · {template.track_count ?? 0} 个对象</p>
+          </div>)}
+        </div>}
+      </>}
     </section>
   );
 }

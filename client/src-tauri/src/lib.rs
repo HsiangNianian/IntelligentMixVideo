@@ -3,11 +3,15 @@
 #[cfg(windows)]
 mod localhost;
 
+#[cfg(target_os = "linux")]
+mod appimage;
 mod backend;
 mod diagnostics;
 mod file_lock;
 mod media_server;
+mod preview_snapshot;
 mod preview_videos;
+mod remotion_registrations;
 mod remotion_sessions;
 mod settings;
 mod updates;
@@ -22,6 +26,14 @@ fn localhost_capability(url: &tauri::Url, label: &str) -> tauri::ipc::Capability
         .permission("desktop-commands")
         .permission("core:event:allow-listen")
         .permission("core:event:allow-unlisten")
+        // 自绘标题栏与开发窗口使用同一组窗口操作，仅对本次绑定的页面开放。
+        .permission("core:window:allow-set-title")
+        .permission("core:window:allow-is-maximized")
+        .permission("core:window:allow-start-dragging")
+        .permission("core:window:allow-internal-toggle-maximize")
+        .permission("core:window:allow-minimize")
+        .permission("core:window:allow-toggle-maximize")
+        .permission("core:window:allow-close")
 }
 
 /// 启动主窗口与事件循环；初始化失败时报告错误。
@@ -58,6 +70,7 @@ pub fn run() {
         .manage(remotion_sessions::Sessions::default())
         .invoke_handler(tauri::generate_handler![
             settings::local_settings,
+            preview_snapshot::preview_snapshot,
             preview_videos::preview_video_list,
             preview_videos::preview_video_write,
             media_server::preview_media_base,
@@ -98,6 +111,13 @@ pub fn run() {
             #[cfg(target_os = "linux")]
             {
                 use tauri::Manager;
+                if let Some(image) = &app.env().appimage {
+                    appimage::update_shortcut(
+                        app.handle(),
+                        std::path::Path::new(image),
+                        env!("CARGO_PKG_VERSION"),
+                    );
+                }
                 // 网页缓存按运行时版本隔离；其他本地数据仍保存在原 app_data_dir。
                 let data_directory = app
                     .path()
@@ -197,6 +217,7 @@ mod tests {
                     "diagnostics_open",
                     "diagnostics_log",
                     "plugin:event|listen",
+                    "plugin:window|is_maximized",
                 ] {
                     let result = tauri::test::get_ipc_response(
                         &view,

@@ -7,6 +7,7 @@ the API process; the worker bundles them and drives a fixed Chromium Player.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import shutil
@@ -43,26 +44,27 @@ _RENDER_CHECKS = _CODE_CHECKS + ("default_render", "configured_render")
 _TRANSPARENCY_CHECKS = _RENDER_CHECKS + ("transparency",)
 # 字效另要求最长文字排版检查，位于其余可选阶段之后。
 _TEXT_FIT_CHECK = "text_fit"
+# 自由组件（Effect.tsx）的契约探针：注入内容、关键词选项、中间帧、字号与参数接线，位于排版检查之后。
+_EFFECT_CONTRACT_CHECK = "effect_contract"
 _FAILED_STATUSES = {"failed", "fail", "error"}
 
 # 总线渲染 Sprite 时传入的时长范围（秒）；Agent 生成时选的时长只用于预览，最终时长由合成决定。
 MIN_RENDER_SECONDS = 0.5
 MAX_RENDER_SECONDS = 120
-# 字效（标题、字幕）显示不足这个时长时不播出入场，定格在预览长度的中间帧（见 sprite_render）：出入场通常共需
-# 0.6～1.3 秒，更短的字幕几乎看不到完整画面，还会闪烁。所以字效从不按更短的长度播放。
-STATIC_TEXT_SECONDS = 1.5
 
 
 class FrameCapture(NamedTuple):
     """Still frames of a validated mount for the Agent to look at: the ``frames`` to capture, the canvas ``box`` to cut
     them to at ``scale``, and the ``directory`` that receives them as `frame-<n>.png` once every check has passed;
-    ``parameters`` are mounted over the configured values for them (such as sample keywords)."""
+    ``parameters`` are mounted over the configured values for them (such as sample keywords); ``trace`` lists the frames on which
+    the worker also measures each line and keyword from the running code, written to `motion.json` beside the frames."""
 
     frames: list[int]
     box: dict[str, float]
     scale: float
     directory: Path
     parameters: dict[str, Any] | None = None
+    trace: list[int] | None = None
 
 
 class FitSprite(NamedTuple):
@@ -77,10 +79,10 @@ class FitSprite(NamedTuple):
 def render_lengths(fps: int, *, text: bool = False) -> list[int]:
     """Sprite 可能按自身长度播放的最短与最长帧数，秒转帧与叠加渲染一致（半帧向后取整）；生成与发布在预览长度之外也挂载它们。
 
-    字效更短时会被定格，所以它的最短长度是 `STATIC_TEXT_SECONDS`，其他分类是 `MIN_RENDER_SECONDS`。
+    字幕切片可以只有一帧；能自行处理动态时长的字效必须在这一边界也不抛错。
     """
-    shortest = STATIC_TEXT_SECONDS if text else MIN_RENDER_SECONDS
-    return [max(1, math.floor(seconds * fps + 0.5)) for seconds in (shortest, MAX_RENDER_SECONDS)]
+    return [1 if text else max(1, math.floor(MIN_RENDER_SECONDS * fps + 0.5)),
+            max(1, math.floor(MAX_RENDER_SECONDS * fps + 0.5))]
 
 
 def _reported_stages(checks: list[Any], stages: tuple[str, ...]) -> tuple[str, ...] | None:
@@ -160,6 +162,46 @@ class ToolValidator:
         """Keep renderer ownership outside the tool session and isolate each request."""
         self.renderer = renderer
         self.directory = Path(directory)
+        # Cache isolated code-validation reports within one validator instance by exact component payload digest.
+        self._code_cache: dict[str, CodeValidationReport] = {}
+
+    @staticmethod
+    def _code_cache_key(component: ComponentDefinition, export_code: str | None) -> str:
+        """Hash the exact inputs that determine isolated code-validation diagnostics."""
+        payload = {
+            "code": component.code,
+            "parameter_schema": component.parameter_schema,
+            "default_parameters": component.default_parameters,
+            "role": getattr(component, "role", None),
+            "export_code": export_code,
+        }
+        return hashlib.sha256(json.dumps(payload, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+    @staticmethod
+    def _parse_code_checks(raw_checks: list[Any], raw_diagnostics: Any) -> CodeValidationReport:
+        """Extract the leading source-policy/export/TypeScript verdict from a worker payload."""
+        code_checks = [item for item in raw_checks if item.get("name") in _CODE_CHECKS]
+        if _reported_stages(code_checks, _CODE_CHECKS) is None:
+            raise ValidationUnavailable("Code validation worker returned an incomplete report")
+        if not isinstance(raw_diagnostics, list):
+            raise ValidationUnavailable("Code validation worker returned invalid diagnostics")
+        diagnostics: list[CodeDiagnostic] = []
+        try:
+            for item in raw_diagnostics:
+                diagnostics.append(_diagnostic(item))
+        except (TypeError, ValueError) as exc:
+            raise ValidationUnavailable("Code validation worker returned invalid diagnostics") from exc
+        for check in code_checks:
+            if check.get("status") in _FAILED_STATUSES and check.get("name") not in {"typescript"}:
+                message = str(check.get("message") or "Code check failed")
+                # The worker normally reported this failure as a diagnostic already, with its position.
+                if not any(item.message == message for item in diagnostics):
+                    diagnostics.append(CodeDiagnostic(source="contract", severity="error", message=message))
+        has_errors = any(item.severity == "error" for item in diagnostics)
+        stages_passed = len(code_checks) == len(_CODE_CHECKS) and all(
+            check.get("status") in {"pass", "passed"} for check in code_checks
+        )
+        return CodeValidationReport(passed=stages_passed and not has_errors, diagnostics=diagnostics)
 
     def _attempt(self, name: str) -> Path:
         """Create a unique directory for one validation so scripts cannot share state."""
@@ -186,9 +228,14 @@ class ToolValidator:
         contract is re-checked here anyway: callers may hold older records, and a
         contract failure must never be reported as a clean typecheck.
         """
+        cache_key = self._code_cache_key(component, export_code)
+        if (cached := self._code_cache.get(cache_key)) is not None:
+            return cached.model_copy(deep=True)
         diagnostics = _contract_diagnostics(component)
         if diagnostics:
-            return CodeValidationReport(passed=False, diagnostics=diagnostics)
+            report = CodeValidationReport(passed=False, diagnostics=diagnostics)
+            self._code_cache[cache_key] = report
+            return report.model_copy(deep=True)
         try:
             directory = self._attempt("validate-code")
             request = {
@@ -216,28 +263,16 @@ class ToolValidator:
         for item in checks:
             if item.get("name") == "runtime" and item.get("status") == "error":
                 raise ValidationUnavailable(str(item.get("message") or "Code validation worker runtime error"))
-        if _reported_stages(checks, _CODE_CHECKS) is None:
-            raise ValidationUnavailable("Code validation worker returned an incomplete report")
-        try:
-            for item in payload.get("diagnostics", []):
-                diagnostics.append(_diagnostic(item))
-        except (TypeError, ValueError) as exc:
-            raise ValidationUnavailable("Code validation worker returned invalid diagnostics") from exc
-        for check in checks:
-            if check.get("status") in _FAILED_STATUSES and check.get("name") not in {"typescript"}:
-                message = str(check.get("message") or "Code check failed")
-                # The worker normally reported this failure as a diagnostic already, with its position.
-                if not any(item.message == message for item in diagnostics):
-                    diagnostics.append(CodeDiagnostic(source="contract", severity="error", message=message))
-        has_errors = any(item.severity == "error" for item in diagnostics)
-        worker_passed = payload.get("passed") is not False and all(
-            check.get("status") in {"pass", "passed"} for check in checks
-        )
-        return CodeValidationReport(passed=worker_passed and not has_errors, diagnostics=diagnostics)
+        report = self._parse_code_checks(checks, payload.get("diagnostics", []))
+        if payload.get("passed") is False:
+            report = CodeValidationReport(passed=False, diagnostics=report.diagnostics)
+        self._code_cache[cache_key] = report
+        return report.model_copy(deep=True)
 
     async def validate_render(
         self, request: RenderValidationInput, *, transparency: bool = False, lengths: list[int] | None = None, text_fit: bool = False,
         capture: FrameCapture | None = None, text_fit_parameters: dict[str, bool] | None = None,
+        effect_contract: dict[str, Any] | None = None,
     ) -> RenderValidationReport:
         """Run fixed-canvas default/configured mounts and each independent behavior script.
 
@@ -250,15 +285,19 @@ class ToolValidator:
         by them. With ``capture`` the same mount also captures still frames into ``capture.directory`` when every
         check passes; a failed report captures none. ``text_fit_parameters`` marks host-composed still text and
         disables its cue wrappers for layout measurements; it never changes runtime or review frames.
+        ``effect_contract`` runs the contract probes of a free-form effect (`tools/workspace.contract_probes`) after the
+        other checks. Required content/layout violations and runtime errors fail ``effect_contract``; an unchanged
+        parameter sample is advisory, carried in the passed check's message and does not prevent frame capture.
         """
         if request.duration_frames > 216000:
             raise ValueError("duration_frames exceeds the validation resource limit")
         names = [test.name for test in request.tests]
         if len(names) != len(set(names)):
             raise ValueError("test names must be unique within one request")
-        code = await self.validate_code(request.component)
         composition = Composition(width=1080, height=1920, fps=30, duration_frames=request.duration_frames)
-        if not code.passed:
+        contract_diagnostics = _contract_diagnostics(request.component)
+        if contract_diagnostics:
+            code = CodeValidationReport(passed=False, diagnostics=contract_diagnostics)
             checks = [
                 CheckResult(name="code_contract", status="failed", message="Code validation failed."),
                 CheckResult(name="parameters", status="not_run", message="Code validation failed."),
@@ -270,8 +309,9 @@ class ToolValidator:
         parameters = _merge(request.component.default_parameters, request.parameters)
         parameter_errors = _parameter_errors(request.component.parameter_schema, parameters)
         if parameter_errors:
+            code = CodeValidationReport(passed=False, diagnostics=[])
             checks = [
-                CheckResult(name="code_contract", status="passed"),
+                CheckResult(name="code_contract", status="not_run", message="Parameters are invalid."),
                 CheckResult(name="parameters", status="failed", message="; ".join(parameter_errors)[:6000]),
                 CheckResult(name="default_render", status="not_run", message="Parameters are invalid."),
                 CheckResult(name="configured_render", status="not_run", message="Parameters are invalid."),
@@ -284,6 +324,7 @@ class ToolValidator:
             "code": request.component.code,
             "parameter_schema": request.component.parameter_schema,
             "default_parameters": request.component.default_parameters,
+            **({"role": request.component.role} if getattr(request.component, "role", None) else {}),
             "parameters": parameters,
             "composition": composition.model_dump(mode="json"),
             "tests": [test.model_dump(mode="json") for test in request.tests],
@@ -295,8 +336,10 @@ class ToolValidator:
             payload_request["lengths"] = lengths
         if text_fit and text_fit_parameters is not None:
             payload_request["text_fit_parameters"] = text_fit_parameters
+        if effect_contract is not None:
+            payload_request["effect_contract"] = effect_contract
         if capture:
-            payload_request["capture"] = {"frames": capture.frames, "box": capture.box, "scale": capture.scale, "parameters": capture.parameters or {}}
+            payload_request["capture"] = {"frames": capture.frames, "box": capture.box, "scale": capture.scale, "parameters": capture.parameters or {}, **({"trace": capture.trace} if capture.trace else {})}
         (directory / "request.json").write_text(json.dumps(payload_request), encoding="utf-8")
         try:
             payload = await self.renderer.run_worker(directory, worker="tool-validation-worker.mjs")
@@ -304,17 +347,30 @@ class ToolValidator:
             raise ValidationUnavailable(str(exc)) from exc
         if capture and (directory / "frames").is_dir():
             capture.directory.mkdir(parents=True, exist_ok=True)
-            for frame in (directory / "frames").glob("frame-*.png"):
+            for frame in [*(directory / "frames").glob("frame-*.png"), *(directory / "frames").glob("motion.json")]:
                 shutil.move(frame, capture.directory / frame.name)
         raw_checks = payload.get("checks")
-        if not isinstance(raw_checks, list):
+        if not isinstance(raw_checks, list) or not raw_checks or not all(isinstance(item, dict) for item in raw_checks):
             raise ValidationUnavailable("Render validation worker returned no checks")
         # A worker startup/runtime error explains missing checks; preserve its diagnostic.
         for item in raw_checks:
-            if isinstance(item, dict) and item.get("name") == "runtime" and item.get("status") == "error":
+            if item.get("name") == "runtime" and item.get("status") == "error":
                 raise ValidationUnavailable(str(item.get("message") or "Render validation worker runtime error"))
+        # Run source-policy/export/TypeScript once inside mode="render" instead of spawning a second code-only worker.
+        code = self._parse_code_checks(raw_checks, payload.get("diagnostics", []))
+        self._code_cache[self._code_cache_key(request.component, None)] = code
+        if not code.passed:
+            checks = [
+                CheckResult(name="code_contract", status="failed", message="Code validation failed."),
+                CheckResult(name="parameters", status="not_run", message="Code validation failed."),
+                CheckResult(name="default_render", status="not_run", message="Code validation failed."),
+                CheckResult(name="configured_render", status="not_run", message="Code validation failed."),
+            ]
+            tests = [TestScriptResult(name=test.name, status="not_run", message="Code validation failed.", assertions=[]) for test in request.tests]
+            return RenderValidationReport(passed=False, composition=composition, code_validation=code, checks=checks, tests=tests, custom_tests_executed=0)
         stages = (_TRANSPARENCY_CHECKS if transparency else _RENDER_CHECKS) + (("render_lengths",) if lengths else ())
         stages += (_TEXT_FIT_CHECK,) if text_fit else ()
+        stages += (_EFFECT_CONTRACT_CHECK,) if effect_contract is not None else ()
         if _reported_stages(raw_checks, stages) is None:
             raise ValidationUnavailable("Render validation worker returned an incomplete report")
         expected_tests = [test.name for test in request.tests]
@@ -448,7 +504,7 @@ class ToolValidator:
 
         ``composition`` is the version canvas (width, height, fps, duration_frames); each sample carries complete
         ``values`` and a host ``transform`` applied around ``box``, and is mounted at the preview length and at the
-        shortest and longest render length (a ``text`` effect's shortest is the static threshold, see `render_lengths`). A failed code stage is reported as that check alone; a report that
+        shortest and longest render length (a ``text`` effect's shortest is one frame, see `render_lengths`). A failed code stage is reported as that check alone; a report that
         cannot be read at all is an infrastructure failure.
         """
         try:

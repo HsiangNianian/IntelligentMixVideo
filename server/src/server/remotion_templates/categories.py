@@ -44,7 +44,7 @@ TIER_LAYOUTS = ("stack", "overlap")
 BILINGUAL_PROP = "textEn"
 # 四行双栏双语的组内中英间距；lineGap 仍控制两组之间的距离。
 TRANSLATION_GAP_PROP = "translationGap"
-# 普通双栏固定两行；双栏双语使用四行，更早发布的多行资产仍按封存的行数显示。
+# 双栏开关固定两行；非双语多行支持 2～MAX_LINES 行，双语使用两行或四行。
 TIERS = 2
 # 双栏字效每栏的字号是两栏共用的 fontSize 乘以该栏的比例，比例范围固定。
 TIER_SIZE_RATIO = (0.4, 2)
@@ -162,6 +162,13 @@ def content_line_count(schema: dict) -> int:
     return max(1, count // 2) if bilingual(schema) else count
 
 
+def required_line_count(requested: Collection[str], bilingual_sprite: bool, requested_lines: int | None = None) -> int | None:
+    """新会话指定的物理行数；旧双栏表示两组内容，按实际是否双语换算为两行或四行。"""
+    if requested_lines is not None:
+        return requested_lines
+    return (4 if bilingual_sprite else TIERS) if "two_tier" in requested else None
+
+
 def content_line_starts(schema: dict, starts: list[int]) -> list[int]:
     """将各组出现帧补齐到资产行数；双语每组的原文与译文使用同一个起点。"""
     groups = content_line_count(schema)
@@ -220,7 +227,7 @@ LINE_STARTS = Rule(
     LINE_STARTS_PROP,
     # The example is a two-line text; minItems and maxItems are both the number of lines.
     {"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": LINE_START_MAX_FRAMES}, "minItems": 2, "maxItems": 2},
-    f"多行字效每行出现的帧，整数数组（minItems 与 maxItems 都等于行数，新生成的双栏为 {TIERS}），首项为 0 且不递减", _line_starts,
+    f"多行字效每行出现的帧，整数数组（minItems 与 maxItems 都等于行数，2～{MAX_LINES} 行），首项为 0 且不递减", _line_starts,
 )
 # 数组参数不合规时附给 Agent 的说明：逐栏样式是固定名称的标量参数，不能做成数组。
 _ARRAY_HINT = (
@@ -283,31 +290,14 @@ FIXED_TITLES = {
 
 # 文字块第 k 个特效（从 1 起）的配置参数：开关 effect{k}、作用位置 effect{k}Target，入场、出场与下栏出现另有时长 effect{k}Seconds
 # （秒），入场与下栏出现还有推迟开始的 effect{k}Delay（秒），默认放在逐字位置的另有各字错开程度 effect{k}Stagger（0～1）。名称由宿主
-# 按特效顺序生成，标题取特效的中文名称（`compose.text_configuration`）；样式参数与实例都不能用这种名字。
+# 按特效顺序生成，历史版本按其顺序保存这些名称；资产与参数编辑继续识别，新的样式参数不占用。
 EFFECT_PARAMETER = re.compile(r"^effect[1-9][0-9]*(?:Target|Seconds|Delay|Stagger)?$")
-# 特效可选的位置：单栏没有各栏与上下栏；逐字位置只在各栏的 text Preset 都画宿主的 children 时可选，关键词逐字另要求关键词 Preset
-# 也画 children（`compose.compose_text_source`）。
-EFFECT_TARGETS = {
-    1: ("block", "chars", "keywordChars", "plainChars", "keyword"),
-    2: ("block", "tiers", "line1", "line2", "chars", "keywordChars", "plainChars", "keyword"),
-    4: ("block", "tiers", "line1", "line2", "line3", "line4", "chars", "keywordChars", "plainChars", "keyword"),
-}
-# 逐字位置：每个字一个单元，依次分享入场、出场进度；关键词逐字位置单列，它要求关键词 Preset 画宿主的 children。
-GLYPH_TARGETS = ("chars", "keywordChars", "plainChars")
-KEYWORD_GLYPH_TARGET = "keywordChars"
-# 入场与下栏出现特效推迟开始的秒数范围，省略为 0。
-EFFECT_DELAY = (0, 3)
-# 入场、出场时长（秒）的范围与省略时的默认值（与 IMS 文字入场、出场一致）。
-EFFECT_SECONDS = (0.1, 3)
-DEFAULT_EFFECT_SECONDS = 0.5
-# 特效类型的中文名称，写在开关参数的标题里。
-EFFECT_SLOTS = {"enter": "入场", "exit": "出场", "loop": "持续", "cue": "下栏出现"}
 
 
 def _tier_rules(tier: int) -> tuple[Rule, ...]:
-    """双栏字效第 ``tier`` 栏（1 为上栏）自己的样式参数：颜色、相对 fontSize 的字号比例、字体与字重，名称与 Schema 固定。"""
+    """多行字效第 ``tier`` 行（双栏时 1 为上栏）自己的样式参数：颜色、相对 fontSize 的字号比例、字体与字重，名称与 Schema 固定。"""
     low, high = TIER_SIZE_RATIO
-    name = FIXED_TITLES[f"line{tier}Color"][:2]
+    name = FIXED_TITLES[f"line{tier}Color"].removesuffix("颜色")
     return (
         Rule(f"line{tier}Color", _COLOR, f"{name}文字颜色，十六进制颜色", _color),
         Rule(f"line{tier}SizeRatio", {"type": "number", "minimum": low, "maximum": high},
@@ -344,9 +334,11 @@ def _properties(schema: dict) -> dict:
     return properties if isinstance(properties, dict) else {}
 
 
+# 自由组件样式参数的面板分组（字符串，同组参数在参数面板里成一张卡片）；和 title 一样只是说明，不约束取值。
+PARAMETER_GROUP = "x-imv-group"
 # 顶层参数允许的 Schema 关键字：发布时的边界抽样只认识这些约束，其他约束（如 multipleOf、exclusiveMaximum、
-# 非颜色 pattern）会让两端取值不合 Schema 而漏抽。title、description 与 default 只是说明。
-_LABELS = {"type", "title", "description", "default"}
+# 非颜色 pattern）会让两端取值不合 Schema 而漏抽。title、description、default 与面板分组只是说明。
+_LABELS = {"type", "title", "description", "default", PARAMETER_GROUP}
 _ALLOWED = {
     "number": _LABELS | {"minimum", "maximum", "enum"},
     "integer": _LABELS | {"minimum", "maximum", "enum"},
@@ -409,15 +401,18 @@ def parameter_problems(definition: object, name: str) -> str | None:
 
 def category_problems(
     kind: str | None, schema: dict, bound: set[str], defaults: dict, fonts: Collection[str] | None = None, requested: Collection[str] = (),
+    *, allow_disabled_keyword_effect: bool = False, requested_lines: int | None = None,
 ) -> list[Problem]:
     """列出某分类缺少、形状不符或默认值不合约定的必备参数；``bound`` 是作为顶层参数暴露的名称，``defaults`` 是默认参数。
 
     ``fonts`` 是字体库里的家族名：生成路径传入时，字效还必须暴露 `fontFamily` 枚举（取值都在字体库里），默认值是枚举之一；
-    多行字效在生成路径为两行或四行双语，并以每行固定的颜色、字号比例、字体与字重代替整段共用的
+    多行字效在生成路径为非双语 2～4 行或双语 2/4 行，并以每行固定的颜色、字号比例、字体与字重代替整段共用的
     颜色、字重与字体；画了关键词字效的字效必须暴露默认开启的 `keywordEffect` 开关，文字颜色还必须不透明（透明由带可调
     数字参数的 `role=effect` 特效实现）。``requested`` 是新会话里用户打开的
     开关（`two_tier`、`keyword_effect`、`bilingual`），生成路径据此要求双栏、关键词字效或双语字效。发布更早的版本时都不传，
-    不要求这些参数；多行字效在两条路径上都不要求整段共用的颜色与字重。
+    不要求这些参数；多行字效在两条路径上都不要求整段共用的颜色与字重。自由组件传 ``allow_disabled_keyword_effect``
+    保留清单里的关键词字效开关默认值，仍要求开关存在且值为布尔值；组合路径仍要求默认开启。
+    ``requested_lines`` 只约束新作品的物理行数；编辑和发布不追溯初始选择。
     """
     if kind not in REQUIRED:
         return [Problem("kind", None, f"kind must be one of {', '.join(KINDS)}")]
@@ -437,13 +432,16 @@ def category_problems(
             problems.append(Problem(rule.name, rule, f"{DEFAULT_REASON} {json.dumps(rule.off)} (off)"))
     if kind == "text" and fonts is not None:
         problems += _tier_problems(properties, bound, defaults, fonts) if tiered else _font_problems(FONT_FAMILY, properties, bound, defaults, fonts)
-        problems += _keyword_effect_problems(properties, bound, defaults, "keyword_effect" in requested)
+        problems += _keyword_effect_problems(properties, bound, defaults, "keyword_effect" in requested, allow_disabled_keyword_effect)
         problems += _opaque_colours(defaults, tuple(f"line{i}Color" for i in range(1, line_count(schema) + 1)) if tiered else ("color",))
         if {"two_tier", "bilingual"} <= set(requested) and (not bilingual_sprite or line_count(schema) != 4):
             problems.append(Problem(LINE_STARTS_PROP, LINE_STARTS, "双栏 + 双语字幕 requires two bilingual groups (four tiers: Chinese, English, Chinese, English); do not omit the second group"))
-        if "two_tier" in requested and not tiered:
+        expected_lines = required_line_count(requested, bilingual_sprite, requested_lines)
+        if requested_lines is not None and line_count(schema) != expected_lines:
+            problems.append(Problem(LINE_STARTS_PROP, LINE_STARTS, f"the user selected {expected_lines} physical lines (original_request.line_count); generate exactly that many lines"))
+        elif "two_tier" in requested and "bilingual" not in requested and line_count(schema) != expected_lines:
             problems.append(Problem(LINE_STARTS_PROP, LINE_STARTS, "missing: the user switched on 双栏 (original_request.two_tier), so make a two-tier "
-                                    f"text whose default text has exactly {TIERS} lines and bind {LINE_STARTS_PROP}, {LINE_GAP_PROP} and the tier parameters"))
+                                    f"text whose default text has exactly {expected_lines} physical lines and bind {LINE_STARTS_PROP}, {LINE_GAP_PROP} and the tier parameters"))
         if "bilingual" in requested and not bilingual_sprite:
             problems.append(Problem(BILINGUAL_PROP, BILINGUAL, "missing: the user switched on 双语字幕 (original_request.bilingual), so make a two-tier "
                                     f"text whose upper tier is the Chinese line and whose lower tier is its English translation (default text "
@@ -462,9 +460,10 @@ def category_problems(
         # A text that defaults to several lines is a multi-line text: without bound line starts the host would show the
         # lines as one, in one input and at one time.
         lines = len(defaults["text"].split("\n"))
-        problems.append(Problem(LINE_STARTS_PROP, LINE_STARTS, f"missing: the default text has {lines} lines, so make it a two-tier text "
-                                f"(双栏) with exactly {TIERS} lines and bind {LINE_STARTS_PROP} (minItems and maxItems {TIERS}), {LINE_GAP_PROP} "
-                                "and the tier parameters as top-level parameters, or make the default text one line"))
+        expected = lines if 2 <= lines <= MAX_LINES else TIERS
+        problems.append(Problem(LINE_STARTS_PROP, LINE_STARTS, f"missing: the default text has {lines} lines, so make it a multi-line text "
+                                f"(2-{MAX_LINES} lines) and bind {LINE_STARTS_PROP} (minItems and maxItems {expected}), {LINE_GAP_PROP} "
+                                "and the per-line parameters as top-level parameters, or make the default text one line"))
     return problems
 
 
@@ -488,8 +487,8 @@ def has_keyword_effect(bound: Collection[str]) -> bool:
     return any(name.startswith(KEYWORD_EFFECT_PROP) for name in bound)
 
 
-def _keyword_effect_problems(properties: dict, bound: set[str], defaults: dict, requested: bool) -> list[Problem]:
-    """关键词字效（生成路径）：用户打开了开关就必须画；画了就必须暴露默认开启的 `keywordEffect` 开关。"""
+def _keyword_effect_problems(properties: dict, bound: set[str], defaults: dict, requested: bool, allow_disabled: bool) -> list[Problem]:
+    """关键词字效须暴露布尔开关；组合路径要求默认开启，自由组件可保留用户关闭的默认值。"""
     if not has_keyword_effect(bound):
         return [Problem(KEYWORD_EFFECT_PROP, None, "missing: the user switched on the keyword effect (original_request.keyword_effect), so give the "
                         "keyword hit its own effect, bind its look as keywordEffect... parameters and bind the keywordEffect switch {\"type\":\"boolean\"}")] if requested else []
@@ -497,21 +496,25 @@ def _keyword_effect_problems(properties: dict, bound: set[str], defaults: dict, 
         return [Problem(KEYWORD_EFFECT_PROP, KEYWORD_EFFECT, "missing")]
     if not KEYWORD_EFFECT.accepts(properties[KEYWORD_EFFECT_PROP]):
         return [Problem(KEYWORD_EFFECT_PROP, KEYWORD_EFFECT, "has the wrong schema")]
-    if defaults.get(KEYWORD_EFFECT_PROP) is not True:
-        return [Problem(KEYWORD_EFFECT_PROP, KEYWORD_EFFECT, "must default to true, so the keyword effect shows until the user switches it off")]
+    if defaults.get(KEYWORD_EFFECT_PROP) is not True and not (allow_disabled and defaults.get(KEYWORD_EFFECT_PROP) is False):
+        reason = "must have a boolean default" if allow_disabled else "must default to true, so the keyword effect shows until the user switches it off"
+        return [Problem(KEYWORD_EFFECT_PROP, KEYWORD_EFFECT, reason)]
     return []
 
 
 def _tier_problems(properties: dict, bound: set[str], defaults: dict, fonts: Collection[str]) -> list[Problem]:
-    """生成的普通双栏为两行，双语为两行或四行；每行固定样式参数齐全，不暴露整段共用的颜色、字重与字体。"""
+    """生成的非双语多行为 2～4 行，双语为 2 行或 4 行；每行固定样式参数齐全，不暴露整段共用的颜色、字重与字体。"""
     problems = []
     definition = properties.get(LINE_STARTS_PROP)
     count = line_count({"properties": properties})
-    allowed = (2, 4) if BILINGUAL_PROP in bound else (2,)
+    bilingual_sprite = BILINGUAL_PROP in bound
+    allowed = (2, 4) if bilingual_sprite else tuple(range(2, MAX_LINES + 1))
     if isinstance(definition, dict) and _line_starts(definition) and count not in allowed:
-        problems.append(Problem(LINE_STARTS_PROP, LINE_STARTS, f"has {definition['maxItems']} lines: a multi-line text is a two-tier text (双栏) "
-                                f"with exactly {TIERS} lines, minItems and maxItems both {TIERS}; put any further text into one of the two tiers"))
-    rules = (*TIER_STYLES, *(_tier_rules(3) + _tier_rules(4) if count == 4 and BILINGUAL_PROP in bound else ()))
+        reason = (f"has {definition['maxItems']} lines: a bilingual text needs 2 or 4 lines (one or two Chinese/English pairs)"
+                  if bilingual_sprite else
+                  f"has {definition['maxItems']} lines: a multi-line text supports 2 to {MAX_LINES} lines, with minItems and maxItems equal to the line count")
+        problems.append(Problem(LINE_STARTS_PROP, LINE_STARTS, reason))
+    rules = tuple(rule for tier in range(1, count + 1) for rule in _tier_rules(tier)) if count in allowed else TIER_STYLES
     for rule in rules:
         if rule.name in FONT_PARAMETERS:
             problems += _font_problems(rule, properties, bound, defaults, fonts)
@@ -521,7 +524,7 @@ def _tier_problems(properties: dict, bound: set[str], defaults: dict, fonts: Col
             problems.append(Problem(rule.name, rule, "has the wrong schema"))
     for name in SHARED_STYLES:
         if name in bound:
-            problems.append(Problem(name, None, f"must not be bound for a two-tier text: each tier has its own line1{name[0].upper()}{name[1:]} "
+            problems.append(Problem(name, None, f"must not be bound for a multi-line text: each line has its own line1{name[0].upper()}{name[1:]} "
                                     f"and line2{name[0].upper()}{name[1:]} (fontSize stays the shared base size)"))
     return problems
 
@@ -588,26 +591,6 @@ def keyword_default_issues(values: dict) -> list[tuple[str, object]]:
     否则会得到一个只能预览、无法保存到资产的版本。
     """
     return [(rule.name, rule.off) for rule in TEXT_KEYWORDS if rule.name in values and not _same(values[rule.name], rule.off)]
-
-
-def agent_message(kind: str | None, problems: list[Problem]) -> str:
-    """给 Agent 的英文说明：缺什么、应有的 Schema、如何在 sprite_compose 里绑定，以及关键词默认值要怎么修复。"""
-    lines = [f"The {kind} Sprite does not expose the category's required top-level parameters:"]
-    for item in problems:
-        example = f"; schema {item.rule.example}" if item.rule else ""
-        lines.append(f"- {item.name} {item.reason}{example}")
-    lines.append(
-        'Bind each one with sprite_compose "parameters": [{"name": ..., "title": <Chinese label>, '
-        '"targets": [{"instance_id": ..., "parameter": <Preset prop>}]}] after giving the Preset prop that schema.'
-    )
-    if any(item.reason.startswith(DEFAULT_REASON) for item in problems):
-        # 修复旧字效：总线每次渲染都会传入关键词与六个样式，外观留在关键词 Preset 自己的样式参数里。
-        lines.append(
-            "Keyword options are content the bus passes on every render, so a Sprite must not default them on. To repair an older "
-            "effect, keep the keyword look in a keyword Preset's own style parameters (keywordEffect...) and give the keyword options "
-            'their off defaults in this Sprite\'s default parameters: keywords [], the four switches false, keywordColor "", keywordSize 0.'
-        )
-    return "\n".join(lines)
 
 
 def operator_message(problems: list[Problem]) -> str:

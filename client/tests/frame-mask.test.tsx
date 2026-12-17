@@ -308,7 +308,7 @@ test("时间轴显示整段蒙版并按层级排列，关闭后仍可点击配�
     { id: "ai", spriteId: "sprite", name: "装饰", aspect: 9 / 16, start: 0, end: 3, length: 3 },
   ]);
   expect(rows.map((row) => row.actions[0]?.effectId)).toEqual([
-    "title", "subtitle", "bubble", "transition", "vfx", "filter", "remotion", "frame-mask", "video", "video", "video",
+    "title", "subtitle", "bubble", "transition", "vfx", "filter", "remotion", "frame-mask", "video",
   ]);
   expect(rows.find((row) => row.id === "mask:frame")?.actions[0]).toMatchObject({
     targetId: "mask:frame", start: 0, end: 30, movable: false, flexible: false,

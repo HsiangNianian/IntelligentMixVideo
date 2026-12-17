@@ -4,14 +4,15 @@
  * IMS 就绪前由前端时钟推进播放位置、就绪后接着播放；执行 bun run test。
  */
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
-import { useState, type ReactNode } from "react";
+import { createRef, useState, type ReactNode } from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { TemplatePreview } from "@/features/templates/TemplatePreview";
+import { TemplatePreview, type CaptureCover } from "@/features/templates/TemplatePreview";
 import { newDraft, type Draft, type PreviewMedia } from "@/features/templates/model";
 import { newFrameMask } from "@/features/templates/frameMask";
 import { CAN_PLAY_TIMEOUT_MS, readCatalog, STALL_TIMEOUT_MS, type PlayerEvent } from "@/features/templates/sdk";
 import { addTrack, previewContext, resolveTemplate } from "@/features/templates/tracks";
 import { sampleMedia } from "./fixtures";
+import { fetchMock } from "./setup";
 import { frames } from "./frames";
 import { defaultSplitScreen } from "@/features/templates/splitScreen";
 import { defaultAvatarEffects } from "@/features/templates/avatarEffects";
@@ -162,6 +163,90 @@ test.each([["开场时长（秒）", ""], ["头部圆形留量（倍）", ""], [
   }
 });
 
+// 一张图失败时保留草稿和原视频，不能发布缺图封面。单独重试后把上下栏重新交给同一播放器。
+test("上下蒙版读取失败仍可播放，重试成功后才允许取封面", async () => {
+  const mask = newFrameMask();
+  mask.top.imageId = "a".repeat(64);
+  mask.bottom.imageId = "b".repeat(64);
+  const draft = { ...newDraft(), frame_mask: mask };
+  const captureRef = createRef<CaptureCover>();
+  const drawImage = mock(() => {});
+  spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
+  spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,mask");
+  spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue();
+  fetchMock.mockResolvedValueOnce(new Response("top")).mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  const { player } = await mountWithSdk(draft, { captureRef });
+  await act(async () => player.finishTimeline());
+  await act(async () => player.emit("canplay"));
+  const canvas = screen.getByLabelText("模板视频预览");
+  const warning = await screen.findByRole("alert");
+  expect(warning.textContent).toContain("网络或跨域");
+  expect(canvas.contains(warning)).toBe(false);
+  expect(rowObjects()).toContain("frame-mask");
+  expect(JSON.stringify(player.setTimeline.mock.calls[0][0])).toContain(sampleMedia[0].url);
+  expect(drawImage).not.toHaveBeenCalled();
+  expect(canvas.dataset.coverReady).toBe("false");
+  await expect(captureRef.current!()).rejects.toThrow("蒙版图片读取失败");
+  clockAt();
+  fireEvent.click(screen.getByRole("button", { name: "播放" }));
+  await waitFor(() => expect(player.play).toHaveBeenCalled());
+  player.currentTime = 3;
+  await act(async () => player.emit("render"));
+
+  fetchMock.mockResolvedValueOnce(new Response("top")).mockResolvedValueOnce(new Response("bottom"));
+  fireEvent.click(screen.getByRole("button", { name: "重试蒙版" }));
+  await waitFor(() => expect(player.setTimeline).toHaveBeenCalledTimes(2));
+  expect(JSON.stringify(player.setTimeline.mock.calls[1][0])).toContain("data:image/png;base64,mask");
+  expect(drawImage).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(canvas.dataset.coverReady).toBe("false");
+  await act(async () => player.finishTimeline());
+  expect(player.currentTime).toBe(3);
+  await act(async () => player.emit("canplay"));
+  await waitFor(() => expect(player.play).toHaveBeenCalledTimes(2));
+  expect(canvas.dataset.coverReady).toBe("true");
+});
+
+// 前端时钟已定位到 3 秒，IMS 接手后尚未确认定位就收到图片，需要把播放或暂停的选择交给新时间线。
+test.each(["播放", "暂停"])("IMS 定位期间补齐蒙版，保留 3 秒位置和%s状态", async (mode) => {
+  const mask = newFrameMask();
+  mask.top.imageId = "a".repeat(64);
+  mask.bottom.enabled = false;
+  spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage() {} } as unknown as CanvasRenderingContext2D);
+  spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,mask");
+  spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue();
+  let resolveImage!: (response: Response) => void;
+  fetchMock.mockReturnValueOnce(new Promise<Response>(resolve => { resolveImage = resolve; }));
+  const { player } = await mountWithSdk({ ...newDraft(), frame_mask: mask });
+  clockAt();
+  fireEvent.change(screen.getByLabelText("预览进度"), { target: { value: "3" } });
+  if (mode === "播放") fireEvent.click(screen.getByRole("button", { name: "播放" }));
+  await act(async () => player.finishTimeline());
+  await act(async () => player.emit("canplay"));
+  await waitFor(() => expect(player.currentTime).toBe(3));
+  expect(player.play).not.toHaveBeenCalled();
+  await act(async () => resolveImage(new Response("image")));
+  await waitFor(() => expect(player.setTimeline).toHaveBeenCalledTimes(2));
+  await act(async () => player.finishTimeline());
+  // SDK 重建视频节点时可能先画出第零帧，交接完成前这帧不能覆盖前端时间。
+  player.currentTime = 0;
+  await act(async () => {
+    player.emit("canplay");
+    await Promise.resolve();
+    player.emit("render");
+  });
+  await waitFor(() => expect(player.currentTime).toBe(3));
+  expect(player.play).not.toHaveBeenCalled();
+  await act(async () => player.emit("playerSeeked", { currentTime: 3 }));
+  if (mode === "播放") await waitFor(() => expect(player.play).toHaveBeenCalledTimes(1));
+  else {
+    expect(screen.getByText("预览已暂停")).toBeTruthy();
+    expect(player.play).not.toHaveBeenCalled();
+  }
+  expect(screen.getByLabelText<HTMLInputElement>("预览进度").value).toBe("3");
+});
+
+// 纯色改渐变沿用暂停回零和降级预览的绘制逻辑。
 test("修改渐变暂停回零并刷新 SDK，降级复用 PNG，关闭即移除", async () => {
   spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ fillRect() {}, fillStyle: "" } as unknown as CanvasRenderingContext2D);
   spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,mask");
@@ -368,6 +453,19 @@ test("SDK 还没载入时间线时时间轴行已按草稿显示并随修改更�
   view.rerender(<TemplatePreview {...props(addTrack(draft, filter, "filter").draft)} />);
   expect(rowObjects()).toContain("filter");
   expect(player.setTimeline).toHaveBeenCalledTimes(1);
+});
+
+// 场景：预览中的气泡与时间轴共用实例 ID，未到开始时间的同款气泡不能被误选。
+test("预览只允许选中当前可见的气泡实例", async () => {
+  const bubble = readCatalog().find((asset) => asset.category === "bubble")!;
+  const first = addTrack(newDraft(), bubble, "bubble");
+  const second = addTrack(first.draft, bubble, "bubble");
+  second.draft.tracks.find((item) => item.id === second.id)!.start = 2;
+  const onSelect = mock();
+  await mountWithSdk(second.draft, { onSelect });
+  expect(screen.queryAllByRole("button", { name: "选择气泡字 2" }).length).toBe(0);
+  fireEvent.click(screen.getByRole("button", { name: "选择气泡字 1" }));
+  expect(onSelect).toHaveBeenCalledWith(first.id);
 });
 
 /** 本例换下的 setTimeout，用例结束时恢复。 */

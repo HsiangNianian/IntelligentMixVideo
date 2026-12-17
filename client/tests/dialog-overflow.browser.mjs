@@ -23,10 +23,10 @@ try {
   await page.goto(url);
   // 新建草稿后回到主页选择已有模板，放弃修改会读取详情并在保护弹窗内显示错误。
   await page.getByRole("button", { name: "新建云端模板" }).click();
-  await page.getByLabel("模板名称").fill("溢出测试");
+  await page.getByLabel("模板名称", { exact: true }).fill("溢出测试");
   await page.getByRole("button", { name: "进入编辑" }).click();
   await page.getByRole("region", { name: "模板信息" }).waitFor();
-  await page.getByRole("button", { name: "主页", exact: true }).click();
+  await page.getByRole("button", { name: "返回主页", exact: true }).click();
   await page.getByRole("button", { name: `选择模板：${template.name}` }).click();
   const dialog = page.getByRole("dialog", { name: "保存当前修改？" });
   await dialog.getByRole("button", { name: "放弃修改" }).click();
