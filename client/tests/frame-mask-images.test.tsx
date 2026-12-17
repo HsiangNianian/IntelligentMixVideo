@@ -43,7 +43,11 @@ test("图片上传成功才替换，保存重开并切换填充", async () => {
   fireEvent.change(screen.getByLabelText("上栏高度"), { target: { value: "30" } });
   await act(async () => finishUpload(Response.json({ imageId: first }, { status: 201 })));
   expect(screen.queryByLabelText("上栏颜色")).toBeNull();
-  expect(screen.getByRole("img", { name: "上栏图片缩略图" })).toBeTruthy();
+  // 缩略图和画布应共用带 CORS 的新地址，旧版无 Origin 的一年缓存不能被预览命中。
+  const thumb = screen.getByRole<HTMLImageElement>("img", { name: "上栏图片缩略图" });
+  expect(thumb.getAttribute("crossorigin")).toBe("anonymous");
+  expect(thumb.src).not.toEndWith(`/frame-mask-images/${first}`);
+  await waitFor(() => expect(fetchMock.mock.calls.some(([url]) => String(url) === thumb.src)).toBe(true));
   expect(screen.getByLabelText<HTMLInputElement>("上栏高度").value).toBe("30");
   expect(saves).toBe(0);
   fireEvent.click(screen.getByRole("button", { name: "保存模板" }));

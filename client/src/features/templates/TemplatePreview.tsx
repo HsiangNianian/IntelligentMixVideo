@@ -4,15 +4,18 @@
  * 播放按钮、进度条、时间轴、文字选择框与 AI 资产都只跟随这个位置，不等 IMS。卸载时清理订阅、异步任务和生成图片的 Blob URL。
  */
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
 import { captureCoverFrame, captureFrame } from "./coverCapture";
 import { frameMaskImage, frameMaskRects } from "./frameMask";
 import { useFrameMaskImages } from "./useFrameMaskImages";
-import { Maximize2, Pause, Play, RotateCw } from "lucide-react";
+import { Maximize2, Pause, Play, RotateCw, SkipBack } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { previewOpeningDuration } from "./avatarPreview";
 import { Hint } from "@/components/Hint";
 import { Spinner } from "@/components/ui/spinner";
+import { cn } from "@/lib/utils";
 import { textKey, type Draft, type EffectAsset, type PreviewMedia } from "./model";
+import { isTextTarget } from "./effects";
 import { CAN_PLAY_TIMEOUT_MS, deferLicenseRequest, STALL_TIMEOUT_MS, loadSDK, readCatalog, waitForCanPlay, watchMattingFailures, watchPlayer, watchSdkMedia, type CanPlayResult, type Player } from "./sdk";
 import { BasicVideoPreview } from "./BasicVideoPreview";
 import { PreviewClock, type PlaybackHandle } from "./previewClock";
@@ -21,7 +24,7 @@ import { centeredPlayerTimeline } from "./centeredTransitions";
 import { PreviewTimeline, type PreviewTimelineHandle } from "./PreviewTimeline";
 import { SpriteOverlay, type SpriteOverlayHandle } from "./SpriteOverlay";
 import type { ScreenPoint } from "./splitScreen";
-import { PREVIEW_FPS, type ResolvedTimeline } from "./tracks";
+import { PREVIEW_FPS, trackLabel, type ResolvedTimeline } from "./tracks";
 import { MasterVideoInput } from "./MasterVideoInput";
 import { debugLog, describe, diagnosticsEnabled, MEDIA_ERRORS, watchWindow } from "@/lib/diagnostics";
 import { watchPlayback } from "./playbackStats";
@@ -30,6 +33,8 @@ import { watchPlayback } from "./playbackStats";
 export type CaptureCover = (stream?: MediaStream) => Promise<Blob>;
 
 interface Props {
+  /** 编辑器把轨道放在预览和参数下方，独立预览未指定挂载点时保持内联。 */
+  timelineHost?: HTMLElement | null;
   captureRef?: Ref<CaptureCover>;
   coverAssetsReady?: boolean;
   draft: Draft;
@@ -54,11 +59,11 @@ interface Props {
 
 /** 时间轴标记由三条片段和一条播放指针组成。 */
 function TimelineMark() {
-  return <span className="template-timeline-mark flex size-8 items-center justify-center rounded-lg" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" className="size-5"><rect x="2" y="7" width="8" height="4" rx="1" fill="currentColor" /><rect x="14" y="7" width="8" height="4" rx="1" fill="currentColor" /><rect x="5" y="15" width="13" height="4" rx="1" fill="currentColor" /><path d="M12 4v17m-2-18h4l-2 3-2-3Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /></svg></span>;
+  return <span className="flex items-center justify-center" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" className="size-5"><rect x="2" y="7" width="8" height="4" rx="1" fill="currentColor" /><rect x="14" y="7" width="8" height="4" rx="1" fill="currentColor" /><rect x="5" y="15" width="13" height="4" rx="1" fill="currentColor" /><path d="M12 4v17m-2-18h4l-2 3-2-3Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /></svg></span>;
 }
 
 /** 有效修改全量更新时间线并回到开头；无效输入保留预览，快速修改只应用最新有效草稿。 */
-export function TemplatePreview({ captureRef, coverAssetsReady = true, draft: editingDraft, media, resolved, mediaError, onRetryMedia, onMediaChange, videoInputKey, onCatalog, selectedId, selectionTargets, onSelect, sprites = [], onSpriteMove, videoOrder = defaultVideoOrder, avatarSource = 0, previewCenter = defaultPreviewCenter }: Props) {
+export function TemplatePreview({ timelineHost, captureRef, coverAssetsReady = true, draft: editingDraft, media, resolved, mediaError, onRetryMedia, onMediaChange, videoInputKey, onCatalog, selectedId, selectionTargets, onSelect, sprites = [], onSpriteMove, videoOrder = defaultVideoOrder, avatarSource = 0, previewCenter = defaultPreviewCenter }: Props) {
   // 双语片段在验证草稿和应用 SDK 时间线时都替换中英文字，保留数字人预览的取景坐标。
   const bilingualClips = useMemo(() => new Set(sprites.filter((clip) => clip.bilingual).map((clip) => clip.id)), [sprites]);
   // 沿用时间轴构建的校验结果；有效草稿只缓存给预览，父组件保存的仍是当前编辑值。
@@ -86,7 +91,8 @@ export function TemplatePreview({ captureRef, coverAssetsReady = true, draft: ed
   const openingDuration = previewOpeningDuration(draft.avatar_effects, duration);
   const mattingPreview = draft.split_screen?.enabled && draft.split_screen.layout !== "circle" && draft.avatar_effects?.removeBackground;
   // 改由 Remotion 字效显示的文字变化时，SDK 需要重新应用时间线以隐藏或恢复 IMS 文字；双语字效还替换英文文字。
-  const replacedTexts = [...remotionTexts(draft, bilingualClips)].sort().join();
+  const boundTexts = remotionTexts(draft, bilingualClips);
+  const replacedTexts = [...boundTexts].sort().join();
   const stage = useRef<HTMLDivElement>(null);
   const container = useRef<HTMLDivElement>(null);
   const latest = useRef(draft);
@@ -113,9 +119,9 @@ export function TemplatePreview({ captureRef, coverAssetsReady = true, draft: ed
   })), [rows, sprites, selectionTargets]);
   const [attempt, setAttempt] = useState(0);
   const maskImages = useFrameMaskImages(draft.frame_mask, PREVIEW_CANVAS.height, attempt);
-  const latestMaskImages = useRef(maskImages);
-  latestMaskImages.current = maskImages;
-  useEffect(() => { apply.current?.(); }, [maskImages.images, maskImages.error]);
+  const latestMaskImages = useRef(maskImages.images);
+  latestMaskImages.current = maskImages.images;
+  const previousMaskReady = useRef(maskImages.ready);
   const [status, setStatus] = useState("正在加载预览组件…");
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -140,18 +146,19 @@ export function TemplatePreview({ captureRef, coverAssetsReady = true, draft: ed
   const [seeking, setSeeking] = useState(false);
   const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(false);
-  // 最新的播放状态：换画面来源时按它决定新来源是否接着播放，不等 React 渲染。
+  // 播放意图包含等待 SDK 定位确认的阶段，画面来源切换时不能丢失。
   const playingNow = useRef(false);
   // 有画面在播放：IMS 预览就绪，或已降级且基础视频可以播放。
   const videoReady = ready || (basicFallback && basicReady);
   // 播放按钮、进度条、时间轴与文字选择框只需要解析出的时间：前端时钟随时可用，不等 IMS 或基础视频。
-  const controlsReady = duration > 0 && maskImages.ready;
+  const controlsReady = duration > 0;
   // 当前推进播放位置的画面来源：IMS 就绪时用它，降级后用基础视频，二者都不可用时用前端时钟。
   const source = ready ? "ims" : basicFallback && basicReady ? "basic" : "clock";
   // PreviewClock 只创建一次；用 ref 让它的回调判断当前是否仍由前端时钟驱动，避免来源交接时覆盖新状态。
   const sourceRef = useRef<"ims" | "basic" | "clock">("clock");
   sourceRef.current = source;
-  latest.current = draft;
+  // 图片未就绪时只从 SDK 画面略去上下蒙版，保留草稿和编辑轨道。图片到达后按实际蒙版重新应用。
+  latest.current = maskImages.ready ? draft : { ...draft, frame_mask: undefined };
   latestMedia.current = media;
   latestOrder.current = videoOrder;
   latestResolved.current = resolved;
@@ -344,11 +351,6 @@ export function TemplatePreview({ captureRef, coverAssetsReady = true, draft: ed
           const currentBilingual = latestBilingual.current;
           const currentResolved = latestResolved.current;
           if (!currentMedia || !currentResolved) { instance.pause(); return; }
-          if (!latestMaskImages.current.ready) {
-            instance.pause();
-            setStatus(latestMaskImages.current.error || "正在读取蒙版图片…");
-            return;
-          }
           const applyStarted = performance.now();
           const currentCenter = latestCenter.current;
           const timeline = buildTimeline(currentDraft, latestCatalog.current, currentMedia, currentResolved, currentOrder, latestAvatar.current, currentCenter, currentBilingual);
@@ -363,7 +365,7 @@ export function TemplatePreview({ captureRef, coverAssetsReady = true, draft: ed
           // 生成转场画面与 SDK 载入时间线同样设上限：卡在这里时 canplay 的计时还没开始，不能一直停在加载中。
           clearTimeout(applyTimer);
           applyTimer = setTimeout(() => switchToBasicVideo(`${CAN_PLAY_TIMEOUT_MS / 1000} 秒内没有载入时间线`), CAN_PLAY_TIMEOUT_MS);
-          const playback = await centeredPlayerTimeline(timeline, controller.signal, transitionFrames, latestMaskImages.current.images);
+          const playback = await centeredPlayerTimeline(timeline, controller.signal, transitionFrames, latestMaskImages.current);
           previewMasks = new Map();
           imageIds.clear();
           for (const row of playback.VideoTracks) for (const clip of row.VideoTrackClips) {
@@ -402,8 +404,8 @@ export function TemplatePreview({ captureRef, coverAssetsReady = true, draft: ed
           }
         } while (!disposed && applied !== revision);
         if (!disposed) {
-          // 修改后从开头开始；界面时间由前端时钟持有，IMS 就绪时再交接到当前位置。
-          instance.currentTime = 0;
+          // 编辑已将前端时间归零。仅补齐蒙版时保留当前位置，等 canplay 后再由播放来源交接定位。
+          if (clockTime.current === 0) instance.currentTime = 0;
           // 只有 canplay 才证明播放节点已建好；超时或取消都不能把预览标为可播放。
           const readiness = await canPlay;
           if (!disposed && !basicRequested && applied === revision && readiness === "canplay" && !mediaFailed) {
@@ -547,7 +549,7 @@ export function TemplatePreview({ captureRef, coverAssetsReady = true, draft: ed
         });
         subscription = instance.event$.subscribe((event) => {
           // 只有 IMS 就绪后才由 SDK 推进播放位置：加载与应用修改时、素材无法播放或已切换基础视频后，SDK 仍可能发出事件，不能改写前端时间。
-          if (disposed || active || !instance || basicRequested || mediaFailed) return;
+          if (disposed || active || !instance || basicRequested || mediaFailed || sourceRef.current !== "ims") return;
           if (event.type === "playerSeeked") {
             if (event.data?.currentTime !== undefined) observeFrame(event.data.currentTime);
             if (seekTarget !== null && event.data?.currentTime !== undefined && Math.abs(event.data.currentTime - seekTarget) <= 0.05)
@@ -577,7 +579,9 @@ export function TemplatePreview({ captureRef, coverAssetsReady = true, draft: ed
     const play = (start: number) => {
       if (!instance || active || disposed) return;
       cancel();
-      changePlaying(false);
+      // 蒙版可能在 playerSeeked 前触发新时间线。先交给前端时钟记住目标，仍由 finishSeek 启动 SDK。
+      playingNow.current = true;
+      showTime(start);
       seekTarget = start;
       resumeAfterSeek = true;
       setStatus("正在定位播放位置…");
@@ -647,9 +651,15 @@ export function TemplatePreview({ captureRef, coverAssetsReady = true, draft: ed
   }, [attempt, media]);
 
   useEffect(() => {
+    // 蒙版就绪状态改变时立即应用，并通过同一 effect 的清理取消旧的延迟提交。
+    if (previousMaskReady.current !== maskImages.ready) {
+      previousMaskReady.current = maskImages.ready;
+      apply.current?.();
+      return;
+    }
     const timer = window.setTimeout(() => apply.current?.(), 250);
     return () => window.clearTimeout(timer);
-  }, [draft.tracks, draft.frame_mask, draft.split_screen, draft.avatar_effects, previewCenter, avatarSource, media, videoOrder, resolved, replacedTexts, previewError]);
+  }, [maskImages.ready, draft.tracks, draft.frame_mask, draft.split_screen, draft.avatar_effects, previewCenter, avatarSource, media, videoOrder, resolved, replacedTexts, previewError]);
 
   // 无效输入暂停并保留当前帧；有效修改回到开头，IMS 随后重新应用时间线。
   useEffect(() => {
@@ -708,7 +718,8 @@ export function TemplatePreview({ captureRef, coverAssetsReady = true, draft: ed
       }
     }
   });
-  const canvas = <div ref={stage} data-cover-ready={coverAssetsReady && ready && !failed && !seeking && !previewError && !mediaError && !mediaFailures.length && maskImages.ready}
+  const canvas = <div ref={stage} data-cover-mask-error={maskImages.error || undefined}
+        data-cover-ready={coverAssetsReady && ready && !failed && !seeking && !previewError && !mediaError && !mediaFailures.length && maskImages.ready}
         data-cover-time={time} data-cover-layers={sprites.filter(clip => clip.start <= 1 && clip.end > 1).length} className="template-preview-canvas relative mx-auto w-full overflow-hidden rounded-lg bg-black" style={{ aspectRatio: `${PREVIEW_CANVAS.width} / ${PREVIEW_CANVAS.height}`, maxWidth: `${48 * PREVIEW_CANVAS.width / PREVIEW_CANVAS.height}dvh`, "--preview-ratio": PREVIEW_CANVAS.width / PREVIEW_CANVAS.height } as CSSProperties} aria-label="模板视频预览">
         {/* 播放器与叠加层共用一个按画布比例排布的画面框：全屏时画布撑满屏幕，画面框仍按视频比例居中，字效与选择框随画面缩放而不是按整个屏幕排布。 */}
         <div className="template-preview-frame absolute inset-0 overflow-hidden">
@@ -720,36 +731,62 @@ export function TemplatePreview({ captureRef, coverAssetsReady = true, draft: ed
             onError={() => { setFailed(true); setStatus("基础视频预览加载失败，请检查视频编码与跨域访问配置后重试。"); }}
             onEnd={() => { if (source !== "basic") return; changePlaying(false); setStatus("预览结束，点击播放可重播"); }} />}
           {showFallbackMask && fallbackMask && <img alt="上下蒙版预览" src={fallbackMask} className="pointer-events-none absolute inset-0 size-full" />}
-          {controlsReady && onSelect && draft.tracks.filter((item) => (item.target === "title" || item.target === "subtitle") && item.enabled !== false && !remotionTexts(draft, bilingualClips).has(textKey(item.target, item.language))).map((item) => {
+          {controlsReady && onSelect && draft.tracks.map((item) => {
+            const role = item.target;
+            if (!isTextTarget(role) || item.enabled === false || boundTexts.has(textKey(role, item.language))) return null;
             const interval = resolved?.tracks[item.id];
             if (!interval || time < interval.start || time >= interval.end) return null;
-            const role = item.target as "title" | "subtitle";
             const point = draft.split_screen?.enabled && role === "subtitle" && time >= openingDuration ? draft.split_screen[item.language === "en" ? "subtitleEn" : "subtitle"] : { x: item.editor[`${role}X`], y: item.editor[`${role}Y`] };
-            return <button key={item.id} type="button" aria-label={`选择${item.language === "en" ? "英文" : "中文"}${role === "title" ? "标题" : "字幕"}`} aria-pressed={selectedId === item.id}
-              className={`absolute -translate-x-1/2 rounded-sm border border-dashed hover:border-primary focus-visible:ring-2 focus-visible:ring-ring ${selectedId === item.id ? "border-primary" : "border-transparent"}`}
-              style={{ left: `${point.x}%`, top: `${point.y}%`, width: "90%", height: `${item.editor[`${role}Size`] * 1.5 / PREVIEW_CANVAS.height * 100}%`, minHeight: 12 }}
+            // 气泡按半幅宽度从左上角定位，用约 2:1 的点击区覆盖装饰背景；标题、字幕的 X 是文字中心。
+            const label = role === "bubble" ? trackLabel(item, draft.tracks) : `${item.language === "en" ? "英文" : "中文"}${role === "title" ? "标题" : "字幕"}`;
+            return <button key={item.id} type="button" aria-label={`选择${label}`} aria-pressed={selectedId === item.id}
+              className={cn("absolute rounded-sm border border-dashed hover:border-primary focus-visible:ring-2 focus-visible:ring-ring",
+                role === "bubble" ? "w-1/2 aspect-[2/1]" : "w-[90%] -translate-x-1/2",
+                selectedId === item.id ? "border-primary" : "border-transparent")}
+              style={{ left: `${point.x}%`, top: `${point.y}%`, height: role === "bubble" ? undefined : `${item.editor[`${role}Size`] * 1.5 / PREVIEW_CANVAS.height * 100}%`, minHeight: 12 }}
               onClick={() => onSelect(item.id)} />;
           })}
           {sprites.length > 0 && <SpriteOverlay ref={overlay} clips={sprites} stageAspect={PREVIEW_CANVAS.width / PREVIEW_CANVAS.height} initialTime={time} selectedId={selectedId} onMove={onSpriteMove} onSelect={onSelect} />}
         </div>
         {!videoReady && !failed && <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-white/60"><Spinner className="size-6" /></div>}
-        {maskImages.error && <div role="alert" className="absolute inset-0 z-20 flex items-center justify-center bg-background p-5 text-sm text-destructive">{maskImages.error}</div>}
         {onMediaChange && <Hint label="全屏预览"><Button type="button" variant="ghost" size="icon-xs" aria-label="全屏预览" onClick={() => { if (stage.current) void stage.current.requestFullscreen(); }} className="template-preview-fullscreen absolute bottom-2 right-2 rounded-[5px] p-0"><Maximize2 className="size-3" aria-hidden="true" /></Button></Hint>}
       </div>;
   if (!onMediaChange) return canvas;
-  return <section aria-label="实时预览" className="flex min-h-full min-w-0 flex-col">
-    <div className="template-preview-stage border-b px-4 pb-3 pt-4 lg:px-7 lg:pt-5"><div className="mx-auto max-w-[900px]">
-      <div className="mb-3 flex items-center justify-between gap-3"><div className="flex items-center gap-2"><span className="template-live-dot size-1.5 rounded-full" aria-hidden="true" /><h2 className="text-[13px] font-semibold">实时预览</h2></div><div className="flex items-center gap-2"><span className="rounded-md border px-2 py-1 text-[11px] tabular-nums text-muted-foreground">{PREVIEW_CANVAS.width} × {PREVIEW_CANVAS.height}</span><Hint label="刷新预览"><Button type="button" variant="ghost" size="icon-xs" aria-label="刷新预览" onClick={() => setAttempt((value) => value + 1)} className="rounded-[5px] p-0"><RotateCw className="size-3" aria-hidden="true" /></Button></Hint></div></div>
-      {canvas}
-      <div className="template-preview-controls flex flex-wrap items-center gap-2.5 py-3">
-        <Hint label={playing ? "暂停" : "播放"}><Button type="button" aria-label={playing ? "暂停" : "播放"} disabled={!controlsReady || seeking} onClick={() => { if (playing) activePlayback().pause(); else activePlayback().play(); }} className="template-preview-play size-8 shrink-0 rounded-lg p-0">{playing ? <Pause className="size-4 fill-current" aria-hidden="true" /> : <Play className="ml-0.5 size-4 fill-current" aria-hidden="true" />}</Button></Hint>
-        <Button type="button" variant="ghost" size="sm" disabled={!controlsReady || seeking} onClick={() => activePlayback().play(0)} className="template-preview-restart h-8 px-2 text-[11px]">从头重播</Button>
-        <input type="range" aria-label="预览进度" min={0} max={duration} step={0.1} value={Math.min(time, duration)} disabled={!controlsReady} onChange={(event) => activePlayback().seek(Number(event.target.value))} className="template-preview-progress min-w-20 flex-1" style={{ "--preview-progress": `${duration > 0 ? time / duration * 100 : 0}%` } as CSSProperties} />
-        <span className="min-w-20 text-right text-[11px] font-medium tabular-nums">{time.toFixed(1)} <span className="font-normal text-muted-foreground">/ {duration.toFixed(1)} 秒</span></span>
-        {onMediaChange && <MasterVideoInput key={videoInputKey} media={media} onChange={onMediaChange} />}
+  // 时间轴继续由同一个播放时钟驱动，尺寸变化时仅调整布局。
+  const timeline = <div className="template-preview-timeline min-w-0 px-3 pb-1">
+    <div className="flex h-8 items-center justify-between gap-2">
+      <div className="flex items-center gap-2"><TimelineMark /><h2 className="text-sm font-semibold">时间轴</h2></div>
+      <div className="flex gap-3 text-[11px] tabular-nums text-muted-foreground">
+        <span>{time.toFixed(1)} / {duration.toFixed(1)} 秒</span>
+        <span>{draft.tracks.length + (draft.frame_mask ? 1 : 0) + (draft.avatar_effects?.openingEnabled ? 1 : 0)} 个对象</span>
       </div>
+    </div>
+    <PreviewTimeline ref={track} rows={timelineRows} disabled={!controlsReady} time={time} duration={duration} selectedId={selectedId} onSelect={onSelect} onSeek={(value) => activePlayback().seek(value)} />
+  </div>;
+  return <section aria-label="实时预览" className="template-preview-stage flex min-w-0 flex-col">
+    <div className="template-preview-monitor relative flex items-center justify-center">
+      {canvas}
+      <span className="pointer-events-none absolute left-2 top-2 rounded bg-black/50 px-2 py-1 text-[10px] tabular-nums text-white">{PREVIEW_CANVAS.width} × {PREVIEW_CANVAS.height}</span>
+    </div>
+    <div className="template-preview-controls flex shrink-0 flex-col gap-1">
+      <input type="range" aria-label="预览进度" min={0} max={duration} step={0.1} value={Math.min(time, duration)} disabled={!controlsReady} onChange={(event) => activePlayback().seek(Number(event.target.value))} className="template-preview-progress w-full" style={{ "--preview-progress": `${duration > 0 ? time / duration * 100 : 0}%` } as CSSProperties} />
+      <div className="flex flex-wrap items-center justify-between gap-1 px-2 pb-1">
+        <span className="min-w-20 text-left text-[11px] font-medium tabular-nums">{time.toFixed(1)} <span className="font-normal text-muted-foreground">/ {duration.toFixed(1)} 秒</span></span>
+        <div className="flex items-center gap-1">
+          <Hint label="从头重播"><Button type="button" variant="ghost" size="icon-xs" aria-label="从头重播" disabled={!controlsReady || seeking} onClick={() => activePlayback().play(0)}><SkipBack className="size-3.5" /></Button></Hint>
+          <Hint label={playing ? "暂停" : "播放"}><Button type="button" aria-label={playing ? "暂停" : "播放"} disabled={!controlsReady || seeking} onClick={() => { if (playing) activePlayback().pause(); else activePlayback().play(); }} variant="ghost" size="icon-sm">{playing ? <Pause className="size-4 fill-current" aria-hidden="true" /> : <Play className="ml-0.5 size-4 fill-current" aria-hidden="true" />}</Button></Hint>
+          <Hint label="刷新预览"><Button type="button" variant="ghost" size="icon-xs" aria-label="刷新预览" onClick={() => setAttempt((value) => value + 1)}><RotateCw className="size-3.5" /></Button></Hint>
+        </div>
+        <MasterVideoInput key={videoInputKey} media={media} onChange={onMediaChange} />
+      </div>
+    </div>
+    <div className="relative max-h-24 shrink-0 overflow-y-auto px-2">
       <p role={failed || mediaError ? "alert" : "status"} className={failed || mediaError ? "text-xs text-destructive" : videoReady ? "sr-only" : "text-[11px] text-muted-foreground"}>{mediaError || status}</p>
       {mediaError && !media && <Button type="button" variant="outline" onClick={onRetryMedia}>重试读取视频</Button>}
+      {maskImages.error ? <div className="flex items-center gap-2">
+        <p role="alert" className="text-xs text-destructive">暂不显示上下蒙版。{maskImages.error}</p>
+        <Button type="button" size="sm" variant="outline" onClick={maskImages.retry}>重试蒙版</Button>
+      </div> : !maskImages.ready && <p role="status" className="text-xs text-muted-foreground">正在读取蒙版图片…</p>}
       {previewError && <p role="alert" className="text-xs text-destructive">{previewError}</p>}
       {mediaFailures.length > 0 && <div role="alert" className="space-y-1 text-xs text-destructive">{mediaFailures.map((message) => <p key={message}>{message}</p>)}</div>}
       {(failed || mediaFailures.length > 0) && <Button type="button" variant="outline" onClick={() => setAttempt((value) => value + 1)}>重试预览</Button>}
@@ -757,9 +794,8 @@ export function TemplatePreview({ captureRef, coverAssetsReady = true, draft: ed
       {mattingPreview && <p className="text-[11px] text-muted-foreground">{basicFallback ? "SDK 抠像预览不可用，当前保留原视频背景。" : "SDK 本地人物抠像预览，首次加载模型可能较慢；边缘与云端成片可能不一致。"}</p>}
       {basicFallback && <Button type="button" variant="outline" onClick={() => setAttempt((value) => value + 1)}>重试 IMS 预览</Button>}
       {notices.length > 0 && <ul aria-label="时间调整说明" className="space-y-1 text-xs text-muted-foreground">{notices.map((notice, index) => <li key={index}>{notice}</li>)}</ul>}
-    </div></div>
-    <div className="template-preview-timeline flex-1 px-4 pb-5 pt-4 lg:px-7"><div className="mx-auto max-w-[900px]"><div className="mb-3 flex items-center justify-between gap-3"><div className="flex items-center gap-2"><TimelineMark /><h2 className="text-[13px] font-semibold">时间轴</h2></div><div className="flex items-center gap-3 text-[11px] tabular-nums text-muted-foreground"><span className="font-semibold text-foreground">{time.toFixed(1)} / {duration.toFixed(1)} 秒</span><span>{draft.tracks.length + (draft.frame_mask ? 1 : 0) + (draft.avatar_effects?.openingEnabled ? 1 : 0)} 个对象</span></div></div><PreviewTimeline ref={track} rows={timelineRows} disabled={!controlsReady} time={time} duration={duration} selectedId={selectedId} onSelect={onSelect} onSeek={(value) => activePlayback().seek(value)} />
-    </div></div>
+    </div>
+    {timelineHost === undefined ? timeline : timelineHost && createPortal(timeline, timelineHost)}
   </section>;
 }
 

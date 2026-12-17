@@ -157,7 +157,7 @@ export function PreviewPanel({
   const c = version?.spec.composition;
   const aspect = c ? c.width / c.height : 9 / 16;
   return (
-    <section aria-label="实时预览" className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-canvas">
+    <section aria-label="实时预览" className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-canvas lg:bg-surface">
       <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line bg-surface px-4 text-[13px] font-medium">
         <Film className="size-4" />
         预览

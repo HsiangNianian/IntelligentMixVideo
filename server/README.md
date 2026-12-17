@@ -60,7 +60,7 @@ PORT=8010 uv run --locked server
 | GET | `/template/preview-mask` | 几何圆角蒙版 MP4，供 SDK 实时预览；不访问用户媒体或数据库 |
 | GET | `/template/preview-circle-mask` | 头部圆形与羽化蒙版 MP4，仅接收预览几何，不分析人脸 |
 | POST | `/template/frame-mask-images` | multipart `file` 上传静态蒙版图片，成功返回 201 与 `{ "imageId": "内容哈希" }` |
-| GET | `/template/frame-mask-images/{image_id}` | 按 64 位小写十六进制引用读取 PNG，不可变缓存；非法引用 422、缺失 404、存储故障 503 |
+| GET | `/template/frame-mask-images/{image_id}` | 按 64 位小写十六进制引用读取 PNG，不可变缓存。PNG 响应始终带 `Vary: Origin`，包括未提供 `Origin` 或来源未获允许的请求。非法引用 422、缺失 404、存储故障 503 |
 
 客户端首次在主页读取模板列表后，用内置样片在本机补齐有效旧模板的封面。发布版本仍为模板 ID 的初版内置封面也修正一次。编辑器新建模板、修改画面或换视频并保存时，使用当前素材重新取帧。两条流程均在预览第 1 秒的标题、字幕、蒙版与字效绘制完成后上传 PNG。失败可在主页刷新重试。
 

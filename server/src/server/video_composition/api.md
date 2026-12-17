@@ -60,7 +60,7 @@
 | --- | --- | --- | --- |
 | `text` | string/null | standard | 数字人口播文案，非空时选择数字人模式；最多 20000 字符 |
 | `copy` | string/null | 否 | 纯素材配音的字幕文案，最多 20000 字符；与 `text` 不得同时非空，判定模式后内部统一保存为 `text` |
-| `videoUrl` | string/null | standard | 数字人视频 HTTP(S) 直链；不参与模式判断，纯素材模式即使携带也不作为主视频使用 |
+| `videoUrl` | string/null | standard | 数字人视频 HTTP(S) 直链；空字符串 `""` 按 null 处理，standard 仍须提供有效地址；不参与模式判断，纯素材模式即使携带也不作为主视频使用 |
 | `audioUrl` | string/null | standard / materials_voice | 配音 HTTPS 直链，供 ASR 获取完整音频时长和合成；非空口播文案必须提供此字段，无语音必须省略或传 null |
 | `styleId` | string(UUID) | 是 | 已保存的云端模板 ID；后台从服务端模板存储读取 |
 | `title` | string/null | 否 | 标题；省略、null 或全空白时不生成标题 |
@@ -112,7 +112,7 @@ URL 不接受 Markdown 链接、空白、用户名密码或 `#fragment`，允许
 
 实际调用素材匹配时，服务端通过 FFprobe 探测 `audioUrl` 文件总秒数，以不主动舍入的浮点数写入上游请求 `audio_duration`；调用方无需新增参数。探测失败或时长无效时省略该字段并继续匹配，在任务 `matching` 日志的 `output` 中记录 `audio_duration_omitted`、`audio_duration_sent: false`、原因与脱敏异常详情。此值只用于匹配，原有 ASR 总时长和合成规则不变；不匹配的模式不探测，也不发送 `videoDuration`。
 
-两个纯素材模式均使用后端 FFprobe 读取视频流实际时长，图片每张 3 秒。按顺序探测至足够覆盖目标，不访问后续未使用素材；不足报 `materials_duration_insufficient`，视频无法读取或缺少有效视频流时长报 `material_probe_failed`，不拿可能更长的容器音轨时长代替。POST 先返回任务 ID，以上错误通过查询与终态回调报告，不提交 IMS。超长时裁切最后实际使用的素材（图片也可裁短），相等则完整使用，不循环补足。素材时长快照保存后，恢复组装不再探测。
+两个纯素材模式均使用后端 FFprobe 读取视频流实际时长，图片默认每张 3 秒。按顺序探测至足够覆盖目标，不访问后续未使用素材。`materials_voice` 素材总时长不足且最后一项是图片时，将这张图片延长至完整配音结束，其余素材时长与顺序保持不变；只有一张图片时覆盖整段配音。末尾是视频或处于 `materials_silent` 时，时长不足仍报 `materials_duration_insufficient`。视频无法读取或缺少有效视频流时长报 `material_probe_failed`，不拿可能更长的容器音轨时长代替。POST 先返回任务 ID，以上错误通过查询与终态回调报告，不提交 IMS。超长时裁切最后实际使用的素材（图片也可裁短），相等则完整使用，不循环补足。素材时长快照（含延长后的末图时长）保存后，恢复组装不再探测。
 
 模板里有 Remotion 字效作用于标题或底部字幕（`remotion` 轨道的 `text_target`）时，这段文字由叠加视频显示，IMS 时间线不生成对应的标题或字幕，也不为它补默认样式；Remotion 片段本身不进入 IMS 时间线。
 

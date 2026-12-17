@@ -1,4 +1,4 @@
-/** 减少动态效果浏览器回归：系统偏好 reduce 时浮层 CSS 动画被压缩；宽屏设置导航不保留隐藏提示层，Esc 一次即可关闭弹窗；执行 bun tests/reduced-motion.browser.mjs。 */
+/** 减少动态效果浏览器回归：系统偏好 reduce 时浮层 CSS 动画被压缩；顶栏设置按钮不保留隐藏提示层，Esc 一次即可关闭弹窗；执行 bun tests/reduced-motion.browser.mjs。 */
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 
@@ -13,7 +13,7 @@ try {
   await page.route((target) => target.pathname.startsWith("/api/settings/"), (route) => route.fulfill({ json: [] }));
   await page.route((target) => target.pathname === "/template", (route) => route.fulfill({ status: 503, json: { detail: "离线" } }));
   await page.goto(url);
-  await page.getByRole("navigation", { name: "主导航" }).getByRole("button", { name: "设置", exact: true }).click();
+  await page.getByRole("banner", { name: "窗口标题栏" }).getByRole("button", { name: "设置", exact: true }).click();
   const dialog = page.getByRole("dialog");
   await dialog.waitFor();
   // 展开动画仍存在但时长压缩到 0.01ms 以内，不再出现 200ms 的缩放淡入。

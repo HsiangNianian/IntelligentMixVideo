@@ -74,7 +74,9 @@ def test_local_client_cors(client: TestClient, origin: str, method: str) -> None
     assert response.status_code == 200
     assert response.headers["access-control-allow-origin"] == origin
     assert method in response.headers["access-control-allow-methods"]
-    assert client.get("/template", headers={"Origin": origin}).headers["access-control-allow-origin"] == origin
+    templates = client.get("/template", headers={"Origin": origin})
+    assert templates.headers["access-control-allow-origin"] == origin
+    assert templates.headers["vary"] == "Accept, Origin"
 
 
 

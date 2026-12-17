@@ -34,10 +34,11 @@ export interface PreviewClip extends TimelineAction {
   videoSource?: number;
 }
 
-/** 轨道从 buildTimeline 的结果派生（预览按当前草稿生成，不等 SDK 载入）；每个视频独立成行，效果按图层排列。 */
+/** 轨道从 buildTimeline 的结果派生（预览按当前草稿生成，不等 SDK 载入）；三个视频沿用同一预览轨道和各自的时间区间，效果按图层排列。 */
 export function buildPreviewRows(timeline: ReturnType<typeof buildTimeline>): (Omit<TimelineRow, "actions"> & { actions: PreviewClip[] })[] {
   const rows: (Omit<TimelineRow, "actions"> & { actions: PreviewClip[] })[] = [...timeline.previewRows, ...timeline.previewVideoTracks.map((track, trackIndex) => ({
     id: `video-${trackIndex}`,
+    rowHeight: 80,
     actions: track.VideoTrackClips.map((clip) => {
       return {
           id: `video-${clip.source}`,
@@ -65,10 +66,7 @@ export function buildPreviewRows(timeline: ReturnType<typeof buildTimeline>): (O
     start: 0, end: timeline.openingDuration, movable: false, flexible: false,
     label: "圆形蒙版", effectName: "圆形开场", url: "", sourceIn: 0, sourceOut: 0,
   }] });
-  const effects = rows.filter((row) => row.actions[0]?.effectId !== "video");
-  const videos = rows.filter((row) => row.actions[0]?.effectId === "video").flatMap((row) => row.actions);
-  const videoRows = videos.map((clip) => ({ id: clip.id, actions: [clip] }));
-  return groupTransitionRows([...effects, ...videoRows]);
+  return groupTransitionRows(rows);
 }
 
 /** 全部可见转场共用一行，每个条目保留独立的选中 ID。 */

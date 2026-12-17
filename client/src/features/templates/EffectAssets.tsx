@@ -12,14 +12,17 @@ import { FRAME_MASK_OBJECT_ID } from "./frameMask";
 import { AssetBrowser, CoverPlaceholder } from "./AssetBrowser";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 
-/** 目录封面失败时展示明确占位，保留名称和选择入口。 */
+/** 纯预览卡片没有常驻标题，缺图时直接显示名称或编号。 */
 function AssetCover({ asset }: { asset: EffectAsset }) {
   const [failed, setFailed] = useState(false);
-  return asset.preview_url && !failed ? (
-    <img src={asset.preview_url} alt="" loading="lazy" className="h-full w-full object-contain" onError={() => setFailed(true)} />
-  ) : (
-    <CoverPlaceholder text={failed ? "封面加载失败" : "暂无封面"} />
-  );
+  // SDK 花字封面下半部留空，横向卡片只展示上方字样。气泡需要完整保留外框。
+  if (asset.preview_url && !failed) {
+    return <img src={asset.preview_url} alt="" loading="lazy" className={asset.category === "flower" ? "size-full object-cover object-top" : "size-full object-contain"} onError={() => setFailed(true)} />;
+  }
+  if (asset.category === "flower" || asset.category === "bubble") {
+    return <span className="line-clamp-2 break-all px-1 text-[11px] leading-[13px]">{asset.name || asset.effect_id}</span>;
+  }
+  return <CoverPlaceholder text={failed ? "封面加载失败" : "暂无封面"} />;
 }
 
 /** 画面对象使用独立图标和颜色，列表与设置栏共享。 */
@@ -57,6 +60,8 @@ export function EffectAssets({ editor = defaultEditor, catalog, textTarget, onTe
     <section aria-label="特效资产" className="flex min-w-0 flex-col gap-2.5 p-3">
       <div className="flex items-center justify-between gap-2"><h2 className="text-[13px] font-semibold">特效资产</h2><span className="rounded-md bg-muted px-1.5 py-1 text-[11px] text-muted-foreground">{selectableAssets.length} 项</span></div>
       <AssetBrowser
+        grid
+        previewOnly={category === "flower" || category === "bubble"}
         categories={(Object.keys(assetCategories) as Category[]).map((value) => ({ value, label: assetCategories[value], count: selectableAssets.filter((asset) => asset.category === value).length }))}
         category={category}
         onCategory={(value) => setCategory(value as Category)}
@@ -69,7 +74,7 @@ export function EffectAssets({ editor = defaultEditor, catalog, textTarget, onTe
         card={(asset) => ({
           id: `${asset.id}-${asset.preview_url}`,
           name: asset.name,
-          label: `应用${assetCategories[category]}：${asset.name}`,
+          label: `应用${assetCategories[category]}：${asset.name || asset.effect_id}`,
           cover: <AssetCover asset={asset} />,
           selected: editor[selectedField] === asset.id,
           disabled: conflicting || needsBubble,

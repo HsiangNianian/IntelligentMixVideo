@@ -75,9 +75,11 @@ def test_mode_is_internal_and_saved_before_text_normalization(composition_case, 
     ({"videoUrl": "https://media.test/avatar.mp4"}, "standard"),
     ({"videoUrl": None}, "materials_voice"),
     ({"videoUrl": None, "audioUrl": None}, "materials_silent"),
+    ({"videoUrl": ""}, "materials_voice"),
+    ({"videoUrl": "", "audioUrl": None}, "materials_silent"),
 ])
 def test_legacy_snapshot_keeps_original_mode(composition_case, fields, expected):
-    """旧任务没有模式且 copy 已合并成 text；恢复仍按旧规则，包括无声快照残留文案。"""
+    """旧任务恢复沿用 URL 规则，空视频地址等同 null，兼容无声快照残留文案。"""
     saved = {**composition_case["request"], "materials": [{"fileUrl": "https://media.test/a.jpg", "type": "image"}],
              "processRules": {"videoDuration": 3}, **fields}
     assert CompositionRequest.from_snapshot(saved).composition_mode == expected
@@ -91,8 +93,9 @@ def test_invalid_saved_mode_is_not_reinterpreted(composition_case, mode):
 
 
 @pytest.mark.anyio
+@pytest.mark.parametrize("extend_last_image", [False, True])
 @pytest.mark.parametrize("duration", [3, 6, 4.5])
-async def test_images_cover_target_without_probing(monkeypatch, duration):
+async def test_images_cover_target_without_probing(monkeypatch, duration, extend_last_image):
     """图片各三秒，等长完整使用、超长留给时间线裁尾，未用到的视频不访问。"""
     async def forbidden(*args):
         """图片和未使用素材均不应发起探测。"""
@@ -101,7 +104,7 @@ async def test_images_cover_target_without_probing(monkeypatch, duration):
     monkeypatch.setattr(media, "video_duration", forbidden)
     materials = [Material(file_url="https://media.test/a.jpg", type="image") for _ in range(2)]
     materials.append(Material(file_url="https://media.test/unused.mp4", type="video"))
-    assert await media.material_durations(materials, duration, 1) == ([3] if duration == 3 else [3, 3])
+    assert await media.material_durations(materials, duration, 1, extend_last_image=extend_last_image) == ([3] if duration == 3 else [3, 3])
 
 
 @pytest.mark.anyio
