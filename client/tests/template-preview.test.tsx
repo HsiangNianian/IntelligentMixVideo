@@ -187,9 +187,11 @@ test("上下蒙版读取失败仍可播放，重试成功后才允许取封面",
   expect(drawImage).not.toHaveBeenCalled();
   expect(canvas.dataset.coverReady).toBe("false");
   await expect(captureRef.current!()).rejects.toThrow("蒙版图片读取失败");
+  clockAt();
   fireEvent.click(screen.getByRole("button", { name: "播放" }));
   await waitFor(() => expect(player.play).toHaveBeenCalled());
-  fireEvent.click(screen.getByRole("button", { name: "暂停" }));
+  player.currentTime = 3;
+  await act(async () => player.emit("render"));
 
   fetchMock.mockResolvedValueOnce(new Response("top")).mockResolvedValueOnce(new Response("bottom"));
   fireEvent.click(screen.getByRole("button", { name: "重试蒙版" }));
@@ -199,8 +201,49 @@ test("上下蒙版读取失败仍可播放，重试成功后才允许取封面",
   expect(screen.queryByRole("alert")).toBeNull();
   expect(canvas.dataset.coverReady).toBe("false");
   await act(async () => player.finishTimeline());
+  expect(player.currentTime).toBe(3);
   await act(async () => player.emit("canplay"));
+  await waitFor(() => expect(player.play).toHaveBeenCalledTimes(2));
   expect(canvas.dataset.coverReady).toBe("true");
+});
+
+// 前端时钟已定位到 3 秒，IMS 接手后尚未确认定位就收到图片，需要把播放或暂停的选择交给新时间线。
+test.each(["播放", "暂停"])("IMS 定位期间补齐蒙版，保留 3 秒位置和%s状态", async (mode) => {
+  const mask = newFrameMask();
+  mask.top.imageId = "a".repeat(64);
+  mask.bottom.enabled = false;
+  spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage() {} } as unknown as CanvasRenderingContext2D);
+  spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,mask");
+  spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue();
+  let resolveImage!: (response: Response) => void;
+  fetchMock.mockReturnValueOnce(new Promise<Response>(resolve => { resolveImage = resolve; }));
+  const { player } = await mountWithSdk({ ...newDraft(), frame_mask: mask });
+  clockAt();
+  fireEvent.change(screen.getByLabelText("预览进度"), { target: { value: "3" } });
+  if (mode === "播放") fireEvent.click(screen.getByRole("button", { name: "播放" }));
+  await act(async () => player.finishTimeline());
+  await act(async () => player.emit("canplay"));
+  await waitFor(() => expect(player.currentTime).toBe(3));
+  expect(player.play).not.toHaveBeenCalled();
+  await act(async () => resolveImage(new Response("image")));
+  await waitFor(() => expect(player.setTimeline).toHaveBeenCalledTimes(2));
+  await act(async () => player.finishTimeline());
+  // SDK 重建视频节点时可能先画出第零帧，交接完成前这帧不能覆盖前端时间。
+  player.currentTime = 0;
+  await act(async () => {
+    player.emit("canplay");
+    await Promise.resolve();
+    player.emit("render");
+  });
+  await waitFor(() => expect(player.currentTime).toBe(3));
+  expect(player.play).not.toHaveBeenCalled();
+  await act(async () => player.emit("playerSeeked", { currentTime: 3 }));
+  if (mode === "播放") await waitFor(() => expect(player.play).toHaveBeenCalledTimes(1));
+  else {
+    expect(screen.getByText("预览已暂停")).toBeTruthy();
+    expect(player.play).not.toHaveBeenCalled();
+  }
+  expect(screen.getByLabelText<HTMLInputElement>("预览进度").value).toBe("3");
 });
 
 // 纯色改渐变沿用暂停回零和降级预览的绘制逻辑。

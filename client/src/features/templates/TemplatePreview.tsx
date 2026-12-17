@@ -147,7 +147,7 @@ export function TemplatePreview({ timelineHost, captureRef, coverAssetsReady = t
   const [seeking, setSeeking] = useState(false);
   const [time, setTime] = useState(0);
   const [playing, setPlaying] = useState(false);
-  // 最新的播放状态：换画面来源时按它决定新来源是否接着播放，不等 React 渲染。
+  // 播放意图包含等待 SDK 定位确认的阶段，画面来源切换时不能丢失。
   const playingNow = useRef(false);
   // 有画面在播放：IMS 预览就绪，或已降级且基础视频可以播放。
   const videoReady = ready || (basicFallback && basicReady);
@@ -405,8 +405,8 @@ export function TemplatePreview({ timelineHost, captureRef, coverAssetsReady = t
           }
         } while (!disposed && applied !== revision);
         if (!disposed) {
-          // 修改后从开头开始；界面时间由前端时钟持有，IMS 就绪时再交接到当前位置。
-          instance.currentTime = 0;
+          // 编辑已将前端时间归零。仅补齐蒙版时保留当前位置，等 canplay 后再由播放来源交接定位。
+          if (clockTime.current === 0) instance.currentTime = 0;
           // 只有 canplay 才证明播放节点已建好；超时或取消都不能把预览标为可播放。
           const readiness = await canPlay;
           if (!disposed && !basicRequested && applied === revision && readiness === "canplay" && !mediaFailed) {
@@ -550,7 +550,7 @@ export function TemplatePreview({ timelineHost, captureRef, coverAssetsReady = t
         });
         subscription = instance.event$.subscribe((event) => {
           // 只有 IMS 就绪后才由 SDK 推进播放位置：加载与应用修改时、素材无法播放或已切换基础视频后，SDK 仍可能发出事件，不能改写前端时间。
-          if (disposed || active || !instance || basicRequested || mediaFailed) return;
+          if (disposed || active || !instance || basicRequested || mediaFailed || sourceRef.current !== "ims") return;
           if (event.type === "playerSeeked") {
             if (event.data?.currentTime !== undefined) observeFrame(event.data.currentTime);
             if (seekTarget !== null && event.data?.currentTime !== undefined && Math.abs(event.data.currentTime - seekTarget) <= 0.05)
@@ -580,7 +580,9 @@ export function TemplatePreview({ timelineHost, captureRef, coverAssetsReady = t
     const play = (start: number) => {
       if (!instance || active || disposed) return;
       cancel();
-      changePlaying(false);
+      // 蒙版可能在 playerSeeked 前触发新时间线。先交给前端时钟记住目标，仍由 finishSeek 启动 SDK。
+      playingNow.current = true;
+      showTime(start);
       seekTarget = start;
       resumeAfterSeek = true;
       setStatus("正在定位播放位置…");

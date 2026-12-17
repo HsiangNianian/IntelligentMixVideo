@@ -169,13 +169,11 @@ async def upload_frame_mask_image(file: Annotated[UploadFile, File()]) -> dict[s
 
 
 @router.get("/frame-mask-images/{image_id}")
-def get_frame_mask_image(image_id: Annotated[str, Path(pattern=r"^[a-f0-9]{64}$")], request: Request) -> Response:
+def get_frame_mask_image(image_id: Annotated[str, Path(pattern=r"^[a-f0-9]{64}$")]) -> Response:
     """代理固定存储目录的 PNG，支持跨设备预览和浏览器不可变缓存；不接受任意外部 URL。"""
-    headers = {"Cache-Control": "public, max-age=31536000, immutable"}
-    # CORS 中间件只为已允许的跨域响应追加 Vary。无 Origin 的旧缩略图也须按来源区分缓存。
-    if "origin" not in request.headers:
-        headers["Vary"] = "Origin"
-    return Response(images.read_image(image_id), media_type="image/png", headers=headers)
+    # 未提供 Origin 或来源未获允许时也要隔离缓存，避免后续预览复用缺少跨域许可的响应。
+    return Response(images.read_image(image_id), media_type="image/png",
+                    headers={"Cache-Control": "public, max-age=31536000, immutable", "Vary": "Origin"})
 
 
 @router.get("/{template_id}", response_class=JSONResponse, responses={200: {"content": RESPONSE_CONTENT}})

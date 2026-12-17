@@ -134,23 +134,20 @@ try {
   page.on("pageerror", (error) => console.error(error.message));
   page.on("console", (message) => { if (message.type() === "error") console.error(message.text().slice(0, 400)); });
   page.setDefaultTimeout(60000);
-  // SDK 使用未插入 DOM 的 video。其 canplay 通知可能早于首次定位完成，记录实际媒体就绪状态。
+  // SDK 用未插入 DOM 的 video，只记录真正开始播放的元素。
   await page.addInitScript(() => {
     if (location.pathname !== "/template-preview.html") return;
     const create = document.createElement.bind(document);
     document.createElement = (...args) => {
       const element = create(...args);
-      if (element instanceof HTMLVideoElement) element.addEventListener("loadedmetadata", () => { window.maskVideo = element; });
+      if (element instanceof HTMLVideoElement) element.addEventListener("playing", () => { window.maskVideo = element; });
       return element;
     };
   });
-  // 等当前视频可以连续播放后再点击，避免 SDK 在定位期间立即暂停。
+  // preload=metadata 时 Chrome 可能等到点击播放才继续缓冲，点击后再核对实际视频。
   const playSdk = async () => {
-    await page.waitForFunction(() => {
-      const video = document.querySelector("iframe").contentWindow.maskVideo;
-      return video?.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA && !video.seeking;
-    });
     await page.getByRole("button", { name: "播放", exact: true }).click();
+    await page.waitForFunction(() => document.querySelector("iframe").contentWindow.maskVideo?.paused === false);
   };
   await page.goto(`http://localhost:${server.httpServer.address().port}/__frame_mask`);
   await page.waitForFunction(() => window.mount);
@@ -225,6 +222,25 @@ try {
   await page.waitForFunction(() => window.pixels().every(pixel => pixel[1] > pixel[0] + 50));
   assert.equal(await page.getByRole("button", { name: "编辑蒙版轨道", exact: true }).count(), 0);
   await page.screenshot({ path: resolve(cache, "removed.png") });
+  // 缺图时先让 IMS 播放，恢复后必须从原位置继续，不能只检查按钮或前端时钟。
+  await page.evaluate(() => window.mount({
+    top: { ...window.mask.top, imageId: "d".repeat(64) }, bottom: { ...window.mask.bottom, enabled: false },
+  }));
+  await page.getByRole("alert").filter({ hasText: "蒙版图片不存在" }).waitFor();
+  await playSdk();
+  await page.waitForFunction(() => Number(document.querySelector('input[aria-label="预览进度"]').value) >= 2);
+  images.set("d".repeat(64), top);
+  await page.getByRole("button", { name: "重试蒙版" }).click();
+  await page.waitForFunction(() => String(window.pixels([300])[0]) === "0,0,255,255");
+  // 先核对重试后的首个播放位置，再等视频前进，避免从零重播也能通过。
+  const resumed = await page.waitForFunction(() => {
+    const video = document.querySelector("iframe").contentWindow.maskVideo;
+    return !video.paused && !video.seeking && video;
+  });
+  const at = await resumed.evaluate(video => video.currentTime);
+  assert(at >= 1.9, `蒙版恢复后视频跳到了 ${at} 秒`);
+  await page.waitForFunction(({ video, at }) => video.currentTime >= at + 0.3, { video: resumed, at }, { timeout: 8000 });
+  await page.getByRole("button", { name: "暂停", exact: true }).click();
   // SDK 不可用时，基础视频上的蒙版仍使用同一生成器和完整分辨率。
   await page.route("**/video-editing-websdk/**", route => route.abort());
   await page.goto(`http://localhost:${server.httpServer.address().port}/__frame_mask`);
@@ -256,7 +272,13 @@ try {
   await page.getByRole("button", { name: "播放", exact: true }).click();
   await page.waitForFunction(() => Number(document.querySelector('input[aria-label="预览进度"]').value) >= 0.5);
   await page.screenshot({ path: resolve(cache, "missing-image.png") });
-  console.log("通过：纯色/渐变/图片 PNG 像素、上传与调高、真实 SDK、暂停回零、降级与缺图报错、透明中部、停用与移除。");
+  images.set("c".repeat(64), top);
+  await page.getByRole("button", { name: "重试蒙版" }).click();
+  await fallback.waitFor();
+  const basic = page.getByLabel("基础视频预览", { exact: true });
+  assert(await basic.evaluate(video => !video.paused && video.currentTime >= 0.4));
+  await page.waitForFunction(() => document.querySelector('video[aria-label="基础视频预览"]').currentTime >= 1);
+  console.log("通过：纯色/渐变/图片 PNG 像素、上传与调高、暂停回零、IMS 和基础视频缺图重试续播、透明中部、停用与移除。");
 } catch (error) {
   if (page) {
     console.error((await page.locator("body").innerText()).slice(0, 1200));
