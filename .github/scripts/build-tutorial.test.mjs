@@ -1,4 +1,4 @@
-/** Tutorial regression tests: offline assets, print validation, inert and readable callouts, and homepage readiness. Run bun test ./.github/scripts. */
+/** Tutorial regression tests: offline assets, print validation, callout visibility, panel scrolling, and homepage readiness. Run bun test ./.github/scripts. */
 import { test, expect } from "bun:test";
 import { mkdtemp, writeFile, rm, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -119,6 +119,29 @@ test.skipIf(process.env.IMV_TEST_TUTORIAL_BROWSER !== "1")("tutorial homepage wa
       document.body.append(blocker);
     });
     await expect(waitForTutorialHome(page)).rejects.toThrow("Timeout");
+  } finally { await browser.close(); }
+}, 30_000);
+
+// 右栏会沿用上一张图的滚动位置。相邻目标应同时可读，距离过远导致前一项被固定页签挡住时必须拒绝截图。
+test.skipIf(process.env.IMV_TEST_TUTORIAL_BROWSER !== "1")("tutorial keeps inspector rows clear of sticky tabs or rejects the figure", async () => {
+  const require = createRequire(new URL("../../client/package.json", import.meta.url));
+  const { chromium } = require("playwright-core");
+  const { positionTutorialControls } = await import("../../docs/tutorial/capture.ts");
+  const browser = await chromium.launch({ headless: true, ...(process.env.IMV_CHROME_PATH ? { executablePath: process.env.IMV_CHROME_PATH } : {}) });
+  try {
+    const page = await browser.newPage();
+    await page.setContent(`<aside class="template-workspace-inspector" style="height:160px;overflow:auto">
+      <div role="tablist" style="position:sticky;top:0;height:40px;background:white">画面对象</div>
+      <button style="display:block;height:40px">中文标题</button>
+      <button style="display:block;height:40px">英文标题</button>
+      <div style="height:60px"></div><button style="display:block;height:40px">字体</button>
+    </aside>`);
+    const panel = page.locator("aside");
+    await panel.evaluate(element => { element.scrollTop = 60; });
+    const rows = page.getByRole("button");
+    await positionTutorialControls(page, [rows.nth(0), rows.nth(1)], "titles.png");
+    expect(await panel.evaluate(element => element.scrollTop)).toBe(0);
+    await expect(positionTutorialControls(page, [rows.nth(0), rows.nth(2)], "wide.png")).rejects.toThrow("clipped in the inspector");
   } finally { await browser.close(); }
 }, 30_000);
 

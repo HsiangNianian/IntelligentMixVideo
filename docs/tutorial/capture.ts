@@ -29,13 +29,28 @@ function demoTemplates() {
   sample.description = "教程示例：竖屏标题、中英字幕与上下蒙版";
   sample.tracks[0].editor.title = "让每一个想法被看见";
   sample.tracks[1].editor.subtitle = "从第一个模板开始";
-  sample.created_at = sample.updated_at = "2026-11-09T00:00:00.000Z";
+  sample.created_at = sample.updated_at = "2026-12-17T00:00:00.000Z";
   const second = savedTemplate();
   second.template_id = "00000000-0000-4000-8000-000000000002";
   second.name = "简洁口播 · 浅色模板";
   second.description = "教程示例：比较不同的字幕样式";
   second.created_at = second.updated_at = sample.updated_at;
   return [sample, second];
+}
+
+/** Capture a local sample frame for the read-only cover endpoint without invoking IMS or uploading a file. */
+async function demoCover(page: Page, src: string) {
+  await page.setContent('<video muted playsinline style="width:270px;height:480px"></video>');
+  await page.evaluate(url => {
+    const element = document.querySelector("video")!;
+    element.src = url;
+    element.currentTime = 1;
+  }, src);
+  await page.waitForFunction(() => {
+    const element = document.querySelector("video")!;
+    return !element.seeking && element.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA;
+  });
+  return page.locator("video").screenshot();
 }
 
 /** Six catalog categories exercise the real protobuf decoder; no generated effects are executed. */
@@ -75,6 +90,28 @@ type Callout = CalloutOptions & { targets: Locator[] };
 /** Group related controls into one contour and place its numbered arrow in nearby whitespace. */
 const mark = (target: Locator | Locator[], options: CalloutOptions = {}): Callout => ({ targets: Array.isArray(target) ? target : [target], ...options });
 
+/** Scroll only as far as necessary so the last field does not push earlier rows behind the sticky tabs. */
+export async function positionTutorialControls(page: Page, controls: Locator[], name: string) {
+  await page.locator(".template-workspace-canvas, .template-workspace-inspector").evaluateAll(panes => panes.forEach(pane => { pane.scrollTop = 0; }));
+  for (const control of controls) {
+    await control.waitFor({ state: "visible" });
+    await control.evaluate(element => element.scrollIntoView({ block: "nearest", inline: "nearest", behavior: "instant" }));
+    await control.scrollIntoViewIfNeeded(); // Wait for dialogs to settle before measuring them.
+  }
+  // Playwright can consider a clipped row visible. Recheck the whole group after scrolling.
+  for (const control of controls) {
+    const visible = await control.evaluate(element => {
+      const panel = element.closest(".template-workspace-inspector");
+      if (!panel) return true;
+      const tabs = panel.querySelector('[role="tablist"]');
+      const rect = element.getBoundingClientRect();
+      const top = tabs && !tabs.contains(element) ? tabs.getBoundingClientRect().bottom : panel.getBoundingClientRect().top;
+      return rect.top >= top - 1 && rect.bottom <= panel.getBoundingClientRect().bottom + 1;
+    });
+    assert(visible, `${name}: ${control} is clipped in the inspector`);
+  }
+}
+
 /** Decode SVG as an inert image before attaching it; image loading disables SVG scripts and never parses page HTML. */
 export async function attachTutorialCallouts(page: Page, svg: string) {
   await page.evaluate(async (drawing) => {
@@ -92,12 +129,7 @@ export async function attachTutorialCallouts(page: Page, svg: string) {
 async function capture(page: Page, directory: string, name: string, controls: (Locator | Callout)[]) {
   const annotations = controls.map(control => "targets" in control ? control : mark(control));
   await page.evaluate(() => document.fonts.ready);
-  // Timeline interactions may scroll the middle pane; show its preview from the top in each figure.
-  await page.locator(".template-workspace-canvas").evaluateAll(elements => elements.forEach(element => { element.scrollTop = 0; }));
-  for (const control of annotations.flatMap(annotation => annotation.targets)) {
-    await control.waitFor({ state: "visible" });
-    await control.scrollIntoViewIfNeeded();
-  }
+  await positionTutorialControls(page, annotations.flatMap(annotation => annotation.targets), name);
   const boxes = [];
   for (const [index, { targets, ...options }] of annotations.entries()) {
     const members = [];
@@ -147,9 +179,15 @@ export async function captureTutorial(destination: string) {
     const errors: string[] = [];
     page.on("pageerror", error => errors.push(error.message));
     await page.addInitScript(() => { if (window === window.top) localStorage.setItem("imv.theme", "light"); });
-    await page.clock.setFixedTime(new Date("2026-11-09T08:00:00+08:00"));
+    await page.clock.setFixedTime(new Date("2026-12-17T08:00:00+08:00"));
     const templates = demoTemplates(), sprites = demoSprites(), font = await demoFont();
-    // The preview package explicitly reports no rendering capabilities: the UI shows an honest empty cover.
+    const covers = new Map<string, Buffer>();
+    for (const [index, template] of templates.entries()) {
+      const url = `${apiOrigin}/template/${template.template_id}/cover`;
+      template.cover = { source: "builtin", revision: "demo", publishedRevision: "demo", url };
+      covers.set(url, await demoCover(page, `${appOrigin}/preview/sample-${index + 1}.mp4`));
+    }
+    // The demo Sprite does not render, so the asset card falls back to its name.
     const emptyPreview = '<!doctype html><script>parent.postMessage({type:"imv-preview-ready",channel:location.hash.slice(1)},"*");</script>';
     await page.route("**/*", async route => {
       const url = new URL(route.request().url());
@@ -159,6 +197,8 @@ export async function captureTutorial(destination: string) {
         errors.push(`Tutorial must not submit business writes: ${url.pathname}`);
         return route.fulfill({ status: 405, json: { detail: "Tutorial fixtures are read-only" } });
       }
+      const cover = covers.get(url.href);
+      if (cover) return route.fulfill({ body: cover, contentType: "image/png" });
       const path = url.pathname;
       if (path === "/template") return route.fulfill({ json: await jsonListResponse(templates).json() });
       const record = templates.find(item => path === `/template/${item.template_id}`);
@@ -186,12 +226,13 @@ export async function captureTutorial(destination: string) {
     await page.goto(appOrigin);
     await button(`选择模板：${templates[0].name}`).waitFor();
     await waitForTutorialHome(page);
+    for (const template of templates) await button(`选择模板：${template.name}`).locator("img").evaluate(image => (image as HTMLImageElement).decode());
     // Match the four numbered descriptions: navigation, both creation cards, templates, and preferences.
     await shot("home.png",
       mark(page.getByRole("navigation", { name: "主导航", exact: true }).getByRole("list"), { side: "top", align: .85, shift: 12, gap: 40, size: 52 }),
       mark(button("新建云端模板").locator(".."), { side: "top", align: .6, shift: 70, gap: 54, size: 56 }),
       mark([page.getByRole("heading", { name: "我的模板", exact: true }), ...templates.map(item => button(`选择模板：${item.name}`))], { side: "right", align: .16, shift: -24, size: 56 }),
-      mark(button("设置").locator(".."), { side: "right", align: .2, shift: -32, size: 52 }));
+      mark(button("设置"), { side: "left", shift: 12, size: 44, padding: 2 }));
     await button("设置").click();
     await shot("settings.png", mark(page.getByLabel("后端服务地址", { exact: true }), { side: "left" }), mark(button("保存"), { side: "right" }));
     await page.keyboard.press("Escape");
@@ -203,30 +244,41 @@ export async function captureTutorial(destination: string) {
       mark(page.getByRole("textbox", { name: "模板描述", exact: true }), { side: "left" }),
       mark(button("进入编辑"), { side: "right", shift: -30 }));
     await button("取消").click();
-    // The last card leaves open space to its right for three distinct operation labels.
-    await button(`选择模板：${templates[1].name}`).hover();
+    // The whole cover opens a template. Scope both hover actions to the second card, with room for badges.
+    const cover = button(`选择模板：${templates[1].name}`);
+    const card = page.getByRole("article").filter({ has: cover });
+    await cover.hover();
     await shot("manage.png",
-      mark(button("打开编辑").last(), { side: "right", gap: 84, shift: -34, size: 44, padding: 3 }),
-      mark(button("复制模板 ID").last(), { side: "right", gap: 84, shift: 0, size: 44, padding: 3 }),
-      mark(button(`删除模板：${templates[1].name}`), { side: "right", gap: 84, shift: 34, size: 44, padding: 3 }));
+      mark(cover, { side: "right", align: .74, gap: 70, shift: 36, size: 44, padding: 3 }),
+      mark(card.getByRole("button", { name: "复制模板 ID", exact: true }), { side: "right", gap: 86, shift: -34, size: 44, padding: 1 }),
+      mark(card.getByRole("button", { name: `删除模板：${templates[1].name}`, exact: true }), { side: "right", gap: 86, shift: 12, size: 44, padding: 1 }));
     await button(`选择模板：${templates[0].name}`).click();
     await page.getByText("基础视频已就绪，点击播放查看效果", { exact: true }).waitFor();
+    // A playable first frame can precede the timeline strips. Wait for all three local clips before marking the timeline.
+    await page.waitForFunction(() => {
+      const clips = Array.from(document.querySelectorAll(".template-timeline-video-clip"));
+      return clips.length === 3 && clips.every(clip => {
+        const frame = clip.querySelector("img");
+        return frame?.complete && frame.naturalWidth > 0;
+      });
+    });
     await shot("editor.png",
       mark(button("保存模板").locator(".."), { side: "left", shift: 0, size: 44 }),
       mark(page.locator(".template-workspace-assets"), { side: "right", align: .08, shift: 24, gap: 52, size: 44, padding: 2 }),
       mark(page.getByLabel("模板视频预览", { exact: true }), { side: "top", align: .85, shift: 40, gap: 52, size: 44 }),
-      mark(page.getByText("时间轴", { exact: true }).locator("../.."), { side: "top", align: .92, shift: 26, gap: 48, size: 44 }),
+      mark(page.locator(".template-preview-timeline"), { side: "top", align: .92, shift: 26, gap: 48, size: 44 }),
       mark(page.getByRole("region", { name: "已添加特效", exact: true }), { side: "left", align: .5, shift: 28, size: 44 }));
     await button("编辑模板名称").click();
     await shot("rename.png",
       mark(page.getByRole("textbox", { name: "模板名称", exact: true }), { side: "bottom", align: .85, shift: -66, gap: 76 }),
-      mark(button("编辑模板描述"), { side: "bottom", shift: -56, gap: 48 }));
+      mark(button("编辑模板描述"), { side: "bottom", shift: -5, gap: 64 }),
+      mark([button("撤销"), button("重做")], { side: "bottom", shift: -80, gap: 86, size: 44, padding: 2 }));
     await page.keyboard.press("Escape");
     const flower = page.getByRole("button", { name: /^应用花字：/ }).nth(1);
     await shot("effects.png",
       mark(page.getByRole("radio", { name: /^花字/ }), { side: "top", align: .85, gap: 24, shift: 70 }),
       mark(page.getByLabel("应用到", { exact: true }), { side: "right", gap: 70 }),
-      mark(flower, { side: "right", gap: 75, shift: 26 }));
+      mark(flower, { side: "right", gap: 200, shift: 26 }));
     await tab("外观与效果").click();
     await shot("text-style.png",
       mark(tab("外观与效果"), { side: "left" }),
@@ -238,6 +290,7 @@ export async function captureTutorial(destination: string) {
       mark(object("英文标题"), { side: "left", shift: 12, padding: 2 }),
       mark(object("中文标题"), { side: "left", shift: -6, padding: 2 }));
     await object("底部字幕").click();
+    await tab("外观与效果").click();
     await page.getByRole("checkbox", { name: "中英双语", exact: true }).check();
     await shot("bilingual-subtitles.png",
       mark(page.getByRole("checkbox", { name: "中英双语", exact: true }).locator(".."), { side: "left" }),
@@ -266,11 +319,14 @@ export async function captureTutorial(destination: string) {
       mark(button("为视频 1 选择本地文件"), { side: "right", padding: 1 }),
       mark(button("加载"), { side: "right" }));
     await page.keyboard.press("Escape");
+    await object("中文标题").click();
     await tab("AI 资产").click();
     await page.getByRole("radio", { name: /^双语字效/ }).waitFor();
+    await button("添加 AI 资产：电影感标题").getByText("电影感标题", { exact: true }).waitFor();
     await shot("assets.png",
       mark(tab("AI 资产"), { side: "right", align: .95, gap: 140, shift: 42 }),
-      mark(page.getByRole("radiogroup", { name: "AI 资产分类", exact: true }), { side: "right", gap: 64 }));
+      mark(page.getByRole("radiogroup", { name: "AI 资产分类", exact: true }), { side: "right", align: .75, gap: 94 }),
+      mark(button("添加 AI 资产：电影感标题"), { side: "right", gap: 88, shift: 20, padding: 2 }));
     await tab("蒙版").click();
     await button("选择上下蒙版").click();
     await page.getByRole("radio", { name: "上栏渐变", exact: true }).click();
@@ -279,38 +335,53 @@ export async function captureTutorial(destination: string) {
       mark(page.getByRole("switch", { name: "启用上栏", exact: true }).locator(".."), { side: "left" }),
       mark(page.getByRole("radiogroup", { name: "上栏填充方式", exact: true }), { side: "left", shift: 20 }),
       mark(button("保存模板").locator(".."), { side: "left", shift: 0, size: 44 }));
-    await button("主页").click();
+    await button("返回主页").click();
     await button(`选择模板：${templates[1].name}`).click();
     await shot("unsaved.png",
       mark(button("保存并切换"), { side: "right", padding: 1 }),
       mark(button("放弃修改"), { side: "bottom", shift: 0, padding: 1 }),
       mark(button("取消"), { side: "left", shift: 0, padding: 1 }));
     await button("取消").click();
+    // The navigation rail only exists on the homepage. Return there before each workspace switch.
+    await button("返回主页").click();
     await button("AI 字效").click();
     await page.getByLabel("字效描述", { exact: true }).fill("做一个中英双语字幕，中文白色粗体，英文暖黄色，每组同步淡入。");
     await page.getByRole("switch", { name: "双语字幕", exact: true }).click();
+    await button("选择行数").click();
+    await button("4 行").click();
+    await shot("line-count.png",
+      mark(button("2 行"), { side: "left", gap: 124, shift: -58, padding: 2, size: 44 }),
+      mark(button("4 行"), { side: "right", shift: -42, padding: 2, size: 44 }),
+      mark(button("重置为自动"), { side: "right", shift: -40, padding: 2, size: 44 }));
+    await page.keyboard.press("Escape");
     await shot("ai-bilingual.png",
       mark(button("新建会话"), { side: "bottom", shift: 60, gap: 60 }),
       mark(page.getByLabel("字效描述", { exact: true }), { side: "top", align: .75, shift: 24, gap: 60, paddingY: 1 }),
-      mark(button("图片"), { side: "left", gap: 64, shift: 0, size: 44, padding: 1 }),
-      mark(page.getByLabel("预览时长", { exact: true }), { side: "right", shift: 116, gap: 110, size: 44, padding: 2 }),
-      mark(page.getByRole("switch", { name: "双语字幕", exact: true }).locator(".."), { side: "bottom", shift: 38, gap: 150, size: 44, padding: 1 }),
-      mark(button("发送"), { side: "bottom", shift: 38, gap: 64, size: 44 }));
+      mark([button("图片"), page.getByLabel("预览时长", { exact: true })], { side: "bottom", align: .9, gap: 136, shift: 18, size: 44, padding: 1 }),
+      mark(page.getByRole("switch", { name: "双语字幕", exact: true }).locator(".."), { side: "bottom", gap: 120, shift: 12, size: 44, padding: 1 }),
+      mark(button("选择行数"), { side: "bottom", shift: -48, gap: 136, size: 44, padding: 1 }),
+      mark(button("发送"), { side: "bottom", shift: 30, gap: 78, size: 44 }));
+    await button("返回主页").click();
     await button("操练场").click();
-    await page.getByText(templates[0].name, { exact: true }).last().waitFor();
-    await shot("playground.png", mark(button("操练场"), { side: "bottom", shift: 70, gap: 86 }), page.getByText(templates[0].name, { exact: true }).last(), button("开始合成"));
+    const choice = page.getByRole("radiogroup", { name: "选择模板", exact: true }).locator("label").filter({ hasText: templates[0].name });
+    await choice.click();
+    await shot("playground.png", mark(page.getByRole("group", { name: "内容样本" }), { side: "right", shift: 30 }), choice, button("开始合成"));
+    await button("返回主页").click();
     await button("字体库").click();
-    await button("查看字体 Geist").waitFor();
+    const family = button("选择字体 Geist");
+    await family.click();
+    await page.getByLabel("字样", { exact: true }).waitFor();
     await shot("fonts.png",
-      mark(button("字体库"), { side: "right", align: .95, shift: 140, gap: 76 }),
+      mark(page.getByRole("heading", { name: "字体库", exact: true }), { side: "right", shift: 18 }),
       mark(page.getByLabel("搜索字体", { exact: true }), { side: "right", align: .2, shift: -50, gap: 110 }),
       mark(button("上传字体"), { side: "left" }),
-      mark(button("查看字体 Geist"), { side: "right", align: .3 }));
-    await button("查看字体 Geist").click();
+      mark(family, { side: "bottom", align: .75, shift: -50 }));
+    await tab("字体详情").click();
     await shot("font-details.png",
-      mark(page.getByRole("dialog").locator("dl"), { side: "left" }),
-      mark(page.getByRole("button", { name: "查看常规字样", exact: true }), { side: "left", shift: 20, padding: 1 }),
-      mark(page.getByRole("listitem", { name: "粗体", exact: true }), { side: "right", shift: 0, padding: 1 }));
+      mark(page.getByRole("region", { name: "字体家族信息" }).locator("dl"), { side: "left" }),
+      mark(tab("常规"), { side: "top", shift: -60, padding: 1 }),
+      mark(tab("粗体"), { side: "bottom", shift: 12, padding: 1 }),
+      mark(tab("字体详情"), { side: "bottom", shift: -20, padding: 1 }));
     assert.deepEqual(errors, [], "Unexpected runtime or fixture errors");
     const html = await readFile(join(destination, "index.html"), "utf8");
     const expected = [...html.matchAll(/<img\b[^>]*src="(images\/[^\"]+)"/g)].map(match => match[1]);

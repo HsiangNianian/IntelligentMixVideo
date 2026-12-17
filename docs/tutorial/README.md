@@ -3,7 +3,7 @@
 [index.html](index.html) 是可维护的中文使用教程，配套 [print.css](print.css)
 和 [capture.ts](capture.ts) 截图步骤，输出可独立分发的 HTML 与 A4 PDF。
 **正文在每次发版前人工核对；CI 每次构建自动操作当前客户端、截图、添加编号并导出，不接入 AI。**
-内容核对截至 **2026-11-09 的 dev `4f7c23b`**，不是正式版兼容性承诺。
+内容核对截至 **2026-12-17 的 dev `61be61c`**，不是正式版兼容性承诺。
 
 ## 构建
 
@@ -81,7 +81,9 @@ CI 自动更新截图、标注、排版和导出，不会自行理解功能变�
 
 截图按 [capture.ts](capture.ts) 的固定步骤执行，使用真实的按钮名称和可访问标签定位，
 首页先等待开场遮罩消失并检查创作入口可交互，避免把遮罩后的控件位置标到启动画面上。
-首页四个编号分别覆盖导航、两个创作入口、模板列表、主题与设置，与正文逐项对应。
+首页四个编号分别指向导航、两个创作入口、模板列表和右上角设置。切换工作区时先点击「返回主页」。
+演示封面来自头两段内置样片的第 1 秒，通过本地替身提供给主页和操练场，避免触发补截授权或上传。
+每张图都重新定位编辑器面板，检查右栏目标是否被固定页签遮住。
 标注由 [callouts.mjs](callouts.mjs) 绘制为 SVG：采用略带手绘弧度的圆角轮廓、弧线箭头和
 大号圆形编号，沿用原稿的标注风格。框的位置来自实际控件边界；关联控件可合并成一个区域，
 例如首页只圈住已有模板与标题。截图步骤用 `mark` 指定编号的方向、位置和大小，
@@ -92,7 +94,7 @@ SVG 作为图片加载，解码完成后再截图，不将标注字符串作为�
 构建后审阅实际版面、截图可读性和文字准确性，再交付对应发布版本的教程。
 
 原始输入为用户提供的 `IntelligentMixVideo-Tutorial.pdf`（25 页，2026-10-28），
-没有找到其 HTML 源码。本目录重建了可编辑正文，并将全部 21 张插图替换为当前客户端
+没有找到其 HTML 源码。本目录重建了可编辑正文，并将全部 22 张插图替换为当前客户端
 自动截图，1440×1000，使用独立浏览器、固定演示时间、演示模板和六类资产目录。
 字体演示使用依赖内自带的 Geist 字体。全部业务请求被本地替身拦截，只允许读取演示
 数据；不读取真实业务数据、不发送生成请求、不提交云端任务。
@@ -103,14 +105,16 @@ SVG 作为图片加载，解码完成后再截图，不将标注字符串作为�
 
 | 主题 | 更新内容 | 实现依据 |
 | --- | --- | --- |
-| AI 资产 | 六类目录、普通字效手动归类、双语能力优先 | [parameters.ts](../../client/src/features/sprites/parameters.ts)、[SpritePanels.tsx](../../client/src/features/templates/SpritePanels.tsx) |
+| 首页与编辑器 | 封面点击与悬停操作、删除、撤销和重做 | [TemplateCard.tsx](../../client/src/components/studio/home/TemplateCard.tsx)、[模板编辑快捷键](../../client/src/features/templates/README.md) |
+| 字体库 | 选择家族、字形预览和详情页签 | [FontLibrary.tsx](../../client/src/features/fonts/FontLibrary.tsx) |
+| AI 资产 | 六类目录、先选文字对象再添加、双语能力优先 | [parameters.ts](../../client/src/features/sprites/parameters.ts)、[SpritePanels.tsx](../../client/src/features/templates/SpritePanels.tsx) |
 | 双语绑定 | 添加双语资产自动恢复英文对象、冲突与关闭限制 | [clips.ts](../../client/src/features/templates/clips.ts)、[TemplateInspector.tsx](../../client/src/features/templates/TemplateInspector.tsx) |
-| 字效生成 | 三个开关、两行/四行双语、自定义预览时长 | [ChatPanel.tsx](../../client/src/features/remotion_templates/ChatPanel.tsx)、[DurationPicker.tsx](../../client/src/features/remotion_templates/DurationPicker.tsx) |
+| 字效生成 | 单语 1～4 行、双语 2 或 4 行、自动档 | [ChatPanel.tsx](../../client/src/features/remotion_templates/ChatPanel.tsx)、[LineCountPicker.tsx](../../client/src/features/remotion_templates/LineCountPicker.tsx) |
 | 关键词保存 | 旧资产关键词默认值的修复入口 | [字效工作区说明](../../client/src/features/remotion_templates/README.md) |
 | 字幕 | 中文语义切分、超长告警、英文意群切分 | [segmentation.py](../../server/src/server/segmentation/segmentation.py)、[服务端说明](../../server/README.md) |
 | 转场 | 随机允许重复、动态间隔、短镜头限制 | [模板转场约定](../../client/src/features/templates/AGENTS.md)、[服务端说明](../../server/README.md) |
 | 蒙版与人物 | 纯色/渐变/图片蒙版、圆形开场和三种同屏布局 | [FrameMaskPanel.tsx](../../client/src/features/templates/FrameMaskPanel.tsx)、[客户端说明](../../client/README.md) |
 | 设置 | 以实际实现为准，保留保存成功后关闭的说明 | [PluginSettings.tsx](../../client/src/features/settings/PluginSettings.tsx) |
-| 操练场 | 搜索模板、三栏布局、真实阶段、查询与提交的区别 | [PlaygroundWorkspace.tsx](../../client/src/features/video_composition/PlaygroundWorkspace.tsx) |
+| 操练场 | 三种内容样本、模板选择、重试提交和进度查询 | [PlaygroundWorkspace.tsx](../../client/src/features/video_composition/PlaygroundWorkspace.tsx) |
 
 修改这些功能时，需要同步审阅教程；不能只依赖旧 README 或 AGENTS 的文字判断界面行为。
