@@ -1,0 +1,160 @@
+/** 模板编辑布局回归：验证自绘顶栏，用随包视频和临时草稿验证分隔线，隔离 API 与外部 SDK。执行 bun tests/template-layout.browser.mjs。 */
+import assert from "node:assert/strict";
+import { chromium } from "playwright-core";
+import { createServer } from "vite";
+import { jsonListResponse } from "./fixtures.ts";
+
+const server = await createServer({ server: { host: "127.0.0.1", port: 0 } });
+let browser;
+try {
+  await server.listen();
+  const base = server.resolvedUrls.local[0];
+  browser = await chromium.launch(process.env.IMV_CHROME_PATH ? { executablePath: process.env.IMV_CHROME_PATH } : { channel: "chrome" });
+  const page = await browser.newPage({ viewport: { width: 1440, height: 884 }, reducedMotion: "reduce" });
+  page.setDefaultTimeout(10000);
+  const json = await jsonListResponse([]).json();
+  await page.route("**/*", route => {
+    const url = new URL(route.request().url());
+    if (url.pathname === "/template") return route.fulfill({ json });
+    if (url.pathname.endsWith("/sprites")) return route.fulfill({ contentType: "application/x-protobuf", body: Buffer.alloc(0) });
+    return url.href.startsWith(base) ? route.continue() : route.abort();
+  });
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.message));
+  // 场景：内置服务尚未返回时跳过动画，真实鼠标点击仍能把关闭请求送到窗口。
+  await page.addInitScript(() => {
+    if (location.search !== "?startup") return;
+    window.isTauri = true;
+    window.commands = [];
+    window.__TAURI_INTERNALS__ = {
+      metadata: { currentWindow: { label: "main" } },
+      transformCallback: () => 0,
+      invoke: async command => {
+        window.commands.push(command);
+        if (command === "start_backend") return new Promise(() => {});
+        if (command === "local_settings") return {};
+      },
+    };
+  });
+  await page.goto(base + "?startup");
+  await page.waitForFunction(() => window.commands.includes("start_backend"));
+  await page.getByRole("button", { name: /开场动画/ }).click();
+  await page.getByText(/第一次运行需要初始化数据库/).waitFor();
+  await page.getByRole("button", { name: "关闭窗口" }).click({ timeout: 2000 });
+  assert.ok(await page.evaluate(() => window.commands.includes("plugin:window|close")));
+  await page.goto(base);
+  // 场景：顶栏随应用主题切换。
+  const nav = page.getByRole("navigation", { name: "主导航" });
+  const bar = page.getByRole("banner", { name: "窗口标题栏" });
+  const color = () => bar.evaluate(async el => {
+    await Promise.all(el.getAnimations().map(animation => animation.finished));
+    return getComputedStyle(el).backgroundColor;
+  });
+  const dark = await color();
+  const theme = nav.getByRole("button", { name: "主题", exact: true });
+  await theme.click();
+  assert.notEqual(await color(), dark);
+  await theme.click();
+  assert.equal(await color(), dark);
+  await page.getByRole("button", { name: "开始创作" }).click();
+  await page.getByLabel("模板名称", { exact: true }).fill("布局测试");
+  await page.getByRole("button", { name: "进入编辑" }).click();
+  // 加载提示在视频就绪后让出空间，等布局稳定再测量拖动增量。
+  await page.getByText("基础视频已就绪，点击播放查看效果").waitFor({ state: "attached" });
+  assert.equal((await page.locator("main").first().boundingBox()).width, page.viewportSize().width);
+  const divider = page.getByRole("separator", { name: "调整预览与时间轴高度" });
+  const assets = page.locator(".template-workspace-assets");
+  const tracks = page.locator(".template-workspace-tracks");
+  const inspector = page.locator(".template-workspace-inspector");
+  const canvas = page.locator(".template-preview-canvas");
+
+  // 场景：三个视频并排在一条加高的轨道中，与上方的文字轨道分别对齐，缩略图不会挤成细条。
+  const frame = await tracks.locator(".template-timeline-video-clip img").first().boundingBox();
+  const videos = await tracks.locator(".template-timeline-video-clip").evaluateAll(clips => clips.map(clip => clip.getBoundingClientRect().toJSON()));
+  assert.equal(videos.length, 3);
+  const text = await tracks.locator(".template-timeline-clip").first().boundingBox();
+  assert.ok(videos.every(video => video.y === videos[0].y && video.height > 2 * text.height));
+  assert.ok(Math.abs(videos[0].x - text.x) < 1 && Math.abs(videos[2].right - text.x - text.width) < 1);
+  assert.ok(frame.width >= frame.height / 2);
+
+  // 场景：分隔线拖到底时仍保留完整的视频行，右上两栏同步增高，左栏不动。
+  const left = await assets.boundingBox();
+  const before = await tracks.boundingBox();
+  const video = await canvas.boundingBox();
+  const handle = await divider.boundingBox();
+  const x = handle.x + handle.width / 2, y = handle.y + handle.height / 2;
+  await page.mouse.move(x, y);
+  await page.mouse.down();
+  await page.mouse.move(x, y + 100, { steps: 10 });
+  await page.mouse.up();
+  await page.waitForFunction(height => document.querySelector(".template-workspace-tracks").clientHeight < height, before.height);
+  await page.waitForFunction(height => document.querySelector(".template-preview-canvas").clientHeight > height, video.height);
+  const after = await tracks.boundingBox();
+  const right = await inspector.boundingBox();
+  const resized = await canvas.boundingBox();
+  const delta = before.height - after.height;
+  assert.ok(delta > 0 && delta < 100);
+  assert.ok(Math.abs(resized.height - video.height - delta) < 2);
+  const clip = await tracks.locator(".template-timeline-video-clip").first().boundingBox();
+  assert.ok(clip.y >= after.y && clip.y + clip.height <= after.y + after.height);
+  assert.ok(Math.abs(resized.width / resized.height - 9 / 16) < 0.01);
+  assert.ok(Math.abs(right.y + right.height + handle.height - after.y) < 2);
+  assert.ok(Math.abs(right.x + right.width - after.x - after.width) < 2);
+  assert.deepEqual(await assets.boundingBox(), left);
+
+  // 场景：键盘可反向扩大时间轴，窄屏改为纵向排列，回到桌面后仍能调整。
+  await divider.focus();
+  await divider.press("ArrowUp");
+  await divider.press("ArrowUp");
+  await page.waitForFunction(height => document.querySelector(".template-workspace-tracks").clientHeight > height + 1, after.height);
+  const adjusted = await tracks.boundingBox();
+  const ratio = adjusted.height / (adjusted.height + (await inspector.boundingBox()).height);
+  await page.setViewportSize({ width: 900, height: 720 });
+  await divider.waitFor({ state: "hidden" });
+  assert.ok((await tracks.boundingBox()).y < (await inspector.boundingBox()).y);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await divider.waitFor();
+  await tracks.waitFor({ state: "visible" });
+  const restored = await tracks.boundingBox();
+  const restoredRatio = restored.height / (restored.height + (await inspector.boundingBox()).height);
+  assert.ok(Math.abs(restoredRatio - ratio) < 0.01, JSON.stringify({ adjusted, restored }));
+  await divider.focus();
+  await divider.press("ArrowDown");
+  await page.waitForFunction(height => document.querySelector(".template-workspace-tracks").clientHeight < height - 1, restored.height);
+  // 场景：新增气泡后允许滚动上方轨道，下拉到极限仍能看到完整的底部视频。
+  await page.getByRole("radio", { name: "气泡", exact: true }).click();
+  await page.getByRole("button", { name: /^应用气泡：/ }).first().click();
+  await tracks.locator(".template-timeline-label[data-object=bubble]").waitFor();
+  await divider.press("End");
+  await page.waitForFunction(() => {
+    const panel = document.querySelector(".template-workspace-tracks");
+    return panel.scrollHeight > panel.clientHeight;
+  });
+  const panel = await tracks.boundingBox();
+  const last = await tracks.locator(".template-timeline-video-clip").last().boundingBox();
+  assert.ok(last.y >= panel.y && last.y + last.height <= panel.y + panel.height);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollHeight), 720);
+  // 场景：基础视频的降级提示占用高度时，压低窗口和调整时间轴都不能挤掉画布。
+  await page.getByText(/已切换基础视频预览/).waitFor();
+  for (const height of [800, 600, 440]) {
+    await page.setViewportSize({ width: 1280, height });
+    await page.waitForFunction(h => document.documentElement.scrollHeight === h, height);
+    for (const key of ["Home", "End"]) {
+      await divider.press(key);
+      // 等容器查询应用新的分栏高度，再检查画布比例。
+      await page.waitForFunction(() => {
+        const monitor = document.querySelector(".template-preview-monitor").getBoundingClientRect();
+        const frame = document.querySelector(".template-preview-canvas").getBoundingClientRect();
+        return frame.height >= 90 && frame.top >= monitor.top - 1 && frame.bottom <= monitor.bottom + 1;
+      });
+      const box = await canvas.boundingBox();
+      assert.ok(Math.abs(box.width / box.height - 9 / 16) < 0.01, JSON.stringify(box));
+    }
+  }
+  await page.getByRole("button", { name: "重试 IMS 预览" }).click({ trial: true });
+  assert.deepEqual(errors, []);
+  console.log("PASS: 模板预览与时间轴高度可调，视频保持比例，素材栏固定，窄屏顺序正确。");
+} finally {
+  await browser?.close();
+  await server.close();
+}

@@ -1,10 +1,13 @@
 /**
- * 工作室界面的基础控件：按钮、图标按钮、悬停提示、骨架块、呼吸圆点、加载圈与带字数统计的输入框。
+ * 工作室界面的基础控件：分隔带、按钮、图标按钮、悬停提示、骨架块、呼吸圆点、加载圈与带字数统计的输入框。
  * 交互语义交给 Radix 原语，这里只负责视觉，颜色全部取自 studio.css 的令牌；不请求数据、不依赖页面。
  */
 import { useId, type ButtonHTMLAttributes, type ReactNode } from "react";
 import { Tooltip as TooltipPrimitive } from "radix-ui";
 import { cn } from "@/lib/utils";
+
+/** 与模板编辑使用相同的 7px 分隔带，居中显示抓手，整条分隔带均可拖动。 */
+export const studioDivider = "w-[7px] bg-transparent before:h-10 before:w-[3px] before:rounded-full before:bg-(--scrollbar) hover:bg-primary/20 focus-visible:bg-primary/20 data-[separator=active]:bg-primary/20";
 
 /**
  * 按钮层级：primary 是一屏里最主要的操作，用墨色底加由上到下的细微亮度渐变、顶部内高光与柔和投影，按下时轻微下沉；

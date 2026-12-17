@@ -34,6 +34,8 @@
 .template-workspace .preview-timeline .timeline-editor-time-area { border-bottom: 0; }
 .template-workspace .preview-timeline .timeline-editor-time-unit { border-color: var(--scrollbar); }
 .template-workspace .preview-timeline .timeline-editor-time-unit-scale { color: var(--muted-foreground); font-size: 10px; }
+/* 刻度容器按总时长裁切，末尾秒数靠右对齐以免只露出一半。 */
+.template-workspace .timeline-editor-time-unit:last-child .timeline-editor-time-unit-scale { transform: translateY(-100%); }
 .template-workspace .preview-timeline .timeline-editor-edit-area { margin-top: 0; }
 .template-workspace .preview-timeline .timeline-editor-edit-row {
   border-bottom: 0;
@@ -42,10 +44,9 @@
   background-size: 20% 100%;
 }
 .template-workspace .preview-timeline .template-timeline-clip,
-.template-workspace .preview-timeline .template-timeline-video-clip { height: 26px; margin-top: 8px; }
+.template-workspace .preview-timeline .template-timeline-video-clip { height: calc(100% - 6px); margin-top: 3px; }
 .template-workspace .preview-timeline .template-timeline-clip { color: var(--object-ink); background: var(--object-fill); box-shadow: inset 0 0 0 1px color-mix(in oklch, var(--object-ink) 30%, transparent); transition: box-shadow 150ms ease; }
 .template-workspace .preview-timeline .template-timeline-video-clip { background: oklch(0.32 0.02 230); box-shadow: inset 0 0 0 1px oklch(1 0 0 / 10%); }
-.template-workspace .preview-timeline .template-timeline-video-clip img { opacity: .45; }
 .template-workspace .preview-timeline .timeline-editor-action:hover .template-timeline-clip:not(.is-selected) { box-shadow: inset 0 0 0 1px var(--object-ink); }
 .template-workspace .preview-timeline .template-timeline-clip.is-selected { box-shadow: 0 0 0 2px var(--primary); }
 @media (prefers-reduced-motion: reduce) {

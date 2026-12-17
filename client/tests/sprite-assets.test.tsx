@@ -124,6 +124,12 @@ async function openAssets() {
   return screen.findByRole("region", { name: "AI 资产" });
 }
 
+/** 纯预览字效通过卡片右上角的管理入口打开重命名弹窗。 */
+async function openTextAssetRename(region: HTMLElement, name: string) {
+  fireEvent.click(await within(region).findByRole("button", { name: `管理资产：${name}` }));
+  fireEvent.click(await screen.findByRole("button", { name: `重命名 AI 资产：${name}` }));
+}
+
 // 场景：卡片只选择资产分类（默认取 Agent 的判断），保存在工作区顶栏，卡片里不再有第二个保存按钮。
 test("版本卡片显示 Agent 判断的资产分类，改选交给工作区且不提供保存按钮", async () => {
   const chosen: SpriteKind[] = [];
@@ -202,7 +208,9 @@ test("已有片段显示在列表中，移除后随模板保存", async () => {
   const clips = await screen.findByRole("region", { name: "已添加 AI 资产" });
   const item = await within(clips).findByRole("listitem", { name: "AI 资产：霓虹标题" });
   expect(item.textContent).toContain("等待预览时间");
-  fireEvent.click(within(item).getByRole("button", { name: "移除 AI 资产：霓虹标题" }));
+  fireEvent.click(within(item).getByRole("button", { name: "设置 AI 资产：霓虹标题" }));
+  expect(screen.queryByRole("button", { name: /^移除( AI 资产|这个资产)/ })).toBeNull();
+  fireEvent.keyDown(document.body, { key: "Delete" });
   expect(screen.getByText("有未保存的修改")).toBeTruthy();
   fireEvent.submit(screen.getByRole("button", { name: "保存模板" }).closest("form")!);
   await screen.findByText(`模板「${template.name}」已保存`);
@@ -287,7 +295,8 @@ test("保存被拒绝时提示原因并保留修改", async () => {
   });
   render(<TemplateWorkspace selection={{ templateId: template.template_id }} onHome={() => {}} />);
   const item = await screen.findByRole("listitem", { name: "AI 资产：霓虹标题" });
-  fireEvent.click(within(item).getByRole("button", { name: "移除 AI 资产：霓虹标题" }));
+  fireEvent.click(within(item).getByRole("button", { name: "设置 AI 资产：霓虹标题" }));
+  fireEvent.keyDown(document.body, { key: "Delete" });
   fireEvent.submit(screen.getByRole("button", { name: "保存模板" }).closest("form")!);
   await screen.findByText("AI 资产尚未发布：sprite-1");
   expect(screen.getByText("有未保存的修改")).toBeTruthy();
@@ -390,7 +399,7 @@ test("字效归入所选字幕并随模板保存绑定", async () => {
 test("所作用文字不在预览内时字效标为未应用", () => {
   const asset: SpriteAsset = { id: "sprite-t", name: "金色标题", kind: SpriteKind.TEXT, seconds: 3, aspect: 9 / 16, width: 1080, height: 1920, fps: 30, box: { x: 0, y: 0, width: 1080, height: 1920 }, parameters: [] };
   const clip: RemotionClip = { id: "clip-t", sprite_id: "sprite-t", start: 0, duration: 3, parameters: {}, transform: {}, text_target: "title" };
-  const props: Parameters<typeof SpriteClips>[0] = { clips: [clip], catalog: { assets: [asset], error: "", refresh: () => {}, peek: () => {} }, duration: 30, selected: null, onSelect: () => {}, onRemove: () => {} };
+  const props: Parameters<typeof SpriteClips>[0] = { clips: [clip], catalog: { assets: [asset], error: "", refresh: () => {}, peek: () => {} }, duration: 30, selected: null, onSelect: () => {} };
   const { rerender } = render(<SpriteClips {...props} />);
   expect(screen.getByRole("listitem", { name: "AI 资产：金色标题" }).textContent).toContain("顶部标题字效 · 0～3 秒");
   rerender(<SpriteClips {...props} hidden={new Set([clip.id])} />);
@@ -558,7 +567,7 @@ test("移除双语字效后恢复手动控制翻译", async () => {
   const catalog = await openAssets();
   fireEvent.click(await within(catalog).findByRole("button", { name: "添加 AI 资产：中英字幕" }));
   expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "中英双语" }).disabled).toBe(true);
-  fireEvent.click(screen.getByRole("button", { name: "移除这个资产" }));
+  fireEvent.keyDown(document.body, { key: "Delete" });
   fireEvent.click(screen.getByRole("button", { name: "编辑中文标题" }));
   fireEvent.click(screen.getByRole("tab", { name: "外观与效果" }));
   const toggle = screen.getByRole<HTMLInputElement>("checkbox", { name: "中英双语" });
@@ -612,7 +621,7 @@ test("撤销和重做还原 AI 标题字效的设置页签", async () => {
   const original = start.value;
   fireEvent.change(start, { target: { value: "2" } });
   fireEvent.click(within(inspector).getByRole("tab", { name: "关键词设置" }));
-  fireEvent.click(screen.getByRole("button", { name: "删除所选" }));
+  fireEvent.keyDown(document.body, { key: "Delete" });
   expect(screen.queryByRole("region", { name: "AI 资产设置" })).toBeNull();
   // 恢复最后一个片段时，工作区也会异步重读资产目录。
   await act(async () => { fireEvent.click(screen.getByRole("button", { name: "撤销" })); });
@@ -740,7 +749,7 @@ test("读回片段的覆盖值，内部参数的覆盖可恢复默认，滤镜�
 test("资产未读到时带位置覆盖的片段仍能打开设置栏", () => {
   const clip: RemotionClip = { id: "clip-x", sprite_id: "sprite-gone", start: 0, duration: 3, parameters: {}, transform: { x: 270, scale: 2 } };
   const noop = () => {};
-  render(<SpriteClipInspector clip={clip} asset={undefined} tab="appearance" onTabChange={noop} duration={10} onSample={noop} onTextTiming={noop} onParameter={noop} onTransform={noop} onStart={noop} onBind={noop} onRemove={noop} onClose={noop} />);
+  render(<SpriteClipInspector clip={clip} asset={undefined} tab="appearance" onTabChange={noop} duration={10} onSample={noop} onTextTiming={noop} onParameter={noop} onTransform={noop} onStart={noop} onBind={noop} onClose={noop} />);
   expect(screen.getByText("未找到的资产")).toBeTruthy();
 });
 
@@ -751,7 +760,7 @@ test("多行字效作用于字幕或标题时逐行填写示例文字", () => {
   const [title, subtitle] = newDraft().tracks;
   const samples: string[] = [];
   const noop = () => {};
-  const props = { asset, tab: "appearance" as const, onTabChange: noop, duration: 10, onTextTiming: noop, onParameter: noop, onTransform: noop, onStart: noop, onBind: noop, onRemove: noop, onClose: noop };
+  const props = { asset, tab: "appearance" as const, onTabChange: noop, duration: 10, onTextTiming: noop, onParameter: noop, onTransform: noop, onStart: noop, onBind: noop, onClose: noop };
   const { rerender } = render(<SpriteClipInspector {...props} clip={clip} textTrack={{ ...subtitle!, editor: { ...subtitle!.editor, subtitle: "判断一个人\n选择花字" } }}
     onSample={(value) => samples.push(value)} />);
   expect(screen.getByLabelText<HTMLInputElement>("示例文字第 1 行").value).toBe("判断一个人");
@@ -776,7 +785,7 @@ test("英文字幕绑定双栏字效时只填一行示例文字", () => {
   const samples: string[] = [];
   const noop = () => {};
   render(<SpriteClipInspector asset={asset} clip={clip} tab="appearance" onTabChange={noop} textTrack={english} duration={10} onSample={(value) => samples.push(value)}
-    onTextTiming={noop} onParameter={noop} onTransform={noop} onStart={noop} onBind={noop} onRemove={noop} onClose={noop} />);
+    onTextTiming={noop} onParameter={noop} onTransform={noop} onStart={noop} onBind={noop} onClose={noop} />);
   expect(screen.queryByLabelText("示例文字第 1 行")).toBeNull();
   expect(screen.getByLabelText<HTMLInputElement>("示例文字").value).toBe("First line Second line");
   fireEvent.change(screen.getByLabelText("示例文字"), { target: { value: "One row" } });
@@ -795,7 +804,7 @@ test("双语字效的示例文字中英各一行", () => {
   const noop = () => {};
   render(<SpriteClipInspector asset={asset} clip={clip} tab="appearance" onTabChange={noop} textTrack={subtitle} textTracks={[title!, subtitle!, english]} duration={10}
     onSample={(value) => samples.push([value, undefined])} onEnglishSample={(value) => samples.push([value, "en"])}
-    onTextTiming={noop} onParameter={noop} onTransform={noop} onStart={noop} onBind={noop} onRemove={noop} onClose={noop} />);
+    onTextTiming={noop} onParameter={noop} onTransform={noop} onStart={noop} onBind={noop} onClose={noop} />);
   expect(screen.getByLabelText<HTMLInputElement>("示例文字（中文）").value).toBe(subtitle!.editor.subtitle);
   expect(screen.getByLabelText<HTMLInputElement>("示例文字（英文）").value).toBe("Today is a good day");
   fireEvent.change(screen.getByLabelText("示例文字（英文）"), { target: { value: "Another day" } });
@@ -816,7 +825,7 @@ test("双栏双语按两组填写原文与译文", () => {
   const noop = () => {};
   render(<SpriteClipInspector asset={asset} clip={clip} tab="appearance" onTabChange={noop} textTrack={chinese} textTracks={[chinese, english]} duration={10}
     onSample={noop} onEnglishSample={(value) => changes.push(value)} onTextTiming={noop} onParameter={noop} onTransform={noop}
-    onStart={noop} onBind={noop} onRemove={noop} onClose={noop} />);
+    onStart={noop} onBind={noop} onClose={noop} />);
   expect(screen.getByLabelText<HTMLInputElement>("示例文字（中文）第 2 行").value).toBe("第二组");
   expect(screen.getByLabelText<HTMLInputElement>("示例文字（英文）第 1 行").value).toBe("First");
   fireEvent.change(screen.getByLabelText("示例文字（英文）第 2 行"), { target: { value: "Changed" } });
@@ -1233,7 +1242,7 @@ test.each([TextEffectCategory.UNSPECIFIED, TextEffectCategory.TITLE])("只改名
   }) as typeof fetch);
   render(<TemplateWorkspace selection={{ templateId: savedTemplate().template_id }} onHome={() => {}} />);
   const region = await openAssets();
-  fireEvent.click(await within(region).findByRole("button", { name: "重命名 AI 资产：金色标题" }));
+  await openTextAssetRename(region, "金色标题");
   const dialog = await screen.findByRole("dialog", { name: "重命名 AI 资产" });
   const input = within(dialog).getByLabelText<HTMLInputElement>("资产名称");
   fireEvent.change(input, { target: { value: "新的名称" } });
@@ -1268,7 +1277,7 @@ test("重命名弹窗持久保存字效分类并在失败后保留草稿", async
   const tabs = await within(region).findByRole("radiogroup", { name: "AI 资产分类" });
   fireEvent.click(within(tabs).getByRole("radio", { name: "字幕字效" }));
   fireEvent.click(within(tabs).getByRole("radio", { name: "标题字效" }));
-  fireEvent.click(within(region).getByRole("button", { name: "重命名 AI 资产：金色标题" }));
+  await openTextAssetRename(region, "金色标题");
   const dialog = await screen.findByRole("dialog", { name: "重命名 AI 资产" });
   const selector = within(dialog).getByRole("combobox", { name: "字效分类" });
   expect(selector.textContent).toContain("标题字效");
@@ -1289,7 +1298,7 @@ test("重命名弹窗持久保存字效分类并在失败后保留草稿", async
   expect(within(region).getByRole("button", { name: "添加 AI 资产：金色标题" })).toBeTruthy();
   fireEvent.click(within(region).getByRole("button", { name: "刷新目录" }));
   await waitFor(() => expect(within(tabs).getByRole("radio", { name: "字幕字效" }).textContent).toBe("字幕字效 1"));
-  fireEvent.click(within(region).getByRole("button", { name: "重命名 AI 资产：金色标题" }));
+  await openTextAssetRename(region, "金色标题");
   const reopened = await screen.findByRole("dialog", { name: "重命名 AI 资产" });
   expect(within(reopened).getByRole("combobox", { name: "字效分类" }).textContent).toContain("字幕字效");
   fireEvent.click(within(reopened).getByRole("button", { name: "取消" }));
@@ -1311,7 +1320,7 @@ test("双语资产改名仍按内部契约归类，不能手动伪装成普通�
   }) as typeof fetch);
   render(<TemplateWorkspace selection={{ templateId: savedTemplate().template_id }} onHome={() => {}} />);
   const region = await openAssets();
-  fireEvent.click(await within(region).findByRole("button", { name: "重命名 AI 资产：中英字幕" }));
+  await openTextAssetRename(region, "中英字幕");
   const dialog = await screen.findByRole("dialog", { name: "重命名 AI 资产" });
   expect(within(dialog).queryByRole("combobox", { name: "字效分类" }) === null).toBe(true);
   expect(within(dialog).getByText(/由资产的中英双语内容自动识别/)).toBeTruthy();
@@ -1343,7 +1352,7 @@ test("当前模板摆放的资产禁止删除", async () => {
   expect(remove("霓虹标题").getAttribute("aria-describedby")).toBe("sprite-in-use-sprite-1");
   expect(document.getElementById("sprite-in-use-sprite-1")!.textContent).toBe("当前模板正在使用，移除片段后才能删除");
   expect(remove("冷色光斑").disabled).toBe(false);
-  fireEvent.click(screen.getByRole("button", { name: "移除 AI 资产：霓虹标题", hidden: true }));
+  fireEvent.keyDown(document.body, { key: "Delete" });
   await waitFor(() => expect(remove("霓虹标题").disabled).toBe(false));
   expect(document.getElementById("sprite-in-use-sprite-1")).toBeNull();
   fireEvent.click(remove("霓虹标题"));
@@ -1370,7 +1379,7 @@ test("画面对象中的失效字效可以移除", async () => {
   const object = await screen.findByRole("button", { name: "编辑底部字幕" });
   await waitFor(() => expect(object.textContent).toContain("AI 字效已不可用"));
   fireEvent.click(object);
-  fireEvent.click(screen.getByRole("button", { name: "移除这个资产" }));
+  fireEvent.keyDown(document.body, { key: "Delete" });
   expect(object.textContent).not.toContain("AI 字效");
   fireEvent.click(object);
   expect(screen.getByRole("region", { name: "画面对象设置" })).toBeTruthy();

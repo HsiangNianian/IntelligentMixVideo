@@ -549,7 +549,7 @@ test("侧栏可以进入字体库页面", async () => {
   expect(await screen.findByText("共 2 个字体")).toBeTruthy();
   const listed = () => fetchMock.mock.calls.filter(([url]) => new URL(String(url)).pathname === "/api/templates/fonts").length;
   expect(listed()).toBe(1);
-  fireEvent.click(screen.getByRole("button", { name: "主页" }));
+  fireEvent.click(screen.getByRole("button", { name: "返回主页" }));
   await waitFor(() => expect(screen.queryByText("共 2 个字体")).toBeNull());
   fireEvent.click(screen.getByRole("button", { name: "字体库" }));
   await screen.findByText("共 2 个字体");

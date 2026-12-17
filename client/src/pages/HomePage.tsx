@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { recovery, restored } from "@/features/updates/recovery";
 import { UpdateLifecycle } from "@/features/updates/ClientUpdate";
 import { Tooltip } from "radix-ui";
+import { TitleBar } from "@/components/studio/TitleBar";
 import { Rail, type Page } from "@/components/studio/Rail";
 import { SettingsDialog } from "@/features/settings/SettingsDialog";
 import { TemplateWorkspace, type EditingState } from "@/features/templates/TemplateWorkspace";
@@ -31,15 +32,18 @@ export default function HomePage({ logoHidden = false }: { logoHidden?: boolean 
     setPage(next);
   }
   return <Tooltip.Provider delayDuration={350}>
-    <div className="flex h-dvh overflow-hidden bg-canvas text-fg">
-      <Rail page={page} onNavigate={navigate} onSettings={() => setSettingsOpen(true)} editing={editing?.name ?? null} dirty={editing?.dirty ?? false} version={APP_VERSION} logoHidden={logoHidden} />
-      <main className="min-w-0 flex-1 overflow-auto">
-        <div hidden={page !== "home"} className="h-full">{opened.home && <TemplateHome active={page === "home" && !settingsOpen} revision={templateRevision} onDelete={setDeletedTemplate} editing={editing} onOpenSettings={() => setSettingsOpen(true)} onSelect={(next) => { setSelection(next); navigate("editor"); }} onOpenRemotion={() => navigate("effects")} />}</div>
-        <div data-update-workspace="editor" hidden={page !== "editor"} className="h-full">{opened.editor && <TemplateWorkspace selection={selection} deletedTemplate={deletedTemplate} onHome={() => navigate("home")} onOpenRemotion={() => navigate("effects")} onEditingState={setEditing} onSaved={() => setTemplateRevision((value) => value + 1)} active={page === "editor" && !settingsOpen} />}</div>
-        <div data-update-workspace="effects" hidden={page !== "effects"} className="h-full">{opened.effects && <RemotionWorkspace review={review} />}</div>
-        <div hidden={page !== "playground"} className="h-full">{playgroundOpened && <PlaygroundWorkspace active={page === "playground"} />}</div>
-        {page === "fonts" && <FontLibrary />}
-      </main>
+    <div className="flex h-dvh flex-col overflow-hidden bg-canvas text-fg">
+      <TitleBar logoHidden={logoHidden} title={page === "editor" ? editing?.name : undefined} onHome={() => navigate("home")} onSettings={() => setSettingsOpen(true)} />
+      <div className="flex min-h-0 flex-1">
+        {page === "home" && <Rail onNavigate={navigate} editing={editing?.name ?? null} dirty={editing?.dirty ?? false} version={APP_VERSION} />}
+        <main className="min-w-0 flex-1 overflow-auto">
+          <div hidden={page !== "home"} className="h-full">{opened.home && <TemplateHome active={page === "home" && !settingsOpen} revision={templateRevision} onDelete={setDeletedTemplate} editing={editing} onOpenSettings={() => setSettingsOpen(true)} onSelect={(next) => { setSelection(next); navigate("editor"); }} onOpenRemotion={() => navigate("effects")} />}</div>
+          <div data-update-workspace="editor" hidden={page !== "editor"} className="h-full">{opened.editor && <TemplateWorkspace selection={selection} deletedTemplate={deletedTemplate} onHome={() => navigate("home")} onOpenRemotion={() => navigate("effects")} onEditingState={setEditing} onSaved={() => setTemplateRevision((value) => value + 1)} active={page === "editor" && !settingsOpen} />}</div>
+          <div data-update-workspace="effects" hidden={page !== "effects"} className="h-full">{opened.effects && <RemotionWorkspace review={review} />}</div>
+          <div hidden={page !== "playground"} className="h-full">{playgroundOpened && <PlaygroundWorkspace active={page === "playground"} />}</div>
+          {page === "fonts" && <FontLibrary />}
+        </main>
+      </div>
       <UpdateLifecycle onReview={field => {
         if (field.closest('[role="dialog"]')) return;
         setSettingsOpen(false);

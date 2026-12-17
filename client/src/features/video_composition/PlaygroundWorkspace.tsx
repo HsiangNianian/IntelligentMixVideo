@@ -9,7 +9,8 @@ import { toast } from "sonner";
 import { cn } from "@/lib/utils";
 import { apiBase } from "@/lib/api-base";
 import { Icon } from "@/components/studio/icons";
-import { Button, IconButton, Skeleton, Spinner } from "@/components/studio/ui";
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
+import { Button, IconButton, Skeleton, Spinner, studioDivider } from "@/components/studio/ui";
 import { TemplateCover } from "@/components/studio/home/TemplateCard";
 import { listTemplates } from "@/features/templates/api";
 import type { TemplateSummary } from "@/features/templates/model";
@@ -256,9 +257,9 @@ export function PlaygroundWorkspace({ active = true }: { active?: boolean }) {
 
   const pickDisabled = !key || loading || !!templateError || submitting || running || !!saved.pendingSubmission;
   const canSubmit = !!key && (!!saved.pendingSubmission || (!!selected && !selected.validation_error && !templateError)) && !submitting && !running;
-  return <TooltipPrimitive.Provider delayDuration={350}>
-    <div className="grid h-full min-h-0 grid-cols-1 overflow-y-auto bg-canvas lg:grid-cols-[340px_minmax(0,1fr)] lg:overflow-hidden xl:grid-cols-[minmax(300px,1fr)_minmax(340px,1.45fr)_minmax(280px,1fr)]">
-      <aside aria-label="合成设置" className="flex flex-col border-b lg:min-h-0 border-line bg-surface lg:border-b-0 lg:border-r">
+  const settings = (
+    <ResizablePanel defaultSize="29%" minSize={300} className="min-w-0 max-lg:pb-[7px]">
+      <aside aria-label="合成设置" className="flex flex-col rounded-[7px] bg-surface lg:h-full">
         <header className="px-5 pb-4 pt-6">
           <p className="flex items-center gap-1.5 text-[11.5px] text-fg-subtle"><Icon name="clapperboard-edit" className="size-3.5" />视频合成</p>
           <h1 className="mt-1.5 text-xl font-semibold tracking-tight">操练场</h1>
@@ -305,15 +306,29 @@ export function PlaygroundWorkspace({ active = true }: { active?: boolean }) {
           </div>}
         </footer>
       </aside>
-
-      {/* 中等宽度时画面与任务上下排列、整列滚动；宽屏时这一层不生成盒子，两者各占一栏。 */}
-      <div className="flex flex-col lg:min-h-0 lg:overflow-y-auto xl:contents">
-        <Stage saved={saved} busy={running || submitting} videoRef={video} mediaError={mediaError}
-          onMediaError={() => setMediaError(true)} onRetryMedia={() => { setMediaError(false); video.current?.load(); }} />
-        <TaskPanel task={saved.task} mode={saved.taskMode} templateName={saved.taskTemplateName} running={running} step={step} hasKey={!!key}
-          querying={querying} queryError={queryError} onQuery={() => setQueryAttempt((value) => value + 1)}
-          onClear={() => { setQueryError(null); void persist({ ...current.current, task: null, taskStyleId: "", taskTemplateName: "" }); }} />
-      </div>
+    </ResizablePanel>
+  );
+  // 两层分栏分别在 1024px 和 1280px 以下改为纵排，不重新挂载播放器或模板列表。
+  return <TooltipPrimitive.Provider delayDuration={350}>
+    <div className="h-full min-h-0 overflow-y-auto bg-sunken p-[7px] lg:overflow-hidden">
+      <ResizablePanelGroup orientation="horizontal" className="max-lg:block! max-lg:h-auto!">
+        {settings}
+        <ResizableHandle aria-label="调整合成设置与视频宽度" className={cn(studioDivider, "hidden lg:flex")} />
+        <ResizablePanel minSize={340 + 7 + 280} className="min-w-0">
+          <ResizablePanelGroup orientation="horizontal" className="max-xl:block! max-xl:h-auto!">
+            <ResizablePanel minSize={340} className="min-w-0 max-xl:pb-[7px]">
+              <Stage saved={saved} busy={running || submitting} videoRef={video} mediaError={mediaError}
+                onMediaError={() => setMediaError(true)} onRetryMedia={() => { setMediaError(false); video.current?.load(); }} />
+            </ResizablePanel>
+            <ResizableHandle aria-label="调整视频与任务宽度" className={cn(studioDivider, "hidden xl:flex")} />
+            <ResizablePanel defaultSize="41%" minSize={280} className="min-w-0">
+              <TaskPanel task={saved.task} mode={saved.taskMode} templateName={saved.taskTemplateName} running={running} step={step} hasKey={!!key}
+                querying={querying} queryError={queryError} onQuery={() => setQueryAttempt((value) => value + 1)}
+                onClear={() => { setQueryError(null); void persist({ ...current.current, task: null, taskStyleId: "", taskTemplateName: "" }); }} />
+            </ResizablePanel>
+          </ResizablePanelGroup>
+        </ResizablePanel>
+      </ResizablePanelGroup>
     </div>
   </TooltipPrimitive.Provider>;
 }
@@ -355,7 +370,8 @@ function TemplatePicker({ templates, loading, error, value, disabled, onRefresh,
           {shown.map((template) => {
             const invalid = !!template.validation_error;
             const checked = template.template_id === value;
-            return <label key={template.template_id} className={cn("group flex items-center gap-3 rounded-xl px-2 py-1.5 transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-brand",
+            // 让绝对定位的 sr-only 单选框随行滚动，避免离屏选项撑高整个文档。
+            return <label key={template.template_id} className={cn("group relative flex items-center gap-3 rounded-xl px-2 py-1.5 transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-brand",
               checked ? "bg-brand/8 ring-1 ring-inset ring-brand/40" : "hover:bg-raised/70", (disabled || invalid) ? "cursor-not-allowed" : "cursor-pointer", invalid && "opacity-60")}>
               <input type="radio" name="playground-template" className="sr-only" checked={checked} disabled={disabled || invalid} onChange={() => onChange(template.template_id)} />
               <span className="w-8 shrink-0 overflow-hidden rounded-md ring-1 ring-line">
@@ -385,7 +401,7 @@ function Stage({ saved, busy, videoRef, mediaError, onMediaError, onRetryMedia }
   const shown = saved.video;
   const previous = busy && !!shown;
   const frame = "relative w-[min(100cqw,calc(100cqh*9/16))] aspect-[9/16] overflow-hidden rounded-[14px]";
-  return <section aria-label="合成视频" className="flex min-h-[560px] flex-1 flex-col xl:min-h-0">
+  return <section aria-label="合成视频" className="flex min-h-[560px] flex-col overflow-hidden rounded-[7px] bg-surface xl:h-full xl:min-h-0">
     <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line bg-surface px-5">
       {shown ? <>
         <span className={cn("shrink-0 rounded-md px-1.5 text-[11px] font-medium leading-5", previous ? "bg-raised text-fg-muted" : "bg-success/12 text-success")}>{previous ? "上一条成片" : "最新成片"}</span>
@@ -436,7 +452,7 @@ function TaskPanel({ task, mode, templateName, running, step, hasKey, querying, 
   const ended = running ? now : task?.updatedAt ? Date.parse(task.updatedAt) : NaN;
   const elapsed = Number.isFinite(started) && Number.isFinite(ended) ? (ended - started) / 1000 : null;
   const tone = !task ? "bg-raised text-fg-muted" : failed ? "bg-danger/10 text-danger" : running ? "bg-brand/10 text-brand" : "bg-success/12 text-success";
-  return <section aria-label="合成任务" className="flex shrink-0 flex-col border-t border-line bg-surface xl:min-h-0 xl:border-l xl:border-t-0">
+  return <section aria-label="合成任务" className="flex flex-col rounded-[7px] bg-surface xl:h-full">
     <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-line px-5">
       <h2 className="text-[13px] font-medium">合成任务</h2>
       <span role="status" className={cn("flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11.5px] font-medium", tone)}>{task ? stages[task.stage] || "处理中" : "等待首次合成"}</span>

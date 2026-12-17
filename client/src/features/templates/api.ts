@@ -325,7 +325,7 @@ export function readFrameMaskImage(imageId: string, signal: AbortSignal): Promis
   return cloud(async (requestSignal) => (await cloudRequest(`/template/frame-mask-images/${encodeURIComponent(imageId)}`, "GET", requestSignal)).blob(), signal, "蒙版图片读取超时，请刷新预览重试。");
 }
 
-/** 画廊、列表和操练场共享进行中的读取及已发布的 PNG；内存最多保留最近两页（每页 15 项）。 */
+/** 主页网格、删除确认和操练场共享进行中的读取及已发布的 PNG，内存最多保留 30 项。 */
 const publishedCovers = new Map<string, { revision: string; image: Promise<Blob> }>();
 
 /** 按已发布版本复用，在固定 URL 读取新版。单张卡片卸载不会中止其他视图仍在等待的请求。 */

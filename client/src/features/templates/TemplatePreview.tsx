@@ -4,10 +4,11 @@
  * 播放按钮、进度条、时间轴、文字选择框与 AI 资产都只跟随这个位置，不等 IMS。卸载时清理订阅、异步任务和生成图片的 Blob URL。
  */
 import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref, type CSSProperties } from "react";
+import { createPortal } from "react-dom";
 import { captureCoverFrame, captureFrame } from "./coverCapture";
 import { frameMaskImage, frameMaskRects } from "./frameMask";
 import { useFrameMaskImages } from "./useFrameMaskImages";
-import { Maximize2, Pause, Play, RotateCw } from "lucide-react";
+import { Maximize2, Pause, Play, RotateCw, SkipBack } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { previewOpeningDuration } from "./avatarPreview";
 import { Hint } from "@/components/Hint";
@@ -32,6 +33,8 @@ import { watchPlayback } from "./playbackStats";
 export type CaptureCover = (stream?: MediaStream) => Promise<Blob>;
 
 interface Props {
+  /** 编辑器把轨道放在预览和参数下方，独立预览未指定挂载点时保持内联。 */
+  timelineHost?: HTMLElement | null;
   captureRef?: Ref<CaptureCover>;
   coverAssetsReady?: boolean;
   draft: Draft;
@@ -56,11 +59,11 @@ interface Props {
 
 /** 时间轴标记由三条片段和一条播放指针组成。 */
 function TimelineMark() {
-  return <span className="template-timeline-mark flex size-8 items-center justify-center rounded-lg" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" className="size-5"><rect x="2" y="7" width="8" height="4" rx="1" fill="currentColor" /><rect x="14" y="7" width="8" height="4" rx="1" fill="currentColor" /><rect x="5" y="15" width="13" height="4" rx="1" fill="currentColor" /><path d="M12 4v17m-2-18h4l-2 3-2-3Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /></svg></span>;
+  return <span className="flex items-center justify-center" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" className="size-5"><rect x="2" y="7" width="8" height="4" rx="1" fill="currentColor" /><rect x="14" y="7" width="8" height="4" rx="1" fill="currentColor" /><rect x="5" y="15" width="13" height="4" rx="1" fill="currentColor" /><path d="M12 4v17m-2-18h4l-2 3-2-3Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /></svg></span>;
 }
 
 /** 有效修改全量更新时间线并回到开头；无效输入保留预览，快速修改只应用最新有效草稿。 */
-export function TemplatePreview({ captureRef, coverAssetsReady = true, draft: editingDraft, media, resolved, mediaError, onRetryMedia, onMediaChange, videoInputKey, onCatalog, selectedId, selectionTargets, onSelect, sprites = [], onSpriteMove, videoOrder = defaultVideoOrder, avatarSource = 0, previewCenter = defaultPreviewCenter }: Props) {
+export function TemplatePreview({ timelineHost, captureRef, coverAssetsReady = true, draft: editingDraft, media, resolved, mediaError, onRetryMedia, onMediaChange, videoInputKey, onCatalog, selectedId, selectionTargets, onSelect, sprites = [], onSpriteMove, videoOrder = defaultVideoOrder, avatarSource = 0, previewCenter = defaultPreviewCenter }: Props) {
   // 双语片段在验证草稿和应用 SDK 时间线时都替换中英文字，保留数字人预览的取景坐标。
   const bilingualClips = useMemo(() => new Set(sprites.filter((clip) => clip.bilingual).map((clip) => clip.id)), [sprites]);
   // 沿用时间轴构建的校验结果；有效草稿只缓存给预览，父组件保存的仍是当前编辑值。
@@ -745,17 +748,35 @@ export function TemplatePreview({ captureRef, coverAssetsReady = true, draft: ed
         {onMediaChange && <Hint label="全屏预览"><Button type="button" variant="ghost" size="icon-xs" aria-label="全屏预览" onClick={() => { if (stage.current) void stage.current.requestFullscreen(); }} className="template-preview-fullscreen absolute bottom-2 right-2 rounded-[5px] p-0"><Maximize2 className="size-3" aria-hidden="true" /></Button></Hint>}
       </div>;
   if (!onMediaChange) return canvas;
-  return <section aria-label="实时预览" className="flex min-h-full min-w-0 flex-col">
-    <div className="template-preview-stage border-b px-4 pb-3 pt-4 lg:px-7 lg:pt-5"><div className="mx-auto max-w-[900px]">
-      <div className="mb-3 flex items-center justify-between gap-3"><div className="flex items-center gap-2"><span className="template-live-dot size-1.5 rounded-full" aria-hidden="true" /><h2 className="text-[13px] font-semibold">实时预览</h2></div><div className="flex items-center gap-2"><span className="rounded-md border px-2 py-1 text-[11px] tabular-nums text-muted-foreground">{PREVIEW_CANVAS.width} × {PREVIEW_CANVAS.height}</span><Hint label="刷新预览"><Button type="button" variant="ghost" size="icon-xs" aria-label="刷新预览" onClick={() => setAttempt((value) => value + 1)} className="rounded-[5px] p-0"><RotateCw className="size-3" aria-hidden="true" /></Button></Hint></div></div>
-      {canvas}
-      <div className="template-preview-controls flex flex-wrap items-center gap-2.5 py-3">
-        <Hint label={playing ? "暂停" : "播放"}><Button type="button" aria-label={playing ? "暂停" : "播放"} disabled={!controlsReady || seeking} onClick={() => { if (playing) activePlayback().pause(); else activePlayback().play(); }} className="template-preview-play size-8 shrink-0 rounded-lg p-0">{playing ? <Pause className="size-4 fill-current" aria-hidden="true" /> : <Play className="ml-0.5 size-4 fill-current" aria-hidden="true" />}</Button></Hint>
-        <Button type="button" variant="ghost" size="sm" disabled={!controlsReady || seeking} onClick={() => activePlayback().play(0)} className="template-preview-restart h-8 px-2 text-[11px]">从头重播</Button>
-        <input type="range" aria-label="预览进度" min={0} max={duration} step={0.1} value={Math.min(time, duration)} disabled={!controlsReady} onChange={(event) => activePlayback().seek(Number(event.target.value))} className="template-preview-progress min-w-20 flex-1" style={{ "--preview-progress": `${duration > 0 ? time / duration * 100 : 0}%` } as CSSProperties} />
-        <span className="min-w-20 text-right text-[11px] font-medium tabular-nums">{time.toFixed(1)} <span className="font-normal text-muted-foreground">/ {duration.toFixed(1)} 秒</span></span>
-        {onMediaChange && <MasterVideoInput key={videoInputKey} media={media} onChange={onMediaChange} />}
+  // 时间轴继续由同一个播放时钟驱动，尺寸变化时仅调整布局。
+  const timeline = <div className="template-preview-timeline min-w-0 px-3 pb-1">
+    <div className="flex h-8 items-center justify-between gap-2">
+      <div className="flex items-center gap-2"><TimelineMark /><h2 className="text-sm font-semibold">时间轴</h2></div>
+      <div className="flex gap-3 text-[11px] tabular-nums text-muted-foreground">
+        <span>{time.toFixed(1)} / {duration.toFixed(1)} 秒</span>
+        <span>{draft.tracks.length + (draft.frame_mask ? 1 : 0) + (draft.avatar_effects?.openingEnabled ? 1 : 0)} 个对象</span>
       </div>
+    </div>
+    <PreviewTimeline ref={track} rows={timelineRows} disabled={!controlsReady} time={time} duration={duration} selectedId={selectedId} onSelect={onSelect} onSeek={(value) => activePlayback().seek(value)} />
+  </div>;
+  return <section aria-label="实时预览" className="template-preview-stage flex min-w-0 flex-col">
+    <div className="template-preview-monitor relative flex items-center justify-center">
+      {canvas}
+      <span className="pointer-events-none absolute left-2 top-2 rounded bg-black/50 px-2 py-1 text-[10px] tabular-nums text-white">{PREVIEW_CANVAS.width} × {PREVIEW_CANVAS.height}</span>
+    </div>
+    <div className="template-preview-controls flex shrink-0 flex-col gap-1">
+      <input type="range" aria-label="预览进度" min={0} max={duration} step={0.1} value={Math.min(time, duration)} disabled={!controlsReady} onChange={(event) => activePlayback().seek(Number(event.target.value))} className="template-preview-progress w-full" style={{ "--preview-progress": `${duration > 0 ? time / duration * 100 : 0}%` } as CSSProperties} />
+      <div className="flex flex-wrap items-center justify-between gap-1 px-2 pb-1">
+        <span className="min-w-20 text-left text-[11px] font-medium tabular-nums">{time.toFixed(1)} <span className="font-normal text-muted-foreground">/ {duration.toFixed(1)} 秒</span></span>
+        <div className="flex items-center gap-1">
+          <Hint label="从头重播"><Button type="button" variant="ghost" size="icon-xs" aria-label="从头重播" disabled={!controlsReady || seeking} onClick={() => activePlayback().play(0)}><SkipBack className="size-3.5" /></Button></Hint>
+          <Hint label={playing ? "暂停" : "播放"}><Button type="button" aria-label={playing ? "暂停" : "播放"} disabled={!controlsReady || seeking} onClick={() => { if (playing) activePlayback().pause(); else activePlayback().play(); }} variant="ghost" size="icon-sm">{playing ? <Pause className="size-4 fill-current" aria-hidden="true" /> : <Play className="ml-0.5 size-4 fill-current" aria-hidden="true" />}</Button></Hint>
+          <Hint label="刷新预览"><Button type="button" variant="ghost" size="icon-xs" aria-label="刷新预览" onClick={() => setAttempt((value) => value + 1)}><RotateCw className="size-3.5" /></Button></Hint>
+        </div>
+        <MasterVideoInput key={videoInputKey} media={media} onChange={onMediaChange} />
+      </div>
+    </div>
+    <div className="relative max-h-24 shrink-0 overflow-y-auto px-2">
       <p role={failed || mediaError ? "alert" : "status"} className={failed || mediaError ? "text-xs text-destructive" : videoReady ? "sr-only" : "text-[11px] text-muted-foreground"}>{mediaError || status}</p>
       {mediaError && !media && <Button type="button" variant="outline" onClick={onRetryMedia}>重试读取视频</Button>}
       {previewError && <p role="alert" className="text-xs text-destructive">{previewError}</p>}
@@ -765,9 +786,8 @@ export function TemplatePreview({ captureRef, coverAssetsReady = true, draft: ed
       {mattingPreview && <p className="text-[11px] text-muted-foreground">{basicFallback ? "SDK 抠像预览不可用，当前保留原视频背景。" : "SDK 本地人物抠像预览，首次加载模型可能较慢；边缘与云端成片可能不一致。"}</p>}
       {basicFallback && <Button type="button" variant="outline" onClick={() => setAttempt((value) => value + 1)}>重试 IMS 预览</Button>}
       {notices.length > 0 && <ul aria-label="时间调整说明" className="space-y-1 text-xs text-muted-foreground">{notices.map((notice, index) => <li key={index}>{notice}</li>)}</ul>}
-    </div></div>
-    <div className="template-preview-timeline flex-1 px-4 pb-5 pt-4 lg:px-7"><div className="mx-auto max-w-[900px]"><div className="mb-3 flex items-center justify-between gap-3"><div className="flex items-center gap-2"><TimelineMark /><h2 className="text-[13px] font-semibold">时间轴</h2></div><div className="flex items-center gap-3 text-[11px] tabular-nums text-muted-foreground"><span className="font-semibold text-foreground">{time.toFixed(1)} / {duration.toFixed(1)} 秒</span><span>{draft.tracks.length + (draft.frame_mask ? 1 : 0) + (draft.avatar_effects?.openingEnabled ? 1 : 0)} 个对象</span></div></div><PreviewTimeline ref={track} rows={timelineRows} disabled={!controlsReady} time={time} duration={duration} selectedId={selectedId} onSelect={onSelect} onSeek={(value) => activePlayback().seek(value)} />
-    </div></div>
+    </div>
+    {timelineHost === undefined ? timeline : timelineHost && createPortal(timeline, timelineHost)}
   </section>;
 }
 

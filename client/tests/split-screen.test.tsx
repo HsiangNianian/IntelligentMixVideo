@@ -45,7 +45,7 @@ test("SDK 同屏布局保持时长、角色和图层，关闭后恢复普通预�
   const resolved = resolveTemplate(draft, previewContext(sampleMedia));
   const timeline = buildTimeline(draft, [], sampleMedia, resolved, [0, 1, 2], 1);
   expect(timeline.previewVideoTracks[0].VideoTrackClips.at(-1)?.TimelineOut).toBe(resolved.duration);
-  expect(buildPreviewRows(timeline).filter((row) => row.actions[0]?.effectId === "video")).toHaveLength(3);
+  expect(buildPreviewRows(timeline).filter((row) => row.actions[0]?.effectId === "video").map((row) => row.actions.length)).toEqual([3]);
   const [background, material, avatar, border] = timeline.VideoTracks;
   expect(background.VideoTrackClips[0].Type).toBe("Image");
   expect(material.VideoTrackClips.every((clip) => clip.MediaURL !== sampleMedia[1].url)).toBe(true);
