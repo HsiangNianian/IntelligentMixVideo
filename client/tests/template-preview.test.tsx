@@ -200,7 +200,10 @@ test("上下蒙版读取失败仍可播放，重试成功后才允许取封面",
   expect(drawImage).toHaveBeenCalledTimes(2);
   expect(screen.queryByRole("alert")).toBeNull();
   expect(canvas.dataset.coverReady).toBe("false");
+  // 让重试后的 SDK 加载跨过初次挂载的 250ms 防抖窗口，过期通知不能再提交第三份时间线。
+  await act(async () => { await new Promise((resolve) => setTimeout(resolve, 300)); });
   await act(async () => player.finishTimeline());
+  expect(player.setTimeline).toHaveBeenCalledTimes(2);
   expect(player.currentTime).toBe(3);
   await act(async () => player.emit("canplay"));
   await waitFor(() => expect(player.play).toHaveBeenCalledTimes(2));
