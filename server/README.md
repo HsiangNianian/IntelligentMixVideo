@@ -39,7 +39,7 @@ uv run --locked server
 PORT=8010 uv run --locked server
 ```
 
-本机 Python 包镜像若落后于锁定版本，可以在 uv 命令中添加 `--default-index https://pypi.org/simple`，无需降级项目依赖。
+Python 依赖默认使用清华 PyPI 镜像（`https://pypi.tuna.tsinghua.edu.cn/simple`），包括启用 `--extra ct-punc` 时安装的 FunASR/PyTorch。CT-Punc 模型权重继续从 ModelScope 下载，不受 Python 包索引设置影响。
 
 ## 模板接口
 
@@ -240,15 +240,14 @@ uv build --out-dir dist
 `test_api.py` 覆盖路由契约、边界和错误请求，`test_entrypoint.py` 覆盖两种启动入口。
 每个新 feature 都必须补齐正常、异常及适用边界的测试脚本，详细规则见根目录 AGENTS.md 与 server/AGENTS.md。
 
-项目在 `pyproject.toml` 中将官方 PyPI 设为默认索引，与锁文件来源保持一致。
-第三方镜像可能尚未同步所需版本，导致 `uv sync` 和 `uv sync --locked` 报
-“No solution found”。本机如另有索引覆盖配置，可用以下命令验证：
+项目在 `pyproject.toml` 中将清华 PyPI 镜像设为默认索引，`uv.lock` 同步记录镜像的包来源与下载地址；冻结安装和随包后端打包也使用镜像。英文切片模型 `en_core_web_sm` 是固定的 GitHub Release 直链，不属于 PyPI 索引包，仍从该直链下载。CT-Punc 权重由 ModelScope 单独管理，缓存方式见下文。
 
 ```sh
-uv sync --locked --default-index https://pypi.org/simple
+uv lock --check --offline
+uv sync --locked
 ```
 
-先检查实际使用的索引及镜像同步情况，不要仅为绕过镜像缺失而降低依赖版本或删除锁文件。
+镜像可能暂未同步所需版本。遇到 “No solution found” 时，先检查命令行/环境变量的索引覆盖及镜像同步情况，不要仅为绕过镜像缺失而降低依赖版本或删除锁文件。确需更换索引时，使用 uv 重新生成锁文件并核对依赖版本，不直接手改锁文件，也不只给 `--locked` 命令换一个索引地址。
 
 ## 文案切片
 
