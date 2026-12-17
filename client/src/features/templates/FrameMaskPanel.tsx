@@ -12,9 +12,9 @@ import type { FrameMask, FrameMaskGradient } from "./frameMask";
 import { RemoveObjectButton } from "./RemoveObjectButton";
 import { frameMaskImageUrl, uploadFrameMaskImage } from "./api";
 
-/** 服务端已统一裁成 9:16，缩略图随容器拉伸，与正式填充保持相同取景。 */
+/** 与画布的 fetch 使用同一种跨域请求，避免缩略图写入缺少跨域许可的缓存。 */
 function ImageThumbnail({ imageId, label }: { imageId: string; label: string }) {
-  return <img src={frameMaskImageUrl(imageId)} alt={label} className="size-full object-fill" />;
+  return <img crossOrigin="anonymous" src={frameMaskImageUrl(imageId)} alt={label} className="size-full object-fill" />;
 }
 
 /** 蒙版页签只列出实际可用的类型，重复选择保留当前参数。 */

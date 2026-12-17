@@ -4,14 +4,15 @@
  * IMS 就绪前由前端时钟推进播放位置、就绪后接着播放；执行 bun run test。
  */
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
-import { useState, type ReactNode } from "react";
+import { createRef, useState, type ReactNode } from "react";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { TemplatePreview } from "@/features/templates/TemplatePreview";
+import { TemplatePreview, type CaptureCover } from "@/features/templates/TemplatePreview";
 import { newDraft, type Draft, type PreviewMedia } from "@/features/templates/model";
 import { newFrameMask } from "@/features/templates/frameMask";
 import { CAN_PLAY_TIMEOUT_MS, readCatalog, STALL_TIMEOUT_MS, type PlayerEvent } from "@/features/templates/sdk";
 import { addTrack, previewContext, resolveTemplate } from "@/features/templates/tracks";
 import { sampleMedia } from "./fixtures";
+import { fetchMock } from "./setup";
 import { frames } from "./frames";
 import { defaultSplitScreen } from "@/features/templates/splitScreen";
 import { defaultAvatarEffects } from "@/features/templates/avatarEffects";
@@ -162,6 +163,47 @@ test.each([["开场时长（秒）", ""], ["头部圆形留量（倍）", ""], [
   }
 });
 
+// 一张图失败时保留草稿和原视频，不能发布缺图封面。单独重试后把上下栏重新交给同一播放器。
+test("上下蒙版读取失败仍可播放，重试成功后才允许取封面", async () => {
+  const mask = newFrameMask();
+  mask.top.imageId = "a".repeat(64);
+  mask.bottom.imageId = "b".repeat(64);
+  const draft = { ...newDraft(), frame_mask: mask };
+  const captureRef = createRef<CaptureCover>();
+  const drawImage = mock(() => {});
+  spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage } as unknown as CanvasRenderingContext2D);
+  spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,mask");
+  spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue();
+  fetchMock.mockResolvedValueOnce(new Response("top")).mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  const { player } = await mountWithSdk(draft, { captureRef });
+  await act(async () => player.finishTimeline());
+  await act(async () => player.emit("canplay"));
+  const canvas = screen.getByLabelText("模板视频预览");
+  const warning = await screen.findByRole("alert");
+  expect(warning.textContent).toContain("网络或跨域");
+  expect(canvas.contains(warning)).toBe(false);
+  expect(rowObjects()).toContain("frame-mask");
+  expect(JSON.stringify(player.setTimeline.mock.calls[0][0])).toContain(sampleMedia[0].url);
+  expect(drawImage).not.toHaveBeenCalled();
+  expect(canvas.dataset.coverReady).toBe("false");
+  await expect(captureRef.current!()).rejects.toThrow("蒙版图片读取失败");
+  fireEvent.click(screen.getByRole("button", { name: "播放" }));
+  await waitFor(() => expect(player.play).toHaveBeenCalled());
+  fireEvent.click(screen.getByRole("button", { name: "暂停" }));
+
+  fetchMock.mockResolvedValueOnce(new Response("top")).mockResolvedValueOnce(new Response("bottom"));
+  fireEvent.click(screen.getByRole("button", { name: "重试蒙版" }));
+  await waitFor(() => expect(player.setTimeline).toHaveBeenCalledTimes(2));
+  expect(JSON.stringify(player.setTimeline.mock.calls[1][0])).toContain("data:image/png;base64,mask");
+  expect(drawImage).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(canvas.dataset.coverReady).toBe("false");
+  await act(async () => player.finishTimeline());
+  await act(async () => player.emit("canplay"));
+  expect(canvas.dataset.coverReady).toBe("true");
+});
+
+// 纯色改渐变沿用暂停回零和降级预览的绘制逻辑。
 test("修改渐变暂停回零并刷新 SDK，降级复用 PNG，关闭即移除", async () => {
   spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ fillRect() {}, fillStyle: "" } as unknown as CanvasRenderingContext2D);
   spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,mask");

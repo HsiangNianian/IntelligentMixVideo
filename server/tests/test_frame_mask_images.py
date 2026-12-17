@@ -63,6 +63,22 @@ def test_upload_still_image_and_read(client, image_store, format):
         assert image.getpixel((20, 20))[3] == (255 if format == "JPEG" else 128)
 
 
+def test_mask_image_cache_varies_by_origin(client, image_store):
+    """旧缩略图请求不带 Origin，不能让其长期缓存覆盖桌面预览的跨域响应。"""
+    image_id = images.save_image(picture())
+    path = f"/template/frame-mask-images/{image_id}"
+    thumbnail = client.get(path)
+    assert thumbnail.status_code == 200
+    assert thumbnail.headers.get("vary") == "Origin"
+    assert "access-control-allow-origin" not in thumbnail.headers
+    for origin in ("http://localhost:52182", "http://localhost:52183"):
+        preview = client.get(path, headers={"Origin": origin})
+        assert preview.status_code == 200 and preview.content == thumbnail.content
+        assert preview.headers["access-control-allow-origin"] == origin
+        assert preview.headers["vary"] == "Origin"
+        assert "immutable" in preview.headers["cache-control"]
+
+
 def test_upload_limits_animation_invalid_and_storage_failure(client, image_store, monkeypatch):
     """超限、损坏和动图不写存储；存储故障返回 503 而不是成功引用。"""
     monkeypatch.setattr(images, "MAX_IMAGE_BYTES", 512)

@@ -1,4 +1,4 @@
-/** 真实 Canvas / IMS SDK 回归；执行 bun tests/frame-mask.browser.mjs，需要 Chrome、FFmpeg 和 SDK 网络。 */
+/** 真实跨域图片缓存、Canvas 与 IMS SDK 回归。执行 bun tests/frame-mask.browser.mjs，需要 Chrome、FFmpeg 和 SDK 网络。 */
 import assert from "node:assert/strict";
 import { mkdirSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -12,9 +12,28 @@ const video = spawnSync("ffmpeg", ["-y", "-v", "error", "-f", "lavfi", "-i", "co
   "-t", "10", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-movflags", "+faststart", resolve(cache, "video.mp4")], { encoding: "utf8" });
 assert.equal(video.status, 0, video.error?.message || video.stderr);
 const { geometry: cases, gradient: gradientCases } = JSON.parse(readFileSync("../server/tests/frame_mask_cases.json", "utf8"));
+// 用独立端口复现旧服务端响应。Playwright 路由拦截会关闭 HTTP 缓存，跨域回归完成前不用它。
+const images = new Map();
+const imageApi = Bun.serve({
+  hostname: "127.0.0.1", port: 0,
+  async fetch(request) {
+    const origin = request.headers.get("Origin");
+    const headers = origin ? { "Access-Control-Allow-Origin": origin, Vary: "Origin" } : {};
+    if (request.method === "POST") {
+      const file = (await request.formData()).get("file");
+      const imageId = file.name === "top.png" ? "a".repeat(64) : "b".repeat(64);
+      images.set(imageId, file);
+      return Response.json({ imageId }, { status: 201, headers });
+    }
+    const image = images.get(new URL(request.url).pathname.split("/").at(-1));
+    if (!image) return Response.json({ detail: "蒙版图片不存在" }, { status: 404, headers });
+    return new Response(image, { headers: { ...headers, "Content-Type": "image/png", "Cache-Control": "public, max-age=31536000, immutable" } });
+  },
+});
 const html = `<!doctype html><html><body><div id="root"></div><script type="module">
 import React from 'react';
 import {createRoot} from 'react-dom/client';
+import {setApiBase} from '/src/lib/api-base.ts';
 import {TemplatePreview} from '/src/features/templates/TemplatePreview.tsx';
 import {FrameMaskPanel} from '/src/features/templates/FrameMaskPanel.tsx';
 import {newDraft} from '/src/features/templates/model.ts';
@@ -22,6 +41,7 @@ import {newFrameMask,frameMaskImage} from '/src/features/templates/frameMask.ts'
 import {previewContext,resolveTemplate} from '/src/features/templates/tracks.ts';
 import '/src/styles/globals.css';
 import '/src/features/templates/template-workspace.css';
+setApiBase('http://localhost:${imageApi.port}');
 const root=createRoot(document.getElementById('root')), draft=newDraft();
 draft.tracks[0].editor.title='蒙版上的标题';
 draft.tracks[0].editor.titleY=10;
@@ -43,7 +63,8 @@ window.checkImagePixels=async()=>{
  for(const [x,y,expected] of [[0,2,[255,0,0,128]],[89,10,[255,0,0,128]],[45,31,[0,0,255,255]],[45,32,[0,0,0,0]],[45,111,[0,0,0,0]],[45,120,[255,0,0,128]],[45,159,[0,0,255,255]]]){
   if(String(ctx.getImageData(x,y,1,1).data)!==String(expected))throw Error('图片像素不一致：'+x+','+y);
  }
- return data;
+ paint.fillStyle='#ffcc00';paint.fillRect(0,0,90,160);
+ return [data,source.toDataURL('image/png')];
 };
 window.checkPixels=async(cases)=>{
  for(const item of cases){
@@ -113,23 +134,41 @@ try {
   page.on("pageerror", (error) => console.error(error.message));
   page.on("console", (message) => { if (message.type() === "error") console.error(message.text().slice(0, 400)); });
   page.setDefaultTimeout(60000);
+  // SDK 使用未插入 DOM 的 video。其 canplay 通知可能早于首次定位完成，记录实际媒体就绪状态。
+  await page.addInitScript(() => {
+    if (location.pathname !== "/template-preview.html") return;
+    const create = document.createElement.bind(document);
+    document.createElement = (...args) => {
+      const element = create(...args);
+      if (element instanceof HTMLVideoElement) element.addEventListener("loadedmetadata", () => { window.maskVideo = element; });
+      return element;
+    };
+  });
+  // 等当前视频可以连续播放后再点击，避免 SDK 在定位期间立即暂停。
+  const playSdk = async () => {
+    await page.waitForFunction(() => {
+      const video = document.querySelector("iframe").contentWindow.maskVideo;
+      return video?.readyState >= HTMLMediaElement.HAVE_FUTURE_DATA && !video.seeking;
+    });
+    await page.getByRole("button", { name: "播放", exact: true }).click();
+  };
   await page.goto(`http://localhost:${server.httpServer.address().port}/__frame_mask`);
   await page.waitForFunction(() => window.mount);
   await page.evaluate((cases) => window.checkPixels(cases), cases);
   await page.evaluate((cases) => window.checkGradientPixels(cases), gradientCases);
-  const imageData = await page.evaluate(() => window.checkImagePixels());
-  const imageBytes = Buffer.from(imageData.split(",")[1], "base64");
-  // 只替换图片存储 HTTP；上传面板、读取解码、Canvas 和 IMS SDK 都执行真实逻辑。
-  await page.route("**/template/frame-mask-images", route => route.fulfill({ status: 201, contentType: "application/json",
-    headers: { "Access-Control-Allow-Origin": "*" }, body: JSON.stringify({ imageId: "a".repeat(64) }) }));
-  await page.route("**/template/frame-mask-images/*", route => route.fulfill(route.request().url().endsWith("a".repeat(64))
-    ? { status: 200, contentType: "image/png", headers: { "Access-Control-Allow-Origin": "*" }, body: imageBytes }
-    : { status: 404, contentType: "application/json", headers: { "Access-Control-Allow-Origin": "*" }, body: JSON.stringify({ detail: "蒙版图片不存在" }) }));
+  const [top, bottom] = (await page.evaluate(() => window.checkImagePixels())).map(data => Buffer.from(data.split(",")[1], "base64"));
+  // 先写入旧客户端不带 Origin 的强缓存，再验证下方真实上传、缩略图解码和 SDK 画面。
+  images.set("a".repeat(64), top);
+  await page.evaluate(async url => {
+    const old = new Image();
+    old.src = url;
+    await old.decode();
+  }, `http://localhost:${imageApi.port}/template/frame-mask-images/${"a".repeat(64)}`);
   await page.evaluate(() => window.mount(window.mask));
   await page.getByText("预览已就绪，点击播放查看效果", { exact: true }).waitFor();
-  await page.getByRole("button", { name: "播放", exact: true }).click();
-  await page.waitForFunction(() => Number(document.querySelector('input[aria-label="预览进度"]').value) >= 0.5);
   await page.waitForFunction(() => String(window.pixels()[0]) === "14,44,66,255" && window.pixels()[3][1] > 50, undefined, { polling: 250 });
+  await playSdk();
+  await page.waitForFunction(() => Number(document.querySelector('input[aria-label="预览进度"]').value) >= 0.5);
   await page.getByRole("button", { name: "暂停", exact: true }).click();
   const pixels = await page.evaluate(() => window.pixels());
   for (const index of [0,1,5,6]) assert.deepEqual(pixels[index], [14,44,66,255]);
@@ -145,7 +184,7 @@ try {
   await page.getByRole("radio", { name: "上栏渐变", exact: true }).click();
   await page.getByRole("radio", { name: "下栏渐变", exact: true }).click();
   await page.waitForFunction(() => String(window.pixels([0,352,1601,1919])) === "7,16,31,255,170,34,68,255,14,44,66,255,7,16,31,255");
-  await page.getByRole("button", { name: "播放", exact: true }).click();
+  await playSdk();
   await page.waitForFunction(() => Number(document.querySelector('input[aria-label="预览进度"]').value) >= 1);
   await page.getByLabel("上栏渐变范围", { exact: true }).fill("50");
   await page.waitForFunction(() => Number(document.querySelector('input[aria-label="预览进度"]').value) === 0);
@@ -157,9 +196,17 @@ try {
   await page.getByRole("radio", { name: "上栏纯色", exact: true }).click();
   assert.equal(await page.getByLabel("上栏结束色", { exact: true }).count(), 0);
   await page.waitForFunction(() => window.pixels([0,176,352]).every(pixel => String(pixel) === "170,34,68,255"));
-  await page.getByLabel("上传上栏图片", { exact: true }).setInputFiles({ name: "mask.png", mimeType: "image/png", buffer: imageBytes });
-  await page.getByRole("img", { name: "上栏图片缩略图" }).waitFor();
+  // 按 #353 的 18.4% 和 16.6% 分别设置两张图片，缩略图和播放中的画布都应显示。
+  await page.getByLabel("上传上栏图片", { exact: true }).setInputFiles({ name: "top.png", mimeType: "image/png", buffer: top });
+  await page.getByRole("img", { name: "上栏图片缩略图" }).evaluate(image => image.decode());
   await page.waitForFunction(() => String(window.pixels([300])[0]) === "0,0,255,255");
+  await page.getByLabel("上传下栏图片", { exact: true }).setInputFiles({ name: "bottom.png", mimeType: "image/png", buffer: bottom });
+  await page.getByRole("img", { name: "下栏图片缩略图" }).evaluate(image => image.decode());
+  await page.waitForFunction(() => String(window.pixels([352,1601])) === "0,0,255,255,255,204,0,255");
+  await playSdk();
+  await page.waitForFunction(() => Number(document.querySelector('input[aria-label="预览进度"]').value) >= 0.5);
+  assert.deepEqual(await page.evaluate(() => window.pixels([352,1601])), [[0,0,255,255],[255,204,0,255]]);
+  await page.screenshot({ path: resolve(cache, "two-images.png") });
   await page.getByLabel("上栏高度", { exact: true }).fill("30");
   await page.waitForFunction(() => String(window.pixels([500])[0]) === "0,0,255,255");
   assert.equal(await page.getByLabel("上栏颜色", { exact: true }).count(), 0);
@@ -203,8 +250,12 @@ try {
     return String(ctx.getImageData(10,10,1,1).data)==='255,0,0,128' && String(ctx.getImageData(10,380,1,1).data)==='0,0,255,255';
   });
   await page.screenshot({ path: resolve(cache, "image-fallback.png") });
-  await page.evaluate(() => window.mount({ top: { ...window.mask.top, imageId: 'b'.repeat(64) }, bottom: { ...window.mask.bottom, enabled: false } }));
-  await page.getByRole("alert").filter({ hasText: "蒙版图片读取失败" }).waitFor();
+  await page.evaluate(() => window.mount({ top: { ...window.mask.top, imageId: 'c'.repeat(64) }, bottom: { ...window.mask.bottom, enabled: false } }));
+  await page.getByRole("alert").filter({ hasText: "蒙版图片不存在" }).waitFor();
+  await fallback.waitFor({ state: "detached" });
+  await page.getByRole("button", { name: "播放", exact: true }).click();
+  await page.waitForFunction(() => Number(document.querySelector('input[aria-label="预览进度"]').value) >= 0.5);
+  await page.screenshot({ path: resolve(cache, "missing-image.png") });
   console.log("通过：纯色/渐变/图片 PNG 像素、上传与调高、真实 SDK、暂停回零、降级与缺图报错、透明中部、停用与移除。");
 } catch (error) {
   if (page) {
@@ -214,6 +265,7 @@ try {
   }
   throw error;
 } finally {
+  imageApi.stop(true);
   await browser?.close();
   await server.close();
 }

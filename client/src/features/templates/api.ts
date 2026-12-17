@@ -116,7 +116,12 @@ function toTemplate(record: TemplateRecord): Template {
 }
 
 /** 有界云端请求；读取可取消，写入失败由用户确认后重试。 */
-async function cloud<T>(call: (signal: AbortSignal) => Promise<T>, signal?: AbortSignal, timeoutMessage = "请求超时，草稿已保留。保存结果可能已写入，请刷新列表确认后再重试。"): Promise<T> {
+async function cloud<T>(
+  call: (signal: AbortSignal) => Promise<T>,
+  signal?: AbortSignal,
+  timeoutMessage = "请求超时，草稿已保留。保存结果可能已写入，请刷新列表确认后再重试。",
+  networkMessage = "无法连接服务端，请确认 API 已启动后重试。",
+): Promise<T> {
   return diagnosticTask("前端模板", "模板读写", async (trace) => {
     const controller = new AbortController();
     let timedOut = false;
@@ -134,7 +139,7 @@ async function cloud<T>(call: (signal: AbortSignal) => Promise<T>, signal?: Abor
       if (timedOut)
         throw new Error(timeoutMessage);
       if (error instanceof TypeError)
-        throw new Error("无法连接服务端，请确认 API 已启动后重试。");
+        throw new Error(networkMessage);
       throw error;
     } finally {
       clearTimeout(timeout);
@@ -315,14 +320,22 @@ export function uploadFrameMaskImage(file: File, signal: AbortSignal): Promise<s
   }, signal, "图片上传超时，原效果已保留，请重试。");
 }
 
-/** 缩略图与预览共用固定服务端图片路由，不持久化临时 blob 地址。 */
+/** 固定参数隔离旧版不带 Origin 的一年缓存，同一图片仍可在缩略图和预览之间复用。 */
+function frameMaskImagePath(imageId: string): string {
+  return `/template/frame-mask-images/${encodeURIComponent(imageId)}?cors=1`;
+}
+
+/** 缩略图每次使用当前服务地址，草稿只保存图片 ID。 */
 export function frameMaskImageUrl(imageId: string): string {
-  return `${apiBase()}/template/frame-mask-images/${encodeURIComponent(imageId)}`;
+  return apiBase() + frameMaskImagePath(imageId);
 }
 
 /** 有界、可取消地读取图片；blob 由预览组件负责解码及释放。 */
 export function readFrameMaskImage(imageId: string, signal: AbortSignal): Promise<Blob> {
-  return cloud(async (requestSignal) => (await cloudRequest(`/template/frame-mask-images/${encodeURIComponent(imageId)}`, "GET", requestSignal)).blob(), signal, "蒙版图片读取超时，请刷新预览重试。");
+  return cloud(
+    async (requestSignal) => (await cloudRequest(frameMaskImagePath(imageId), "GET", requestSignal)).blob(),
+    signal, "请求超时，请重试。", "请检查网络或跨域访问设置。",
+  );
 }
 
 /** 主页网格、删除确认和操练场共享进行中的读取及已发布的 PNG，内存最多保留 30 项。 */
