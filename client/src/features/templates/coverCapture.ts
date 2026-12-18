@@ -13,6 +13,8 @@ export async function waitForCover(test: () => boolean, timeout = 15000, message
 
 /** 浏览器会话的选择凭证，仅存活到本次保存或重试结束。 */
 const captureGrants = new WeakMap<MediaStream, { valid: () => boolean; clear: () => void }>();
+// 浏览器的捕获句柄属于整个标签页。连续保存时，旧任务释放媒体不能清空新一次授权。
+let currentHandle: string | undefined;
 
 /** 停止采集并撤销本次标签页的识别凭证。 */
 export function releaseCoverTab(stream?: MediaStream) {
@@ -31,7 +33,12 @@ export async function requestCoverTab(): Promise<MediaStream | undefined> {
   if (!devices?.setCaptureHandleConfig) throw new Error("请在桌面客户端或支持标签页捕获的浏览器中重试");
   const handle = crypto.randomUUID();
   devices.setCaptureHandleConfig({ handle, permittedOrigins: [location.origin] });
-  const clear = () => devices.setCaptureHandleConfig!({ handle: "", permittedOrigins: [] });
+  currentHandle = handle;
+  const clear = () => {
+    if (currentHandle !== handle) return;
+    currentHandle = undefined;
+    devices.setCaptureHandleConfig!({ handle: "", permittedOrigins: [] });
+  };
   try {
     const stream = await devices.getDisplayMedia({
       video: true, audio: false, preferCurrentTab: true, surfaceSwitching: "exclude",
@@ -51,7 +58,7 @@ export async function requestCoverTab(): Promise<MediaStream | undefined> {
   }
 }
 
-/** 从视口截图裁出画面，不包含工具栏、选中框或桌面；只将最终竖屏 PNG 返回上传方。 */
+/** 从文档或视口快照裁出画面，不包含工具栏、选中框或桌面；只将最终竖屏 PNG 返回上传方。 */
 export async function captureFrame(frame: HTMLElement, stream?: MediaStream): Promise<Blob> {
   const viewport = { width: innerWidth, height: innerHeight };
   const offscreen = Boolean(frame.closest(".home-cover-capture[data-offscreen]"));
@@ -127,8 +134,8 @@ export async function captureCoverFrame<T>(frame: HTMLElement, seek: (seconds: n
   const stage = frame.parentElement!;
   const ready = () => {
     if (!stage.isConnected) throw new Error("取帧已取消");
-    // 编辑器可继续播放缺图的画面，封面必须等图片恢复后再取。
-    if (stage.dataset.coverMaskError) throw new Error(stage.dataset.coverMaskError);
+    // 独立预览无法自行从 SDK 降级或素材失败中恢复，不继续等待已不可能绘制的图层。
+    if (stage.dataset.coverError) throw new Error(stage.dataset.coverError);
     return stage.dataset.coverReady === "true";
   };
   await waitForCover(ready, 60000);
@@ -140,7 +147,7 @@ export async function captureCoverFrame<T>(frame: HTMLElement, seek: (seconds: n
   const expected = Number(stage.dataset.coverTextLayers);
   const doc = frame.querySelector<HTMLIFrameElement>(".template-preview-player iframe")?.contentDocument;
   const ctx = doc?.querySelector<HTMLCanvasElement>("#subtitle-canvas")?.getContext("2d");
-  if (expected && !ctx) throw new Error("无法确认预览文字图层，请刷新预览后重试");
+  if (expected && !ctx) throw new Error("无法确认预览文字图层，请重试封面");
   let painted = 0;
   const clear = ctx?.clearRect, draw = ctx?.drawImage;
   try {
@@ -157,7 +164,7 @@ export async function captureCoverFrame<T>(frame: HTMLElement, seek: (seconds: n
       if (!positioned()) return false;
       coverLayersReady(frame, captureId);
       return painted >= expected;
-    }, expected ? 120_000 : 60_000, "1 秒处的视频或 IMS 文字未绘制完成，请刷新预览后重试");
+    }, expected ? 120_000 : 60_000, "1 秒处的视频或 IMS 文字未绘制完成，请重试封面");
     await waitForCover(complete, 60000, "1 秒处的字效未确认绘制完成，请检查字效预览后重试");
     const result = await snapshot();
     if (!complete()) throw new Error("截图期间预览已变化，请重试");

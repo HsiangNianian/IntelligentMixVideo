@@ -6,6 +6,7 @@ import { defaultAvatarPreview } from "./avatarPreview";
 import { useTemplatePreviewModel } from "./useTemplatePreviewModel";
 import { useTemplateHistory } from "./useTemplateHistory";
 import { useUpdateBlocker } from "@/lib/update-guard";
+import { apiBase } from "@/lib/api-base";
 import { beginDiagnostic, briefly } from "@/lib/diagnostics";
 import { recovery } from "@/features/updates/recovery";
 import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type ReactNode } from "react";
@@ -23,11 +24,11 @@ import { activeDraft, boundText, newDraft, toDraft, type Draft, type EffectAsset
 import { AppliedEffects, EffectAssets } from "./EffectAssets";
 import { isTextTarget } from "./effects";
 import { addTrack, removeTrack, setBilingual, setTrackTiming, trackDraft, updateTrack } from "./tracks";
-import { bundledUrls, coverSource, defaultPreviewUrls, readPreviewVideos } from "./media";
+import { coverSource, defaultPreviewUrls, readPreviewVideos } from "./media";
 import { setTransitionDuration, transitionItems } from "./transitions";
 import { TemplateInspector, TransitionInspector, type InspectorTab } from "./TemplateInspector";
 import { releaseCoverTab, requestCoverTab } from "./coverCapture";
-import { TemplatePreview, type CaptureCover } from "./TemplatePreview";
+import { TemplatePreview } from "./TemplatePreview";
 import { FrameMaskCard, FrameMaskPanel } from "./FrameMaskPanel";
 import { FRAME_MASK_OBJECT_ID, newFrameMask } from "./frameMask";
 import { SpriteCatalog, SpriteClips } from "./SpritePanels";
@@ -85,13 +86,13 @@ function WorkspaceColumns({ assets, canvas, inspector }: {
 }
 
 /** 导航与主页共享当前编辑状态，不包含可变草稿。 */
-export interface EditingState { id: string | null; name: string; dirty: boolean }
+export interface EditingState { id: string | null; name: string; dirty: boolean; pendingCovers?: readonly string[] }
 
 /** 只有成功读取或明确放弃时才替换草稿；保存始终使用当前模板的 ID。 */
 export function TemplateWorkspace({ selection = null, deletedTemplate = null, onHome, onOpenRemotion, onEditingState, onSaved, active = true }: {
   active?: boolean;
   onEditingState?: (state: EditingState | null) => void;
-  /** 仅成功写入模板后通知主页刷新列表。 */
+  /** 模板写入或封面发布成功后通知主页刷新列表。 */
   onSaved?: () => void;
   selection?: TemplateSelection | null;
   deletedTemplate?: TemplateSelection | null;
@@ -104,8 +105,14 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
   const [editing, setEditing] = useState<{ field: "name" | "description"; value: string } | null>(null);
   const [media, setMedia] = useState<PreviewMedia>();
   const [mediaChanged, setMediaChanged] = useState(false);
-  const [coverError, setCoverError] = useState("");
-  const capture = useRef<CaptureCover>(null);
+  // 同一模板只保留最新的取帧任务。切换模板后，上一张封面可继续发布。
+  const coverJobs = useRef(new Map<string, AbortController>());
+  const [pendingCovers, setPendingCovers] = useState<string[]>([]);
+  const [coverFailure, setCoverFailure] = useState<{ revision: string; message: string }>();
+  const coverRevision = current?.cover?.revision ?? current?.template_id;
+  const covering = !!coverRevision && pendingCovers.includes(coverRevision);
+  const coverError = coverRevision && coverFailure?.revision === coverRevision ? coverFailure.message : "";
+  const address = apiBase();
   const [mediaError, setMediaError] = useState("");
   const [mediaAttempt, setMediaAttempt] = useState(0);
   const [baseline, setBaseline] = useState("");
@@ -153,9 +160,9 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
   const timedDraft = useMemo(() => draft && preview.timeline ? timeClips(draft, preview.timeline) : draft, [draft, preview.timeline]);
   const timedClips = timedDraft ? activeDraft(timedDraft).clips : undefined;
   const dirty = draft !== null && (current === null || mediaChanged || JSON.stringify(draft) !== baseline || (editing !== null && editing.value !== draft[editing.field]));
-  useUpdateBlocker("模板正在处理", busy || loading || maskUploading);
+  useUpdateBlocker("模板正在处理", busy || loading || maskUploading || pendingCovers.length > 0);
   useEffect(() => { recovery.template = current ? { templateId: current.template_id } : null; }, [current]);
-  useEffect(() => { onEditingState?.(draft ? { id: current?.template_id ?? null, name: draft.name, dirty } : null); }, [draft?.name, !!draft, current?.template_id, dirty, onEditingState]);
+  useEffect(() => { onEditingState?.(draft ? { id: current?.template_id ?? null, name: draft.name, dirty, pendingCovers } : null); }, [draft?.name, !!draft, current?.template_id, dirty, pendingCovers, onEditingState]);
   const selectedTrack = draft?.tracks.find((track) => track.id === target);
   const assetTrack = selectedTrack ?? draft?.tracks.find((track) => track.id === lastTextTrack.current);
   const selectedDraft = draft && selectedTrack ? trackDraft(draft, selectedTrack) : null;
@@ -210,9 +217,16 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
     return () => { mounted.current = false; };
   }, []);
 
+  // 切换服务或卸载时停止旧服务的取帧和上传，避免把图片发到另一台服务。
+  useEffect(() => {
+    const jobs = coverJobs.current;
+    return () => { for (const job of jobs.values()) job.abort(); };
+  }, [address]);
+
   // 主页删除模板后取消对应读取、清空对应编辑区，删除其他模板不影响当前草稿。
   useEffect(() => {
     if (!deletedTemplate) return;
+    if (deletedTemplate.templateId) coverJobs.current.get(deletedTemplate.templateId)?.abort();
     if (openRequest?.templateId === deletedTemplate.templateId) {
       setOpenRequest(null); setLoading(false); setError("");
     }
@@ -272,7 +286,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
           description: openRequest.templateId === null ? openRequest.description : "",
         };
         setCurrent(template);
-        setCoverError(""); setMediaChanged(false);
+        setCoverFailure(undefined); setMediaChanged(false);
         history.reset();
         setDraft(next);
         setEditing(null);
@@ -348,17 +362,40 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
     return requestCoverTab().then(stream => ({ stream, error: "" }), reason => ({ stream: undefined, error: String(reason) }));
   }
 
-  /** 已保存模板的封面独立发布，失败的图片仅在内存中等待同一版本重传。 */
+  /** 用保存时的画面独立取帧。后台回执只更新对应修订的封面，不回写草稿、播放位置或保存基线。 */
   async function publish(saved: Template, tab?: ReturnType<typeof beginSnapshot>) {
-    if (!saved.cover) throw new Error("请升级模板服务并重试");
-    const { revision } = saved.cover;
-    const published = await api.publishCover(saved.template_id, revision, async () => {
-      const grant = await tab;
-      if (grant?.error) throw new Error(grant.error);
-      if (!capture.current) throw new Error("请先加载预览视频");
-      return capture.current(grant?.stream);
-    }, saved.cover.publishedRevision === revision);
-    return { ...saved, cover: { ...saved.cover, url: published.url, revision: published.revision, publishedRevision: published.revision } };
+    const id = saved.template_id;
+    const revision = saved.cover?.revision ?? id;
+    const job = new AbortController();
+    coverJobs.current.get(id)?.abort();
+    coverJobs.current.set(id, job);
+    setPendingCovers(items => [...items, revision]);
+    setCoverFailure(undefined);
+    try {
+      if (!saved.cover) throw new Error("请升级模板服务并重试");
+      const { source, publishedRevision } = saved.cover;
+      const published = await api.publishCover(id, revision, async () => {
+        const grant = await tab;
+        job.signal.throwIfAborted();
+        if (grant?.error) throw new Error(grant.error);
+        const { capturePreviewCover, captureHomeCover } = await import("./homeCoverCapture");
+        // 重试时若编辑器已换用其他素材，按保存的来源恢复，不替换当前预览。
+        if (!media || !coverAssetsReady || (source !== "unavailable" && await coverSource(media) !== source))
+          return captureHomeCover(saved, job.signal, grant?.stream);
+        return capturePreviewCover({ draft: toDraft(saved), media, assets: spriteCatalog.assets ?? [], transitionRandom, stream: grant?.stream }, job.signal);
+      }, publishedRevision === revision, job.signal);
+      if (job.signal.aborted || apiBase() !== address) return;
+      const cover = { source, url: published.url, revision: published.revision, publishedRevision: published.revision };
+      setCurrent(item => item?.template_id === id && (item.cover?.revision ?? id) === revision ? { ...item, cover } : item);
+      onSaved?.();
+    } catch (reason) {
+      if (!job.signal.aborted && mounted.current)
+        setCoverFailure({ revision, message: reason instanceof Error ? reason.message : "请重试" });
+    } finally {
+      if (tab) void tab.then(({ stream }) => releaseCoverTab(stream));
+      if (coverJobs.current.get(id) === job) coverJobs.current.delete(id);
+      if (mounted.current) setPendingCovers(items => items.filter(item => item !== revision));
+    }
   }
 
   /** 取消确认后继续保留当前草稿。 */
@@ -366,30 +403,12 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
     setAction(null); setOpenRequest(null); setError("");
   }
 
-  /** 单独重试已保存的画面；旧素材丢失时须重新选择并保存，避免将当前草稿发布到旧版本。 */
-  async function retryCover() {
-    if (!current || lock.current) return;
-    if (dirty) { setCoverError("请先保存当前修改"); return; }
+  /** 单独重试已保存的画面，已有 PNG 时直接重传，无须再次申请标签页。 */
+  function retryCover() {
+    if (!current || !coverRevision || lock.current || coverJobs.current.has(current.template_id)) return;
+    if (dirty) { setCoverFailure({ revision: coverRevision, message: "请先保存当前修改" }); return; }
     const saved = current.cover ? current : { ...current, cover: { revision: current.template_id, source: "builtin", publishedRevision: "", url: "" } };
-    const cached = api.hasCoverBlob(saved.template_id, saved.cover!.revision);
-    const tab = cached ? undefined : beginSnapshot();
-    lock.current = true; setBusy(true);
-    try {
-      if (!cached && saved.cover!.source !== "unavailable" && await coverSource(media) !== saved.cover!.source) {
-        if (saved.cover!.source !== "builtin") throw new Error("原预览素材不可用，请重新选择视频并保存");
-        // 补图或重试内置样片时，不受本机上次为其他模板选择的素材影响。
-        const sources = await readPreviewVideos(bundledUrls(), new AbortController().signal);
-        if (!mounted.current) return;
-        setMediaError("");
-        setMedia(sources);
-        await new Promise<void>(done => requestAnimationFrame(() => requestAnimationFrame(() => done())));
-      }
-      setCurrent(await publish(saved, tab)); setCoverError(""); onSaved?.();
-    } catch (reason) { setCoverError(reason instanceof Error ? reason.message : "请重试"); }
-    finally {
-      if (tab) void tab.then(({ stream }) => releaseCoverTab(stream));
-      lock.current = false; setBusy(false);
-    }
+    void publish(saved, api.hasCoverBlob(saved.template_id, coverRevision) ? undefined : beginSnapshot());
   }
 
   /** 成功保存响应建立新基线；失败保留原草稿和待切换目标，不自动重发。 */
@@ -422,7 +441,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
     if (avatarInput) { trace.finish("校验失败：数字人参数无效，未提交", "警告"); avatarInput.reportValidity(); return; }
     const visual = !current || mediaChanged || JSON.stringify({ ...savingDraft, name: "", description: "" })
       !== JSON.stringify({ ...toDraft(current), name: "", description: "" });
-    const tab = visual && media ? beginSnapshot() : undefined;
+    let tab = visual && media ? beginSnapshot() : undefined;
     history.finish();
     lock.current = true;
     setBusy(true);
@@ -432,23 +451,24 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
       const saveDraft = preview.timeline ? timeClips(savingDraft, preview.timeline, "save") : savingDraft;
       const source = visual ? await coverSource(media).catch(() => "unavailable") : undefined;
       trace.step("前端校验通过，提交模板与轨道配置");
-      let saved = await trace.run(() => api.saveTemplate(
+      const saved = await trace.run(() => api.saveTemplate(
         setTransitionDuration(saveDraft, savingDraft.transition_duration_seconds), current?.template_id, !!current?.frame_mask, source,
       ));
       trace.step(`模板 ${saved.template_id} 已保存`);
       if (!mounted.current) { trace.finish("保存已完成，页面已卸载，跳过界面更新"); return; }
       if (nextSelection) setAction(null);
-      if (visual) {
-        trace.step("画面已变化，开始更新封面");
-        try { saved = await trace.run(() => publish(saved, tab)); setCoverError(""); trace.step("封面更新完成"); }
-        catch (reason) { trace.step(`模板已保存，但封面更新失败：${briefly(reason)}`, "警告"); setCoverError(reason instanceof Error ? reason.message : "请重试"); }
-      }
-      if (!mounted.current) { trace.finish("页面已卸载，保留已写入结果"); return; }
       setMediaChanged(false);
       const next = toDraft(saved);
       setCurrent(saved);
-      setDraft(next);
-      setBaseline(JSON.stringify(next));
+      // 服务端没有规范化改动时沿用原草稿引用，保存不必让可见播放器重新载入同一条时间线。
+      const savedBaseline = JSON.stringify(next);
+      setDraft(savedBaseline === JSON.stringify(savingDraft) ? savingDraft : next);
+      setBaseline(savedBaseline);
+      if (visual && apiBase() === address) {
+        trace.step("画面已变化，后台更新封面");
+        void trace.run(() => publish(saved, tab));
+        tab = undefined; // 共享轨道由封面任务释放，保存失败时仍由下方 finally 释放。
+      }
       onSaved?.();
       toast.success(`模板「${saved.name}」已保存`);
       trace.finish("草稿基线已更新，保存完成");
@@ -485,8 +505,8 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
 
   return (
     <div className={cn("@container min-w-0", draft ? "flex flex-col gap-2 lg:h-full" : "flex min-h-full flex-col gap-3")}>
-      {current && (coverError || (current.cover && current.cover.revision !== current.cover.publishedRevision)) && <div role="alert" className="flex items-center gap-2 text-sm text-warning">
-        <span>封面更新失败{coverError ? ` · ${coverError}` : ""}</span><Button type="button" variant="outline" size="sm" disabled={busy} onClick={() => void retryCover()}>重试</Button>
+      {current && !covering && (coverError || (current.cover && current.cover.revision !== current.cover.publishedRevision)) && <div role="alert" className="flex items-center gap-2 text-sm text-warning">
+        <span>封面更新失败{coverError ? ` · ${coverError}` : ""}</span><Button type="button" variant="outline" size="sm" disabled={busy || loading} onClick={retryCover}>重试</Button>
       </div>}
       {error && !action && <p role="alert" className="rounded-lg border border-destructive/30 bg-destructive/5 p-3 text-sm text-destructive">{error}</p>}
       {openRequest && error && !action && <Button type="button" variant="outline" disabled={loading} onClick={() => setAttempt((value) => value + 1)}>重试打开模板</Button>}
@@ -537,6 +557,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                   <Hint label="撤销（Ctrl+Z / ⌘Z）"><Button type="button" variant="ghost" size="icon-sm" aria-label="撤销" aria-keyshortcuts="Control+Z Meta+Z" disabled={editingLocked || !history.canUndo} onClick={() => history.step("undo")}><Undo2 /></Button></Hint>
                   <Hint label="重做（Ctrl+Y / ⇧⌘Z）"><Button type="button" variant="ghost" size="icon-sm" aria-label="重做" aria-keyshortcuts="Control+Y Control+Shift+Z Meta+Shift+Z" disabled={editingLocked || !history.canRedo} onClick={() => history.step("redo")}><Redo2 /></Button></Hint>
                 </div>
+                {covering && <span role="status" className="text-[11px] text-muted-foreground">封面更新中…</span>}
                 <span className="template-workspace-status flex items-center gap-2 text-[11px] text-muted-foreground"><span className={`size-1.5 rounded-full ${dirty ? "bg-warning" : "bg-success"}`} />{current ? dirty ? "有未保存的修改" : "已保存" : "新模板 · 尚未保存"}</span>
                 <Button data-update-draft={`模板 · ${draft.name || "未命名模板"}`} data-update-invalid-only={!dirty || undefined} type="submit" disabled={maskUploading} className="template-workspace-save h-8 gap-1.5 rounded-md px-3 text-sm">{busy ? <Spinner /> : <CircleCheck className="size-4" aria-hidden="true" />}{busy ? "正在保存…" : "保存模板"}</Button>
               </div>
@@ -576,7 +597,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                 }} /></div>
               </aside>}
               canvas={(timelineHost) => <main className="template-workspace-canvas h-full min-w-0">
-                <TemplatePreview timelineHost={timelineHost} captureRef={capture} coverAssetsReady={coverAssetsReady} draft={previewDraft!} media={media} avatarSource={avatarPreview.source} previewCenter={avatarPreview} resolved={preview.timeline} mediaError={mediaError || preview.error} onRetryMedia={() => setMediaAttempt((value) => value + 1)} onMediaChange={(next) => { if (media?.every((item, i) => item.url === next[i].url)) return; setMediaChanged(true); setMedia(next); setMediaError(""); if (draft.avatar_preview) editTrack(() => ({ ...draft, avatar_preview: { ...avatarPreview, x: 50, y: 50 } })); }} videoInputKey={current?.template_id ?? draft.name} onCatalog={setCatalog} selectedId={effectiveTarget} selectionTargets={previewSelection?.targets} onSelect={(id) => { selectTarget(previewSelection?.targets.get(id) ?? id); }} sprites={spriteClips} onSpriteMove={(id, x, y) => editTrack(() => setClipTransform(draft, previewSelection?.targets.get(id) ?? id, { x, y }))}
+                <TemplatePreview timelineHost={timelineHost} draft={previewDraft!} media={media} avatarSource={avatarPreview.source} previewCenter={avatarPreview} resolved={preview.timeline} mediaError={mediaError || preview.error} onRetryMedia={() => setMediaAttempt((value) => value + 1)} onMediaChange={(next) => { if (media?.every((item, i) => item.url === next[i].url)) return; setMediaChanged(true); setMedia(next); setMediaError(""); if (draft.avatar_preview) editTrack(() => ({ ...draft, avatar_preview: { ...avatarPreview, x: 50, y: 50 } })); }} videoInputKey={current?.template_id ?? draft.name} onCatalog={setCatalog} selectedId={effectiveTarget} selectionTargets={previewSelection?.targets} onSelect={(id) => { selectTarget(previewSelection?.targets.get(id) ?? id); }} sprites={spriteClips} onSpriteMove={(id, x, y) => editTrack(() => setClipTransform(draft, previewSelection?.targets.get(id) ?? id, { x, y }))}
                 />
               </main>}
               inspector={<aside className="template-workspace-inspector relative h-full min-w-0 overflow-y-auto">

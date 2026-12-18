@@ -1,16 +1,87 @@
-/** 验证固定 PNG 地址、版本重新读取及内存重传。运行 bun run test tests/template-cover.test.tsx。 */
+/** 验证编辑器异步封面、固定 PNG 地址、版本重新读取及内存重传。运行 bun run test tests/template-cover.test.tsx。 */
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
-import { act, render, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { Tooltip } from "radix-ui";
 import { TemplateCard, TemplateCover } from "@/components/studio/home/TemplateCard";
 import { TemplateCollection } from "@/features/templates/TemplateHome";
 import { hasCoverBlob, publishCover, readTemplateCover } from "@/features/templates/api";
 import { captureCoverFrame } from "@/features/templates/coverCapture";
+import * as capture from "@/features/templates/homeCoverCapture";
+import * as media from "@/features/templates/media";
+import * as tab from "@/features/templates/coverCapture";
+import { apiBase, setApiBase } from "@/lib/api-base";
+import { TemplateWorkspace } from "@/features/templates/TemplateWorkspace";
 import { fetchMock } from "./setup";
-import { savedTemplate, templateSummary } from "./fixtures";
+import { emptySpriteCatalog, jsonTemplateResponse, sampleMedia, savedTemplate, templateSummary } from "./fixtures";
 
 const originalObserver = globalThis.IntersectionObserver;
 afterEach(() => { globalThis.IntersectionObserver = originalObserver; });
+
+// 场景：第一版还在截取时再次保存，旧图迟到不能上传。新版上传失败后只重传图片，切换模板后回执不改新草稿。
+test("连续保存只发布最新封面，重试不阻塞切换模板", async () => {
+  const template = { ...savedTemplate(), template_id: "editor-cover" };
+  const other = { ...savedTemplate(), name: "下一张模板", template_id: "next-cover" };
+  const frames: { signal: AbortSignal; finish: (blob: Blob) => void }[] = [];
+  const uploads: string[] = [];
+  const source = await media.coverSource(sampleMedia);
+  let saves = 0, finishUpload!: (response: Response) => void;
+  spyOn(media, "readPreviewVideos").mockResolvedValue(sampleMedia);
+  spyOn(tab, "requestCoverTab").mockResolvedValue(undefined);
+  spyOn(capture, "capturePreviewCover").mockImplementation((_, signal) =>
+    new Promise(resolve => frames.push({ signal, finish: resolve })));
+  fetchMock.mockImplementation((async (url, init) => {
+    const path = new URL(String(url)).pathname;
+    if (path === "/api/sprites") return emptySpriteCatalog();
+    if (init?.method === "POST") {
+      const revision = "saved-" + ++saves;
+      return jsonTemplateResponse({ ...template, cover: { source, revision, publishedRevision: "", url: "" } }, "save");
+    }
+    if (init?.method === "PUT") {
+      uploads.push(path);
+      if (uploads.length === 1) return new Response(null, { status: 503 });
+      return new Promise<Response>(resolve => { finishUpload = resolve; });
+    }
+    return jsonTemplateResponse(path.endsWith(other.template_id) ? other : template, "get");
+  }) as typeof fetch);
+  const view = render(<TemplateWorkspace selection={{ templateId: template.template_id }} onHome={() => {}} />);
+  const title = await view.findByLabelText("示例文字");
+  for (const version of [1, 2]) {
+    fireEvent.change(title, { target: { value: "标题 " + version } });
+    fireEvent.click(view.getByRole("button", { name: "保存模板" }));
+    await waitFor(() => expect(frames).toHaveLength(version));
+    expect(view.getByText("已保存")).toBeTruthy();
+    expect(view.getByText("封面更新中…")).toBeTruthy();
+    expect(view.queryByText(/封面更新失败/)).toBeNull();
+  }
+  expect(frames[0].signal.aborted).toBe(true);
+  await act(async () => frames[0].finish(new Blob(["old"])));
+  expect(uploads).toEqual([]);
+  await act(async () => frames[1].finish(new Blob(["new"])));
+  await view.findByText(/封面更新失败.*503/);
+  fireEvent.click(view.getByRole("button", { name: "重试" }));
+  await waitFor(() => expect(uploads).toEqual(Array(2).fill("/template/editor-cover/cover/saved-2")));
+  expect(frames).toHaveLength(2);
+  expect(saves).toBe(2);
+  view.rerender(<TemplateWorkspace selection={{ templateId: other.template_id }} onHome={() => {}} />);
+  await view.findByText(other.name);
+  fireEvent.change(view.getByLabelText("示例文字"), { target: { value: "继续编辑" } });
+  await act(async () => finishUpload(Response.json({ url: "new.png", revision: "saved-2" })));
+  expect(view.getByLabelText("模板名称").textContent).toBe(other.name);
+  expect((view.getByLabelText("示例文字") as HTMLInputElement).value).toBe("继续编辑");
+  expect(view.getByText("有未保存的修改")).toBeTruthy();
+});
+
+// 场景：截取期间切换服务，不能将前一个服务的模板图片发往新地址。
+test("后台封面只允许上传到保存模板的服务", async () => {
+  const original = apiBase();
+  try {
+    await expect(publishCover("switched", "old", async () => {
+      setApiBase("https://other.example");
+      return new Blob(["old"]);
+    })).rejects.toThrow("服务地址已切换");
+    expect(fetchMock).not.toHaveBeenCalled();
+  } finally { setApiBase(original); }
+});
 
 // 场景：连续网格仅下载临近视口的封面，离开后释放 URL，迟到响应不恢复图片；返回复用下载缓存。
 test("连续网格按可见性加载和释放封面", async () => {
@@ -119,14 +190,17 @@ test("旧字效宿主无法确认定位时保留旧封面", async () => {
     .rejects.toThrow("字效预览包不支持封面定位");
 });
 
-// 同步入口集中在搜索框旁；每张卡片只展示该模板的状态和复制、删除等操作。
-test("封面失败保留状态提示，恢复后网格不出现卡片刷新入口", async () => {
+// 保存后立刻返回主页时，正在绘制的封面要与失败区分；同步入口仍集中在搜索框旁。
+test("主页区分封面更新中和失败，恢复后不再显示提示", async () => {
   const template = templateSummary(savedTemplate());
   const props = { editing: false, dirty: false, onOpen: () => {}, onDelete: () => {}, onCopyId: () => {} };
-  const card = (cover?: typeof template.cover) => <Tooltip.Provider><TemplateCard template={{ ...template, cover }} {...props} /></Tooltip.Provider>;
+  const card = (cover: typeof template.cover, updatingCover = false) => <Tooltip.Provider><TemplateCard template={{ ...template, cover }} {...props} updatingCover={updatingCover} /></Tooltip.Provider>;
   const cover = { url: "https://images.test/cover.png", source: "builtin", revision: "new", publishedRevision: "old" };
   fetchMock.mockResolvedValueOnce(new Response("old")).mockResolvedValueOnce(new Response("new"));
-  const view = render(card(cover));
+  const view = render(card(cover, true));
+  expect(view.getByText("封面更新中…")).toBeTruthy();
+  expect(view.queryByText("封面更新失败")).toBeNull();
+  view.rerender(card(cover));
   expect(view.getByText("封面更新失败")).toBeTruthy();
   expect(view.queryByRole("button", { name: "刷新封面" })).toBeNull();
   await act(async () => view.rerender(card({ ...cover, publishedRevision: "new" })));

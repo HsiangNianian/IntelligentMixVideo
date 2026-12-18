@@ -402,7 +402,8 @@ const coverBlobs = new Map<string, { revision: string; blob: Blob; refresh: bool
 /** 优先重传同版本截图。目标修订过期后丢弃其截图，临时故障继续保留供重试。 */
 export async function publishCover(id: string, revision: string, capture: (() => Promise<Blob>) | undefined, refresh = false, signal?: AbortSignal) {
   return diagnosticTask("前端模板", `更新封面 ${id}`, async (trace) => {
-    const key = apiBase() + "/" + id;
+    const address = apiBase();
+    const key = address + "/" + id;
     let item = coverBlobs.get(key);
     if (item?.revision !== revision) {
       if (item) coverBlobs.delete(key);
@@ -415,16 +416,19 @@ export async function publishCover(id: string, revision: string, capture: (() =>
     }
     if (refresh) item.refresh = true;
     signal?.throwIfAborted();
+    if (address !== apiBase()) throw new Error("服务地址已切换，请在原服务重试");
     coverBlobs.set(key, item);
     const body = new FormData();
     body.set("file", item.blob, "cover.png");
     if (item.refresh) body.set("refresh", "true");
     trace.step("上传封面到当前模板修订");
-    const response = await trace.run(() => cloud((signal) => cloudRequest(`/template/${id}/cover/${revision}`, "PUT", signal, body), signal)).catch(error => {
+    const result = await trace.run(() => cloud(async signal => {
+      const response = await cloudRequest(`/template/${id}/cover/${revision}`, "PUT", signal, body);
+      return await response.json() as { url: string; revision: string; source?: string };
+    }, signal, "封面上传超时，请重试。")).catch(error => {
       if (error instanceof CoverRevisionConflict && coverBlobs.get(key) === item) coverBlobs.delete(key);
       throw error;
     });
-    const result = await response.json() as { url: string; revision: string; source?: string };
     if (item.refresh && result.revision === revision) throw new Error("请更新本地服务后再刷新封面");
     if (coverBlobs.get(key) === item) coverBlobs.delete(key);
     return result;

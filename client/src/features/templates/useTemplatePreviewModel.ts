@@ -11,10 +11,12 @@ import { clipSlot, hiddenTextClips, timeClips } from "./clips";
 import { exampleKeyword } from "./timeline";
 
 /** 从已启用的画面对象生成播放器输入；一次挂载中复用随机转场的选择。 */
-export function useTemplatePreviewModel(draft: Draft | null, media: PreviewMedia | undefined, assets: SpriteAsset[] | null) {
-  const [transitionRandom, setTransitionRandom] = useState<readonly [number, number]>(() => [Math.random(), Math.random()]);
+export function useTemplatePreviewModel(draft: Draft | null, media: PreviewMedia | undefined, assets: SpriteAsset[] | null, initialRandom?: readonly [number, number]) {
+  const [transitionRandom, setTransitionRandom] = useState<readonly [number, number]>(() => initialRandom ?? [Math.random(), Math.random()]);
   const visibleDraft = useMemo(() => draft ? activeDraft(draft) : null, [draft]);
-  const previewSelection = useMemo(() => visibleDraft ? previewTransitions(visibleDraft, transitionRandom, assets ?? []) : null, [visibleDraft, transitionRandom, assets]);
+  // 只有未指定时长的旧转场需要查目录。窗口聚焦补读字效时，不能重建无关时间线并把游标拉回零。
+  const transitionAssets = visibleDraft?.clips.some(clip => clip.transition_boundary !== undefined && clip.duration === null) ? assets : null;
+  const previewSelection = useMemo(() => visibleDraft ? previewTransitions(visibleDraft, transitionRandom, transitionAssets ?? []) : null, [visibleDraft, transitionRandom, transitionAssets]);
   const previewDraft = previewSelection?.draft;
   const preview = useMemo(() => {
     if (!previewDraft || !media) return { timeline: undefined, error: "" };
