@@ -171,8 +171,7 @@ export function TemplatePreview({ timelineHost, captureRef, draft: editingDraft,
   const maskImages = useFrameMaskImages(draft.frame_mask, PREVIEW_CANVAS.height, attempt);
   const latestMaskImages = useRef(maskImages.images);
   latestMaskImages.current = maskImages.images;
-  // 读取中与读取失败共用无蒙版画面，错误提示变化不重复提交时间线。
-  useEffect(() => { apply.current?.(); }, [maskImages.ready]);
+  const previousMaskReady = useRef(maskImages.ready);
   const [status, setStatus] = useState("正在加载预览组件…");
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -707,9 +706,15 @@ export function TemplatePreview({ timelineHost, captureRef, draft: editingDraft,
   }, [attempt, media, interactive]);
 
   useEffect(() => {
+    // 蒙版就绪状态改变时立即应用，并通过同一 effect 的清理取消旧的延迟提交。
+    if (previousMaskReady.current !== maskImages.ready) {
+      previousMaskReady.current = maskImages.ready;
+      apply.current?.();
+      return;
+    }
     const timer = window.setTimeout(() => apply.current?.(), 250);
     return () => window.clearTimeout(timer);
-  }, [draft.tracks, draft.frame_mask, draft.split_screen, draft.avatar_effects, previewCenter, avatarSource, media, videoOrder, resolved, replacedTexts, previewError]);
+  }, [maskImages.ready, draft.tracks, draft.frame_mask, draft.split_screen, draft.avatar_effects, previewCenter, avatarSource, media, videoOrder, resolved, replacedTexts, previewError]);
 
   // 无效输入暂停并保留当前帧；有效修改回到开头，IMS 随后重新应用时间线。
   useEffect(() => {
