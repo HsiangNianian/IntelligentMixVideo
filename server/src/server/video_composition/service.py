@@ -1,6 +1,7 @@
 """单进程合成调度：持久化阶段、有限恢复和异步上游调用，退出收束任务与后台日志。"""
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -20,12 +21,13 @@ from ..segmentation import segment, translate
 from ..segmentation.segmentation import _is_english
 from ..segmentation.settings import Settings as SegmentationSettings
 from ..template.store import get_template
-from . import ims, media, playground, remotion, store, subtitle_capacity, zos
+from . import ims, media, playground, public_http, remotion, store, subtitle_capacity, zos
 from .errors import CompositionError, remaining
 from .execution_log import close_logs, exception_details, log_dispatch_error, recover_logs
 from .matching import Matching, payload, validated_matches
 from .playback import material_intervals
 from .schema import CompositionRequest, MatchCallback, MatchedSegment, PlaygroundRequest, PositiveSeconds, Segment, TaskResponse
+from .segmented import SegmentedRequest, plan_groups, static_template
 from .settings import DEFAULT_COMPOSITION_CONCURRENCY, ClientSettings, Settings, ZosSettings
 from .timeline import build_timeline, validate_segments
 from .frame_mask import upload_mask
@@ -52,11 +54,13 @@ def preflight(request: CompositionRequest, config: ClientSettings | None = None)
     if request.composition_mode == "standard":
         if "materials" in request.model_fields_set and settings.match_base_url is None:
             raise ValueError("缺少素材匹配配置")
-    if (request.composition_mode == "standard" or any(item.type == "video" for item in request.materials)) and shutil.which("ffprobe") is None:
+    if (request.composition_mode in ("standard", "segmented") or any(item.type == "video" for item in request.materials)) and shutil.which("ffprobe") is None:
         raise RuntimeError("缺少 FFprobe，无法读取视频时长")
     if request.composition_mode != "materials_silent":
         if request.text or (request.title and request.title.strip()):
             SegmentationSettings()
+        if request.composition_mode == "segmented":
+            return settings
         from ..asr.asr import settings as asr_settings
 
         if not asr_settings.dashscope_api_key.get_secret_value().strip():
@@ -100,7 +104,7 @@ class Runtime:
         self.dispatcher: asyncio.Task | None = None
         self.wake = asyncio.Event()
         # 同进程幂等受理串行，避免重试覆盖首次受理时绑定的内存凭据。
-        self.playground_submissions = asyncio.Lock()
+        self.idempotent_submissions = asyncio.Lock()
 
     async def sync(self, function, *args, **kwargs):
         """在线程中运行完整同步操作；调用方取消后继续跟踪线程，连接不跨 await。"""
@@ -145,7 +149,10 @@ class Runtime:
         if self.stopping:
             raise HTTPException(503, "合成服务正在停止")
         try:
-            settings = await self.sync(render_preflight, config) if prepared is not None else await self.sync(preflight, request, config)
+            if prepared is not None and prepared.get("playground"):
+                settings = await self.sync(render_preflight, config)
+            else:
+                settings = await self.sync(preflight, request, config)
         except (ValueError, RuntimeError):
             raise HTTPException(503, "视频合成配置或媒体工具不可用，请检查服务端环境") from None
         # 调度器只保留运行策略；每项云端凭据绑定独立任务，不充当其他任务的默认值。
@@ -169,25 +176,46 @@ class Runtime:
         self.wake.set()
         return record
 
+    async def accept_segmented(self, payload: SegmentedRequest, callback_base_url: str, raw_request: dict, *,
+                               config: ClientSettings | None = None) -> dict:
+        """分段请求用独立的幂等键空间，重试时原样比对首次提交的 JSON。"""
+        async def submit(task_id: str | None = None) -> dict:
+            """仅新任务解析模板映射并固定媒体顺序。"""
+            request, prepared = payload.snapshot()
+            return await self.accept(request, callback_base_url, raw_request, config=config,
+                                     prepared=prepared, task_id=task_id)
+
+        if payload.request_id is None:
+            return await submit()
+        task_id = str(uuid5(NAMESPACE_URL, f"imv:segmented:{payload.request_id}"))
+        return await self._accept_once(task_id, raw_request, partial(submit, task_id), "该分段请求 ID 已用于其他输入")
+
     async def accept_playground(self, payload: PlaygroundRequest, callback_base_url: str, *, config: ClientSettings | None = None) -> dict:
         """相同请求 UUID 返回已持久化的任务；不同输入复用该键返回 409，不重复渲染。"""
         if payload.request_id is None:
             return await self._accept_playground(payload, callback_base_url, config=config)
         task_id = str(uuid5(NAMESPACE_URL, f"imv:playground:{payload.request_id}"))
+        submit = partial(self._accept_playground, payload, callback_base_url, config=config, task_id=task_id)
+        return await self._accept_once(task_id, payload.model_dump(mode="json", by_alias=True), submit,
+                                       "该操练场请求 ID 已用于其他样本或模板")
+
+    async def _accept_once(self, task_id: str, raw_request: dict, submit: Callable[[], Awaitable[dict]],
+                           conflict: str) -> dict:
+        """同键提交共用首次成功落库的任务，冲突时保留原任务和凭据。"""
 
         async def replay() -> dict | None:
             """受理前查已有快照；不重新读取样本、模板或配置，也不替换任务凭据。"""
             record = await self.sync(store.get, task_id)
-            if record is not None and record["data"].get("raw_request") != payload.model_dump(mode="json", by_alias=True):
-                raise HTTPException(409, "该操练场请求 ID 已用于其他样本或模板")
+            if record is not None and record["data"].get("raw_request") != raw_request:
+                raise HTTPException(409, conflict)
             return record
 
-        async with self.playground_submissions:
+        async with self.idempotent_submissions:
             record = await replay()
             if record is not None:
                 return record
             try:
-                return await self._accept_playground(payload, callback_base_url, config=config, task_id=task_id)
+                return await submit()
             except IntegrityError:
                 # 数据库主键也约束其他运行实例的竞争；只恢复真实已落库的同一请求。
                 record = await replay()
@@ -408,8 +436,11 @@ class Runtime:
                         "errorMessage": result.error.message if result.error else None}
                 await self.log(claimed, "notification_started", input={"url": claimed["data"]["request"]["callbackUrl"],
                                                                       "body": body})
-                async with asyncio.timeout(self.settings.composition_http_timeout_seconds if self.settings else 30):
-                    async with httpx.AsyncClient(timeout=self.settings.composition_http_timeout_seconds if self.settings else 30, follow_redirects=False) as client:
+                timeout = self.settings.composition_http_timeout_seconds if self.settings else 30
+                async with asyncio.timeout(timeout):
+                    client = (public_http.client(timeout) if "segmented" in claimed["data"]
+                              else httpx.AsyncClient(timeout=timeout, follow_redirects=False))
+                    async with client:
                         async with client.stream("POST", claimed["data"]["request"]["callbackUrl"],
                                                  json=body) as response:
                             details["http_status"] = response.status_code
@@ -506,6 +537,7 @@ class Job:
         """模板读取后按模式准备文字和总时长；无声只提标题词，只有标准模式可能匹配。"""
         config = self.runtime.client_configs.get(self.record["task_id"])
         request = CompositionRequest.from_snapshot(self.record["data"]["request"])
+        grouped = self.record["data"].get("segmented")
         await self.runtime.sync(preflight, request, config)
         needs_matching = request.composition_mode == "standard" and "materials" in request.model_fields_set
         if needs_matching and not self.record["data"].get("callback_base_url"):
@@ -519,6 +551,8 @@ class Job:
                 raise CompositionError("template_not_found" if exc.status_code == 404 else "template_error", "模板不存在或无法读取", "template") from None
             except Exception:
                 raise CompositionError("template_error", "模板读取失败", "template") from None
+            if grouped and grouped["material_edit_type"] == 3:
+                template = static_template(template)
             # 两份模板一起持久化，后续恢复只读取这一份快照；源码在组装前写入 Remotion 日志。
             await self.runtime.log(self.record, "step_started", step="remotion_snapshot", input={"style_id": str(request.style_id)})
             effects = await remotion.snapshot(template)
@@ -550,18 +584,34 @@ class Job:
                 prepared["segmentation"] = await self.translate_texts(prepared["segmentation"], request)
             await self.save("assembling", **prepared)
             return
-        await self.save("asr")
-        from ..asr import transcribe
+        if grouped:
+            data = self.record["data"]
+            if "narration" not in data:
+                plan = await self.runtime.step(self.record, "material_probe", lambda: plan_groups(
+                    grouped["groups"], self.settings.composition_http_timeout_seconds, data["output"]["fps"],
+                ), {"groups": grouped["groups"]})
+                await self.save("template", request={**data["request"], "materials": plan["materials"]},
+                                material_durations=plan["material_durations"], narration=plan["narration"])
+            durations = [item["duration_ms"] for item in self.record["data"]["narration"]]
+            duration_ms = sum(durations)
+            timing = {"shot_durations_ms": durations}
+            if grouped["key_words"]:
+                timing["shot_keywords"] = grouped["key_words"]
+            await self.runtime.log(self.record, "step_skipped", step="asr", output={"reason": "使用分段口播与时长"})
+        else:
+            await self.save("asr")
+            from ..asr import transcribe
 
-        asr_result = await self.runtime.step(self.record, "asr",
-            lambda: transcribe(request.audio_url, wait_seconds=self.settings.composition_asr_wait_seconds), {"audio_url": request.audio_url})
-        duration_ms = asr_result.get("properties", {}).get("original_duration_in_milliseconds")
-        if type(duration_ms) is not int or duration_ms <= 0:
-            raise CompositionError("audio_duration_missing", "ASR 结果缺少有效的实际音频总时长", "asr")
+            asr_result = await self.runtime.step(self.record, "asr",
+                lambda: transcribe(request.audio_url, wait_seconds=self.settings.composition_asr_wait_seconds), {"audio_url": request.audio_url})
+            timing = {"asr_result": asr_result}
+            duration_ms = asr_result.get("properties", {}).get("original_duration_in_milliseconds")
+            if type(duration_ms) is not int or duration_ms <= 0:
+                raise CompositionError("audio_duration_missing", "ASR 结果缺少有效的实际音频总时长", "asr")
         segmented, segments = {"segments": []}, []
         if request.text:
             await self.save("segmentation", duration_ms=duration_ms)
-            segment_input = {"title": request.title, "script": request.text, "asr_result": asr_result}
+            segment_input = {"title": request.title, "script": request.text, **timing}
             segment_input["max_segment_chars"] = self.record["data"]["max_segment_chars"]
             segmented = await self.runtime.step(self.record, "segmentation", lambda: self.runtime.sync(segment, segment_input), segment_input)
             segments = TypeAdapter(list[Segment]).validate_python(segmented["segments"])
@@ -718,6 +768,8 @@ class Job:
                       **{key: data["output"][key] for key in ("width", "height", "fps")})
         if request.composition_mode != "standard":
             inputs["material_durations"] = data["material_durations"]
+        if request.composition_mode == "segmented":
+            inputs["narration"] = data["narration"]
         layout = data["template"].get("split_screen") or {}
         avatar_effects = data["template"].get("avatar_effects") or {}
         needs_circle = layout.get("enabled") and layout.get("layout") == "circle" and bool(

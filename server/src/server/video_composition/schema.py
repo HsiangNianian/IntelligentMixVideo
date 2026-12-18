@@ -73,7 +73,7 @@ class CompositionRequest(APIModel):
 
     text: str | None = Field(default=None, max_length=20000)
     copy_text: str | None = Field(default=None, alias="copy", max_length=20000, exclude=True)
-    composition_mode: SkipJsonSchema[Literal["standard", "materials_voice", "materials_silent"]] = "materials_silent"
+    composition_mode: SkipJsonSchema[Literal["standard", "materials_voice", "materials_silent", "segmented"]] = "materials_silent"
     video_url: MediaURL | None = None
     audio_url: MediaURL | None = None
     style_id: UUID
@@ -119,6 +119,11 @@ class CompositionRequest(APIModel):
     @model_validator(mode="after")
     def mode_fields(self) -> Self:
         """按模式检查真实依赖；纯素材不需要数字人视频，无语音不需要配音或文案。"""
+        if self.composition_mode == "segmented":
+            # 仅分段入口构造此快照，各组音视频已单独校验，实际使用的画面在探测后写入。
+            if not self.text:
+                raise ValueError("分段混剪缺少分组文案")
+            return self
         if self.composition_mode == "standard":
             if not self.text or not self.video_url:
                 raise ValueError("standard 模式需要文案和 videoUrl")

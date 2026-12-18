@@ -1,4 +1,4 @@
-"""由业务快照生成 IMS Timeline；纯素材按序裁尾，标题沿用模板区间，字幕使用切片正文与时间。"""
+"""由业务快照生成 IMS Timeline；分段配音与画面共享毫秒边界，标题沿用模板区间，字幕使用切片正文与时间。"""
 
 import json
 from math import floor
@@ -87,6 +87,7 @@ def build_timeline(
     request: dict, template: dict, segments: list[dict], matches: list[dict],
     duration_ms: int | float, *, width: int, height: int, fps: int,
     material_durations: list[float] | None = None, title_keyword: str = "", transition_seed: str = "",
+    narration: list[dict] | None = None,
     title_en: str | None = None, title_keyword_en: str = "",
     frame_mask_url: str | None = None,
     split_assets: dict | None = None, avatar_opening: dict | None = None,
@@ -98,6 +99,7 @@ def build_timeline(
     template = Template.model_validate(template)
     template = template.model_copy(update={"tracks": active_tracks(template.tracks)})
     standard = request.composition_mode == "standard"
+    grouped = request.composition_mode == "segmented"
     has_subtitles = request.composition_mode != "materials_silent" and bool(request.text)
     source = TypeAdapter(list[Segment]).validate_python(segments) if has_subtitles else []
     matched = TypeAdapter(list[MatchedSegment]).validate_python(matches) if standard else []
@@ -198,7 +200,8 @@ def build_timeline(
         if len(durations) > len(request.materials):
             raise ValueError("素材时长与请求数量不一致")
         for material, seconds in zip(request.materials, durations):
-            end = min(duration, cursor + seconds)
+            # 分段组内切镜保留微秒，组尾自然落在配音的整毫秒边界。
+            end = min(duration, round(cursor + seconds, 6) if grouped else cursor + seconds)
             if abs(end - duration) < 1e-8:
                 end = duration
             clips.append(video(material.file_url, material.type, cursor, end, 0))
@@ -236,10 +239,23 @@ def build_timeline(
         return clip
 
     subtitle_tracks = []
-    audio_tracks = [] if request.composition_mode == "materials_silent" else [{"AudioTrackClips": [{
-        "MediaURL": request.audio_url, "In": 0, "Out": duration,
-        "TimelineIn": 0, "TimelineOut": duration,
-    }]}]
+    audio_tracks = []
+    if grouped:
+        # 同一配音轨按各段实测时长首尾相接，不混入上游包里可能重复的顶层 audioUrl。
+        voices, cursor_ms = [], 0
+        for item in narration or []:
+            end_ms = cursor_ms + item["duration_ms"]
+            voices.append({"MediaURL": item["url"], "In": 0, "Out": item["duration_ms"] / 1000,
+                           "TimelineIn": cursor_ms / 1000, "TimelineOut": end_ms / 1000})
+            cursor_ms = end_ms
+        if cursor_ms != duration_ms:
+            raise ValueError("分段配音与成片时长不一致")
+        audio_tracks.append({"AudioTrackClips": voices})
+    elif request.composition_mode != "materials_silent":
+        audio_tracks.append({"AudioTrackClips": [{
+            "MediaURL": request.audio_url, "In": 0, "Out": duration,
+            "TimelineIn": 0, "TimelineOut": duration,
+        }]})
     music = request.pack_rules.background_music
     if music is not None and music.audio_switch:
         audio_tracks.append({"AudioTrackClips": [{

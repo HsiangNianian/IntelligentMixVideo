@@ -2,11 +2,14 @@
 
 适用于 `server/src/server/video_composition/`，补充根目录与 `server/` 的 `AGENTS.md`。
 
-接口字段、三种模式、回调与操练场契约见本目录 `api.md`；数字人效果、ZOS 转存、并发与执行日志见 `server/README.md`「异步视频合成」「执行日志」；Remotion 资产在合成中的用法见 `docs/remotion-video-composition.md`。改动前先读对应部分。操练场界面见 `client/src/features/video_composition/AGENTS.md`，Remotion 叠加渲染见 `server/src/server/remotion_templates/AGENTS.md`，文案切片见 `server/src/server/segmentation/AGENTS.md`。
+接口字段、合成模式、回调与操练场契约见本目录 `api.md`；数字人效果、ZOS 转存、并发与执行日志见 `server/README.md`「异步视频合成」「执行日志」；Remotion 资产在合成中的用法见 `docs/remotion-video-composition.md`。改动前先读对应部分。操练场界面见 `client/src/features/video_composition/AGENTS.md`，Remotion 叠加渲染见 `server/src/server/remotion_templates/AGENTS.md`，文案切片见 `server/src/server/segmentation/AGENTS.md`。
 
 ## 请求与模式
 
-- 内部模式由服务端按原始 `text`／`copy` 与顶层 `audioUrl` 判定，保存在 `video_compositions.data.request.compositionMode`，调用方不能指定。`copy` 在判定之后才合并成 `text`；`videoUrl` 与背景音乐不参与分流。
+- 普通入口由服务端按原始 `text`／`copy` 与顶层 `audioUrl` 判定模式，保存在 `video_compositions.data.request.compositionMode`，调用方不能指定。`copy` 在判定之后才合并成 `text`；`videoUrl` 与背景音乐不参与分流。
+- [分段混剪](api.md#me--tc-分段混剪) 仅由 `/segmented` 创建。ME / TC 共享已选素材和逐段配音，忽略顶层 `audioUrl`，不调用 ASR 或召回。首条音轨确定每组的毫秒边界，组内画面按顺序累计后取微秒切点，铺满即停，不能借用下一组。实测配音及裁后画面时长一起保存，恢复不重复探测。ME 在封存资产前去掉动效，仅修改任务副本。
+- 分段受理按[接口约定](api.md#me--tc-分段混剪)限制组数、素材数并校验各组正文。可选 `requestId` 和原始 JSON 用于幂等重试，独立于操练场。分段任务及通知使用 `seg_` 前缀的数据库状态隔离旧调度器，只在存储层转换为公共状态。
+- 分段探测和回调使用 `public_http` 直连经校验的公网地址，保留原 Host 与 TLS 主机名，禁用代理和跳转。FFprobe 只读取限量暂存的文件句柄，不直接接收分段 URL。
 - `videoUrl` 的空字符串 `""` 按 null 处理，兼容请求与快照；非空地址保持原样并校验，standard 仍必须提供有效视频地址。
 - 情景展示（`materials_voice`）素材总时长不足且最后一项是图片时，仅延长末图至完整配音结束，保存补足后的时长供恢复复用；末尾视频和无声模式不自动补足。
 - 恢复任务经 `CompositionRequest.from_snapshot` 读取保存的模式；没有模式字段的旧任务按原 URL 规则恢复，不按新规则重判。
