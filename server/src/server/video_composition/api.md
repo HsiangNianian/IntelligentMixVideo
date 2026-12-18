@@ -124,10 +124,12 @@ ME 与 TC 共用下列规则，无需新增参数。中段缺口超过 0.2 秒�
 
 | 字段 | 类型 | 必填 | 说明 |
 | --- | --- | --- | --- |
+| `requestId` | string(UUID)/null | 否 | 可选幂等请求键；同键同 JSON 重试返回原任务 ID 与 `Location`，同键换输入返回 409，省略时每次创建新任务 |
 | `text` | string/null | standard | 数字人口播文案，非空时选择数字人模式；最多 20000 字符 |
 | `copy` | string/null | 否 | 纯素材配音的字幕文案，最多 20000 字符；与 `text` 不得同时非空，判定模式后内部统一保存为 `text` |
 | `videoUrl` | string/null | standard | 数字人视频 HTTP(S) 直链；空字符串 `""` 按 null 处理，standard 仍须提供有效地址；不参与模式判断，纯素材模式即使携带也不作为主视频使用 |
 | `audioUrl` | string/null | standard / materials_voice | 配音 HTTPS 直链，供 ASR 获取完整音频时长和合成；非空口播文案必须提供此字段，无语音必须省略或传 null |
+| `overlayUrl` | string/null | 否 | 客户端已渲染的透明叠加视频公网 HTTP(S) 直链（VP8/VP9 + `yuva420p` + `alpha_mode=1` WebM）；空字符串 `""` 按 null 处理。提供后跳过服务端 Remotion 渲染与浏览器环境检查，由服务端下载校验、无损 `ffmpeg -c:v copy` 重封装并发布至 ZOS 后注入 IMS 叠加轨 |
 | `styleId` | string(UUID) | 是 | 已保存的云端模板 ID；后台从服务端模板存储读取 |
 | `title` | string/null | 否 | 标题；省略、null 或全空白时不生成标题 |
 | `materials` | array | 纯素材必填 | 纯素材必须非空、按数组顺序播放；standard 省略为纯数字人，显式 `[]` 匹配但不指定候选，非空数组指定候选；不接受 null |
@@ -525,4 +527,11 @@ AccessKey ID/Secret 必填，临时凭据填写 SecurityToken；地域与官方 
 
 ## Remotion 动态字效
 
-请求字段不变，`styleId` 读取统一模板，其中 `remotion` 轨道保存资产引用、`text_target` 文字槽位及 `transition_boundary` 转场交界处；旧 `editor.remotion.businessTarget` 仍可恢复，新字段优先。标题、字幕使用请求及 segmentation 数据替换示例内容，透明视频从 0 秒加入 IMS；新文字槽位沿用上游的替代规则，实际输出的 IMS 文字位于 Remotion 视频之上。上游固定时长资产由合成宿主将完整动画映射到字幕实际区间，无需额外动态声明或重新发布；生成、发布及编辑预览保持原样。模板含会实际渲染的 Remotion 摆放而服务端缺少隔离渲染环境时，任务在 `template` 阶段以 `remotion_render_environment_unavailable` 失败，不产生 ASR 或切片调用。完整契约、旧资产适配、错误码与真实联调清单见 [Remotion 接入说明](../../../../docs/remotion-video-composition.md)。
+请求字段支持可选 `overlayUrl`，`styleId` 读取统一模板，其中 `remotion` 轨道保存资产引用、`text_target` 文字槽位及 `transition_boundary` 转场交界处；旧 `editor.remotion.businessTarget` 仍可恢复，新字段优先。标题、字幕使用请求及 segmentation 数据替换示例内容，透明视频从 0 秒加入 IMS；新文字槽位沿用上游的替代规则，实际输出的 IMS 文字位于 Remotion 视频之上。上游固定时长资产由合成宿主将完整动画映射到字幕实际区间，无需额外动态声明或重新发布；生成、发布及编辑预览保持原样。模板含会实际渲染的 Remotion 摆放而服务端缺少隔离渲染环境时，任务在 `template` 阶段以 `remotion_render_environment_unavailable` 失败，不产生 ASR 或切片调用。完整契约、旧资产适配、错误码与真实联调清单见 [Remotion 接入说明](../../../../docs/remotion-video-composition.md)。
+
+当请求携带 `overlayUrl`（客户端已渲染的透明 WebM 叠加层）时：
+- 受理阶段按公网 URL 规则校验（拒绝非公网 IP、localhost、空白、用户信息及 `#fragment`），并预检服务端具备 `ffprobe`、`ffmpeg` 及 `libvpx-vp9`/`libvpx` 解码器支持（缺失返回 503，不触发前序付费调用）。
+- `overlayUrl` 任务在数据库中使用 `ovl_` 状态前缀（如 `ovl_queued`、`ovl_processing`），防止混合版本部署时被旧版工作进程误领并丢弃 `overlayUrl`；对外状态查询与通知仍返回标准状态。
+- `template` 阶段跳过服务端 Remotion 隔离渲染环境检查及服务端浏览器字幕容量测量，不依赖服务端 Chromium。
+- `assembling` 阶段对纯素材图片底片允许延长末图至目标时长；通过 SSRF 防护客户端下载文件（上限 512 MiB），先核验分辨率（≤ 4096×4096 且像素 ≤ 4096×2160）与时长上限（≤ 600 秒），再在受限子进程（CPU/内存与线程限制）内以 `libvpx-vp9`/`libvpx` 核验 WebM/Matroska 容器、VP8/VP9 编码、`yuva420p` 像素格式及 `alpha_mode=1` 标签；随后执行无损 `ffmpeg -c:v copy` 重封装补齐流级 `DURATION` 标签与准确容器时长（不重编码），上传 ZOS `overlay.webm` 后复用原有叠加轨注入 IMS（显示时长取实测时长与目标成片时长的较小值）。
+- 失败时按阶段落入 `remotion` 日志模块，对应错误码：`overlay_download_failed`、`overlay_invalid`、`overlay_remux_failed`、`overlay_upload_failed`。

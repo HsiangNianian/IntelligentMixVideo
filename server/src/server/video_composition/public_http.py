@@ -6,9 +6,18 @@ import socket
 from typing import Annotated
 
 import httpx
-from pydantic import AfterValidator, HttpUrl
+from pydantic import AfterValidator, HttpUrl, TypeAdapter
 
-from .schema import MediaURL
+
+def media_url(value: str) -> str:
+    """接受无用户信息的 HTTP(S) 直链，保留调用方原始 URL。"""
+    parsed = TypeAdapter(HttpUrl).validate_python(value)
+    if value != value.strip() or any(c.isspace() for c in value) or parsed.username is not None or parsed.password is not None or parsed.fragment is not None:
+        raise ValueError("媒体必须为不含空白、用户信息或片段的 HTTP(S) 直链")
+    return value
+
+
+MediaURL = Annotated[str, AfterValidator(media_url)]
 
 
 def _require_public(address: IPv4Address | IPv6Address) -> None:
