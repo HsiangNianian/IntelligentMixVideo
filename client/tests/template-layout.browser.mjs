@@ -72,9 +72,25 @@ try {
   const enter = canvas.getByRole("button", { name: "全屏预览" });
   const exit = canvas.getByRole("button", { name: "退出全屏" });
   const picture = canvas.locator(".template-preview-frame");
+  // 双击对象只选中标题。全屏下仍能用同一个播放器播放、暂停和定位。
+  const title = picture.getByRole("button", { name: "选择中文标题" });
+  await title.dblclick();
+  assert.equal(await title.getAttribute("aria-pressed"), "true");
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  assert.equal(await page.evaluate(() => !!document.fullscreenElement), false);
   await enter.click();
+  await exit.waitFor();
+  const progress = canvas.getByLabel("预览进度");
+  await canvas.getByRole("button", { name: "播放", exact: true }).click();
+  await page.waitForFunction(() => Number(document.querySelector('[aria-label="预览进度"]').value) > 0);
+  await canvas.getByRole("button", { name: "暂停", exact: true }).click();
+  await progress.press("Home");
+  await page.waitForSelector(".template-preview-canvas[data-cover-time='0']");
+  await progress.press("ArrowRight");
+  await page.waitForSelector(".template-preview-canvas[data-cover-time='0.1']");
   await exit.click();
   await enter.waitFor();
+  assert.equal(await page.getByLabel("预览进度").inputValue(), "0.1");
   assert.equal(await page.evaluate(() => document.fullscreenElement), null);
   await picture.dblclick();
   await exit.waitFor();
@@ -85,6 +101,16 @@ try {
   await page.keyboard.press("Escape");
   await enter.waitFor();
   assert.equal(await page.evaluate(() => document.fullscreenElement), null);
+
+  // 同一次点击中，等 React 发起请求后立刻发送 Esc，此时浏览器还没完成进入全屏。
+  await page.evaluate(() => {
+    window.fullscreenChanges = 0;
+    document.addEventListener("fullscreenchange", () => window.fullscreenChanges++);
+    document.addEventListener("click", () => document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" })), { once: true });
+  });
+  await enter.click();
+  await page.waitForFunction(() => window.fullscreenChanges >= 2 && !document.fullscreenElement);
+  await enter.waitFor();
 
   // 场景：三个视频并排在一条加高的轨道中，与上方的文字轨道分别对齐，缩略图不会挤成细条。
   const frame = await tracks.locator(".template-timeline-video-clip img").first().boundingBox();

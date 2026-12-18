@@ -1,4 +1,4 @@
-/** bun tests/backfill-template.browser.mjs：验证主页补图与编辑器保存；模拟桌面快照和慢绘制 SDK，不连接业务服务。 */
+/** bun tests/backfill-template.browser.mjs：模拟桌面快照和慢绘制 SDK，验证补图、编辑器保存、全屏取帧和 iframe 交互，不连接业务服务。 */
 import assert from "node:assert/strict";
 import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { chromium } from "playwright-core";
@@ -307,6 +307,35 @@ try {
   assert.ok(uploaded);
   assert.deepEqual(await coverColors(page, uploaded), [[0, 255, 255, 255], [255, 0, 255, 255], [30, 0, 0, 255]]);
   console.log("PASS: 退出全屏后自动恢复视口取帧，保留保存版本与后续草稿");
+
+  // 双击字幕的拖动框仍编辑资产，不能触发画面双击。
+  const picture = page.locator("form .template-preview-frame");
+  await picture.getByRole("button", { name: "选择文字：字幕" }).click();
+  await picture.getByRole("slider", { name: "拖动调整位置：字幕" }).dblclick();
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  assert.equal(await page.evaluate(() => !!document.fullscreenElement), false);
+
+  // 无叠加层时，SDK 的控件能接收真实指针事件；双击其画布可全屏，焦点留在 iframe 时也能退出。
+  template.clips = [];
+  await page.goto(base + "/backfill.html?os=Macintosh&editor");
+  await page.waitForSelector("form [data-cover-ready=true]");
+  const sdkFrame = picture.frameLocator('iframe[title="模板预览播放器"]');
+  await sdkFrame.locator("body").evaluate(body => {
+    const button = document.createElement("button");
+    button.textContent = "SDK";
+    button.style = "position:absolute;top:40%;left:10%";
+    button.onclick = () => button.textContent += "!";
+    body.append(button);
+  });
+  const control = sdkFrame.getByRole("button");
+  await control.dblclick();
+  assert.equal(await control.textContent(), "SDK!!");
+  await sdkFrame.locator("canvas").dblclick();
+  await page.getByRole("button", { name: "退出全屏" }).waitFor();
+  await control.press("Escape");
+  await page.getByRole("button", { name: "全屏预览" }).waitFor();
+  assert.equal(await page.evaluate(() => !!document.fullscreenElement), false);
+  console.log("PASS: 字幕拖动框与 SDK 控件保留交互，SDK 画布支持双击和 Esc");
 } finally {
   await browser?.close();
   await server.close();
