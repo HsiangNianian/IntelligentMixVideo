@@ -8,7 +8,8 @@ import { createPortal } from "react-dom";
 import { captureCoverFrame, captureFrame } from "./coverCapture";
 import { frameMaskImage, frameMaskRects } from "./frameMask";
 import { useFrameMaskImages } from "./useFrameMaskImages";
-import { Maximize2, Pause, Play, RotateCw, SkipBack } from "lucide-react";
+import { Maximize2, Minimize2, Pause, Play, RotateCw, SkipBack } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { previewOpeningDuration } from "./avatarPreview";
 import { Hint } from "@/components/Hint";
@@ -29,14 +30,13 @@ import { MasterVideoInput } from "./MasterVideoInput";
 import { debugLog, describe, diagnosticsEnabled, MEDIA_ERRORS, watchWindow } from "@/lib/diagnostics";
 import { watchPlayback } from "./playbackStats";
 
-/** 编辑状态由父组件持有；目录只在 SDK 初始化成功后回传。 */
+/** 取帧只由独立预览调用，成功后返回裁好的封面 PNG。 */
 export type CaptureCover = (stream?: MediaStream) => Promise<Blob>;
 
 interface Props {
   /** 编辑器把轨道放在预览和参数下方，独立预览未指定挂载点时保持内联。 */
   timelineHost?: HTMLElement | null;
   captureRef?: Ref<CaptureCover>;
-  coverAssetsReady?: boolean;
   draft: Draft;
   media?: PreviewMedia;
   resolved?: ResolvedTimeline;
@@ -63,7 +63,7 @@ function TimelineMark() {
 }
 
 /** 有效修改全量更新时间线并回到开头；无效输入保留预览，快速修改只应用最新有效草稿。 */
-export function TemplatePreview({ timelineHost, captureRef, coverAssetsReady = true, draft: editingDraft, media, resolved, mediaError, onRetryMedia, onMediaChange, videoInputKey, onCatalog, selectedId, selectionTargets, onSelect, sprites = [], onSpriteMove, videoOrder = defaultVideoOrder, avatarSource = 0, previewCenter = defaultPreviewCenter }: Props) {
+export function TemplatePreview({ timelineHost, captureRef, draft: editingDraft, media, resolved, mediaError, onRetryMedia, onMediaChange, videoInputKey, onCatalog, selectedId, selectionTargets, onSelect, sprites = [], onSpriteMove, videoOrder = defaultVideoOrder, avatarSource = 0, previewCenter = defaultPreviewCenter }: Props) {
   // 双语片段在验证草稿和应用 SDK 时间线时都替换中英文字，保留数字人预览的取景坐标。
   const bilingualClips = useMemo(() => new Set(sprites.filter((clip) => clip.bilingual).map((clip) => clip.id)), [sprites]);
   // 沿用时间轴构建的校验结果；有效草稿只缓存给预览，父组件保存的仍是当前编辑值。
@@ -94,6 +94,56 @@ export function TemplatePreview({ timelineHost, captureRef, coverAssetsReady = t
   const boundTexts = remotionTexts(draft, bilingualClips);
   const replacedTexts = [...boundTexts].sort().join();
   const stage = useRef<HTMLDivElement>(null);
+  const interactive = Boolean(onMediaChange);
+  const [fullscreen, setFullscreen] = useState(false);
+  const fullscreenRequest = useRef<{ exit: boolean } | null>(null);
+  const fullscreenLabel = fullscreen ? "退出全屏" : "全屏预览";
+  const FullscreenIcon = fullscreen ? Minimize2 : Maximize2;
+
+  // 以实际全屏元素为准，浏览器或桌面端自行退出时也能还原按钮。
+  useEffect(() => {
+    const canvas = stage.current;
+    if (!canvas || !interactive) return;
+    const sync = () => setFullscreen(document.fullscreenElement === canvas);
+    document.addEventListener("fullscreenchange", sync);
+    document.addEventListener("keydown", escapeFullscreen);
+    return () => {
+      document.removeEventListener("fullscreenchange", sync);
+      document.removeEventListener("keydown", escapeFullscreen);
+    };
+  }, [interactive]);
+
+  /** 主文档和 SDK 文档共用 Esc，浏览器原生退出后不再触发切换。 */
+  function escapeFullscreen(event: KeyboardEvent) {
+    if (event.key === "Escape" && (fullscreenRequest.current || document.fullscreenElement === stage.current)) void toggleFullscreen();
+  }
+
+  /** 保留文字选择、资产拖动和 SDK 控件的操作。iframe 元素属于另一个窗口，不能用本窗口的 instanceof 判断。 */
+  function doubleClickVideo(event: Pick<MouseEvent, "target" | "defaultPrevented">) {
+    const target = event.target as Element | null;
+    if (event.defaultPrevented || target?.closest?.('button, input, select, textarea, a, [role="button"], [role="slider"], [contenteditable="true"]')) return;
+    void toggleFullscreen();
+  }
+
+  /** 进入全屏是异步的。期间再次切换或按 Esc 只登记退出意图，待原请求完成后兑现。 */
+  async function toggleFullscreen() {
+    const canvas = stage.current;
+    if (!canvas) return;
+    if (fullscreenRequest.current) {
+      fullscreenRequest.current.exit = true;
+      return;
+    }
+    const request = { exit: document.fullscreenElement === canvas };
+    fullscreenRequest.current = request;
+    try {
+      if (!request.exit) await canvas.requestFullscreen();
+      if (request.exit && document.fullscreenElement === canvas) await document.exitFullscreen();
+    } catch {
+      toast.error("无法切换全屏预览");
+    } finally {
+      fullscreenRequest.current = null;
+    }
+  }
   const container = useRef<HTMLDivElement>(null);
   const latest = useRef(draft);
   const latestMedia = useRef(media);
@@ -467,6 +517,11 @@ export function TemplatePreview({ timelineHost, captureRef, coverAssetsReady = t
         // SDK 在 iframe 里运行，它的报错与 console 不会冒泡到主窗口，需要单独监听。
         watchWindow(frame.contentWindow!, "模板预览 SDK");
         const target = frame.contentDocument!;
+        // 同源 iframe 的事件不会冒泡到画面框。只监听双击和 Esc，播放器释放时一并取消。
+        if (interactive) {
+          target.addEventListener("dblclick", doubleClickVideo, { signal: controller.signal });
+          target.addEventListener("keydown", escapeFullscreen, { signal: controller.signal });
+        }
         // 渲染引擎等授权回应才初始化、请求失败后一直黑屏；须在 SDK 加载前把授权改为后台请求，授权结果不再决定是否降级。
         stopLicenseWatch = deferLicenseRequest(frame.contentWindow!);
         stopMattingWatch = watchMattingFailures(frame.contentWindow!, (error) => {
@@ -648,7 +703,7 @@ export function TemplatePreview({ timelineHost, captureRef, coverAssetsReady = t
       for (const url of previewImages.values()) URL.revokeObjectURL(url);
       frame?.remove();
     };
-  }, [attempt, media]);
+  }, [attempt, media, interactive]);
 
   useEffect(() => {
     // 蒙版就绪状态改变时立即应用，并通过同一 effect 的清理取消旧的延迟提交。
@@ -683,23 +738,16 @@ export function TemplatePreview({ timelineHost, captureRef, coverAssetsReady = t
 
   useEffect(() => () => clock.pause(), [clock]);
 
-  // 等当前草稿应用完成、IMS 确认定位且活动字效已经画好，才允许裁取合成视图。
+  // 独立画布只取一次，等 IMS 确认定位且活动字效已经画好才裁取，完成后由调用方卸载。
   useImperativeHandle(captureRef, () => async (stream) => {
     const element = stage.current;
     const frame = element?.querySelector<HTMLElement>(".template-preview-frame");
     if (!element || !frame || !media || !resolved || duration <= 1) throw new Error("预览无法定位到 1 秒");
-    const prior = clockTime.current;
-    const resume = playingNow.current;
-    const previous: { player?: PlaybackHandle } = {};
     element.dataset.capturing = "";
     try {
-      // 立即提交尚在 250ms 防抖窗口内的改动，再等新时间线可播放。
-      apply.current?.();
-      await new Promise<void>(done => requestAnimationFrame(() => done()));
       return await captureCoverFrame(frame, seconds => {
         const player = ims.current;
         if (!player) throw new Error("预览播放器不可用");
-        previous.player = player;
         player.seek(seconds);
       }, async () => {
         const before = confirmedFrame.current;
@@ -713,16 +761,24 @@ export function TemplatePreview({ timelineHost, captureRef, coverAssetsReady = t
     } finally {
       delete element.dataset.snapshot;
       delete element.dataset.capturing;
-      if (previous.player && previous.player === ims.current) {
-        if (resume) previous.player.play(prior); else previous.player.seek(prior);
-      }
     }
   });
-  const canvas = <div ref={stage} data-cover-mask-error={maskImages.error || undefined}
-        data-cover-ready={coverAssetsReady && ready && !failed && !seeking && !previewError && !mediaError && !mediaFailures.length && maskImages.ready}
+  const coverError = maskImages.error || previewError || mediaError || mediaFailures[0] || (basicFallback ? fallbackReason : undefined);
+  // 播放控件只在当前视图渲染一次。编辑器的视频来源输入和播放器始终留在原位。
+  const progress = <input type="range" aria-label="预览进度" min={0} max={duration} step={0.1} value={Math.min(time, duration)} disabled={!controlsReady} onChange={(event) => activePlayback().seek(Number(event.target.value))} className="template-preview-progress min-w-0 w-full" style={{ "--preview-progress": `${duration > 0 ? time / duration * 100 : 0}%` } as CSSProperties} />;
+  const playback = <>
+    <span className="min-w-20 text-left text-[11px] font-medium tabular-nums">{time.toFixed(1)} <span className="font-normal text-muted-foreground">/ {duration.toFixed(1)} 秒</span></span>
+    <div className="flex items-center gap-1">
+      <Hint label="从头重播"><Button type="button" variant="ghost" size="icon-xs" aria-label="从头重播" disabled={!controlsReady || seeking} onClick={() => activePlayback().play(0)}><SkipBack className="size-3.5" /></Button></Hint>
+      <Hint label={playing ? "暂停" : "播放"}><Button type="button" aria-label={playing ? "暂停" : "播放"} disabled={!controlsReady || seeking} onClick={() => { if (playing) activePlayback().pause(); else activePlayback().play(); }} variant="ghost" size="icon-sm">{playing ? <Pause className="size-4 fill-current" aria-hidden="true" /> : <Play className="ml-0.5 size-4 fill-current" aria-hidden="true" />}</Button></Hint>
+      <Hint label="刷新预览"><Button type="button" variant="ghost" size="icon-xs" aria-label="刷新预览" onClick={() => setAttempt((value) => value + 1)}><RotateCw className="size-3.5" /></Button></Hint>
+    </div>
+  </>;
+  const canvas = <div ref={stage} data-cover-error={coverError}
+        data-cover-ready={ready && !failed && !seeking && !coverError && maskImages.ready}
         data-cover-time={time} data-cover-layers={sprites.filter(clip => clip.start <= 1 && clip.end > 1).length} className="template-preview-canvas relative mx-auto w-full overflow-hidden rounded-lg bg-black" style={{ aspectRatio: `${PREVIEW_CANVAS.width} / ${PREVIEW_CANVAS.height}`, maxWidth: `${48 * PREVIEW_CANVAS.width / PREVIEW_CANVAS.height}dvh`, "--preview-ratio": PREVIEW_CANVAS.width / PREVIEW_CANVAS.height } as CSSProperties} aria-label="模板视频预览">
         {/* 播放器与叠加层共用一个按画布比例排布的画面框：全屏时画布撑满屏幕，画面框仍按视频比例居中，字效与选择框随画面缩放而不是按整个屏幕排布。 */}
-        <div className="template-preview-frame absolute inset-0 overflow-hidden">
+        <div className="template-preview-frame absolute inset-0 overflow-hidden" onDoubleClick={interactive ? doubleClickVideo : undefined}>
           <div ref={container} className={`template-preview-player absolute inset-0 size-full ${basicFallback ? "invisible" : ""}`} />
           {basicFallback && media && resolved && <BasicVideoPreview ref={basic} media={media} resolved={resolved} order={videoOrder} layout={draft.split_screen} avatarSource={avatarSource} avatarEffects={draft.avatar_effects} previewCenter={previewCenter}
             onTime={(value) => { if (source === "basic") showTime(value); }}
@@ -749,7 +805,16 @@ export function TemplatePreview({ timelineHost, captureRef, coverAssetsReady = t
           {sprites.length > 0 && <SpriteOverlay ref={overlay} clips={sprites} stageAspect={PREVIEW_CANVAS.width / PREVIEW_CANVAS.height} initialTime={time} selectedId={selectedId} onMove={onSpriteMove} onSelect={onSelect} />}
         </div>
         {!videoReady && !failed && <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-white/60"><Spinner className="size-6" /></div>}
-        {onMediaChange && <Hint label="全屏预览"><Button type="button" variant="ghost" size="icon-xs" aria-label="全屏预览" onClick={() => { if (stage.current) void stage.current.requestFullscreen(); }} className="template-preview-fullscreen absolute bottom-2 right-2 rounded-[5px] p-0"><Maximize2 className="size-3" aria-hidden="true" /></Button></Hint>}
+        {fullscreen && <div className="template-preview-controls absolute bottom-1 left-2 right-10 flex h-8 items-center gap-2 rounded-md bg-card/95 px-2">
+          {playback}
+          {progress}
+        </div>}
+        {interactive && <Hint label={fullscreenLabel}>
+          <Button type="button" variant="ghost" size="icon-xs" aria-label={fullscreenLabel} title={fullscreen ? fullscreenLabel : undefined}
+            onClick={toggleFullscreen} className="template-preview-fullscreen absolute bottom-2 right-2 rounded-[5px] p-0">
+            <FullscreenIcon className="size-3" aria-hidden="true" />
+          </Button>
+        </Hint>}
       </div>;
   if (!onMediaChange) return canvas;
   // 时间轴继续由同一个播放时钟驱动，尺寸变化时仅调整布局。
@@ -769,14 +834,9 @@ export function TemplatePreview({ timelineHost, captureRef, coverAssetsReady = t
       <span className="pointer-events-none absolute left-2 top-2 rounded bg-black/50 px-2 py-1 text-[10px] tabular-nums text-white">{PREVIEW_CANVAS.width} × {PREVIEW_CANVAS.height}</span>
     </div>
     <div className="template-preview-controls flex shrink-0 flex-col gap-1">
-      <input type="range" aria-label="预览进度" min={0} max={duration} step={0.1} value={Math.min(time, duration)} disabled={!controlsReady} onChange={(event) => activePlayback().seek(Number(event.target.value))} className="template-preview-progress w-full" style={{ "--preview-progress": `${duration > 0 ? time / duration * 100 : 0}%` } as CSSProperties} />
+      {!fullscreen && progress}
       <div className="flex flex-wrap items-center justify-between gap-1 px-2 pb-1">
-        <span className="min-w-20 text-left text-[11px] font-medium tabular-nums">{time.toFixed(1)} <span className="font-normal text-muted-foreground">/ {duration.toFixed(1)} 秒</span></span>
-        <div className="flex items-center gap-1">
-          <Hint label="从头重播"><Button type="button" variant="ghost" size="icon-xs" aria-label="从头重播" disabled={!controlsReady || seeking} onClick={() => activePlayback().play(0)}><SkipBack className="size-3.5" /></Button></Hint>
-          <Hint label={playing ? "暂停" : "播放"}><Button type="button" aria-label={playing ? "暂停" : "播放"} disabled={!controlsReady || seeking} onClick={() => { if (playing) activePlayback().pause(); else activePlayback().play(); }} variant="ghost" size="icon-sm">{playing ? <Pause className="size-4 fill-current" aria-hidden="true" /> : <Play className="ml-0.5 size-4 fill-current" aria-hidden="true" />}</Button></Hint>
-          <Hint label="刷新预览"><Button type="button" variant="ghost" size="icon-xs" aria-label="刷新预览" onClick={() => setAttempt((value) => value + 1)}><RotateCw className="size-3.5" /></Button></Hint>
-        </div>
+        {!fullscreen && playback}
         <MasterVideoInput key={videoInputKey} media={media} onChange={onMediaChange} />
       </div>
     </div>

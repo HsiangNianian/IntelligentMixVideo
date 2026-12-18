@@ -53,13 +53,13 @@ def isolate_config(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, request: pyt
     from server.__main__ import ServerSettings
     from server.remotion_templates.settings import Settings as RemotionSettings
     from server.segmentation.settings import Settings as SegmentationSettings
-    from server.video_composition.settings import Settings as CompositionSettings, ZosSettings
+    from server.video_composition.settings import Settings as CompositionSettings, SegmentedSettings, ZosSettings
 
     env_file = tmp_path / "server/.env"
     env_file.parent.mkdir()
     for settings_class in (
         CommonSettings, ServerSettings, database.DatabaseSettings,
-        RemotionSettings, SegmentationSettings, CompositionSettings, ZosSettings,
+        RemotionSettings, SegmentationSettings, CompositionSettings, SegmentedSettings, ZosSettings,
     ):
         monkeypatch.setitem(settings_class.model_config, "env_file", env_file)
     # 只导入字段声明；业务首次加载时使用本例隔离文件。

@@ -1,11 +1,11 @@
 <!doctype html>
-<!-- Release-maintained prose, reviewed against dev 61be61c. capture.ts captures every figure from the current client; build-tutorial.mjs embeds them and validates pagination. -->
+<!-- Release-maintained prose reviewed against dev a953ca0. capture.ts captures the figures and build-tutorial.mjs embeds them and validates pagination. -->
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="reviewed-commit" content="61be61c3ac1400ea1bff593a6b0e0704be4ae88a">
-<meta name="reviewed-date" content="2026-12-17">
+<meta name="reviewed-commit" content="a953ca0cd21e2309316095b9175cf725f8765cd8">
+<meta name="reviewed-date" content="2026-12-18">
 <title>IntelligentMixVideo 使用教程</title>
 <link rel="stylesheet" href="print.css">
 </head>
@@ -15,7 +15,7 @@
 <h1>手把手做出你的<br>第一个混剪模板</h1>
 <p class="lead">模板就是一套「视频包装」：标题用什么字效、字幕放在哪、是否显示中英双语、镜头如何转场。做好一次，之后出片时就可以反复套用。</p>
 <p class="lead">从连接客户端开始，完成模板、保存 AI 资产，再到操练场生成一条成片，检查实际效果。</p>
-<p><strong>适用于 2026 年 12 月 17 日开发版</strong><br>客户端与服务端需配套升级；正式安装包可能尚未包含本教程的全部功能。</p>
+<p><strong>适用于 v0.9.25</strong><br>请使用配套版本的客户端与服务端。</p>
 <div class="cards">
 <a class="card" href="#new-template"><strong>我要做模板</strong>花字、字体、关键词、时间和转场，从第 3 章开始。</a>
 <a class="card" href="#bilingual-title"><strong>我要做海外视频</strong>先看 3.6 中英双语，再看 6.5 双语 AI 字效。</a>
@@ -23,7 +23,7 @@
 <a class="card" href="#faq"><strong>我遇到了问题</strong>连接、保存、预览与合成问题，见第 8 章。</a>
 </div>
 <div class="note">第一次做模板，先用内置视频调好标题和字幕。保存后到操练场选一个样本，检查成片里的字幕、转场和画面布局。</div>
-<p class="source">内容核对　2026-12-17 · dev 61be61c<br>文档构建：{{BUILD_COMMIT}}</p>
+<p class="source">内容核对　2026-12-18 · dev a953ca0<br>文档构建　{{BUILD_COMMIT}}</p>
 </section>
 
 <section class="page" id="contents">
@@ -95,7 +95,7 @@
 <ol>
 <li><strong>顶栏</strong>左侧可改名称和描述，右侧可撤销、重做、查看保存状态和保存模板。</li>
 <li><strong>素材区</strong>：在「特效素材」「AI 资产」「蒙版」之间切换。特效素材可按名称或编号搜索。</li>
-<li><strong>实时预览</strong>：固定为竖屏 1080×1920；下方有播放、从头重播和加载预览视频，标题栏可刷新预览。</li>
+<li><strong>实时预览</strong>固定为竖屏 1080×1920。画面下方可以播放、重播、刷新或加载视频。双击视频空白处或点画面右下角的按钮可切换全屏，按 Esc 退出全屏。</li>
 <li><strong>时间轴</strong>：显示文字、效果、转场与视频的出现区间；拖动游标跳到相应时刻。</li>
 <li>右栏的<strong>画面对象</strong>列出标题、字幕和已添加的效果，点选对象后在下方调整参数。切到「画面布局」可设置素材与数字人同屏。</li>
 </ol>
@@ -238,7 +238,7 @@
 <ul>
 <li>普通 URL 来源取前 10 秒，不足 10 秒使用完整区间；本地文件和内置示例使用完整时长。</li>
 <li>模板编辑里的本地视频不上传；桌面客户端会保存在本机，重启后仍可使用。</li>
-<li>更换预览视频不改变模板保存内容，不需要为此保存模板。AI 字效页面的背景视频则是临时预览，见 6.2。</li>
+<li>更换视频后，点「保存模板」可用新画面更新封面。AI 字效页面的背景视频只用于临时预览，见 6.2。</li>
 </ul>
 <p>视频链接需允许客户端读取。连续失败时换用本地文件，或请技术同事提供可访问的直链。</p>
 </section>
@@ -252,7 +252,7 @@
 <li><strong>放弃修改</strong>：丢弃这次未保存的修改，再切换。</li>
 <li><strong>取消</strong>：继续编辑当前模板。</li>
 </ol>
-<div class="note">切换工作区会保留草稿。退出前请核对保存状态。若只提示「封面更新失败」，先检查模板是否已保存，再单独重试封面。</div>
+<div class="note">看到「已保存」就能继续编辑或切换模板。「封面更新中…」表示客户端正在后台截取第 1 秒的画面。若提示「封面更新失败」，已保存的内容仍然有效，点「重试」即可单独更新封面。</div>
 <p>保存失败时先读具体提示。若是网络超时，服务端可能已经收到请求；先刷新列表或核对模板状态，再决定是否重试。</p>
 </section>
 
@@ -302,7 +302,7 @@
 <li>点下方的<strong>垃圾桶</strong>，先核对确认框中的名称和 ID，确定不再需要才点「确认删除」。</li>
 </ol>
 <div class="note">删除模板后不能恢复，连接同一服务的同事都会失去该模板。已经生成的视频不受影响。拿不准时先确认是否有人仍在使用。</div>
-<p>看到「封面更新失败」时可以先点封面尝试打开。若模板本身也无法打开，记录名称和错误提示，请技术同事检查。</p>
+<p>看到「封面更新失败」时，打开模板后点「重试」。若提示缺少原视频，重新加载原视频并保存模板。若模板无法打开，记录名称和错误提示，请技术同事检查。</p>
 </section>
 
 <section class="page" id="playground">

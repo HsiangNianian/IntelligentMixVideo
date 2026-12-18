@@ -1,4 +1,4 @@
-"""文案切片与标题提词：无 ASR 时仅提取标题词，其余完成字符对齐、中文 CT-Punc 标点切分或英文 spaCy 依存句法意群切分与时间投射；
+"""文案切片与标题提词：使用 ASR 或内部分段时长对齐正文，中文 CT-Punc 标点切分或英文 spaCy 依存句法意群切分与时间投射；
 另提供独立的 translate，把切片结果一次性译成英文并校验英文关键词。"""
 
 from collections import Counter
@@ -247,7 +247,7 @@ def _json_output(response) -> dict:
 
 
 def _pick_keyword(text: str, candidates: list[str], max_length: int | None) -> str:
-    """从模型给的候选词里挑出 text 的关键词，没有合格的返回空字符串。
+    """从候选词里挑出 text 的关键词，没有合格的返回空字符串。
 
     候选去掉首尾空白后，同时满足以下三条才合格：不为空；长度不超过 max_length（None 表示不限）；
     在 text 中原样连续出现（大小写、全半角都要一致）。多个候选合格时取在 text 中位置最靠前的，
@@ -314,7 +314,8 @@ def segment(payload: dict, *, config: ClientSettings | None = None, diagnostics:
 def _segment(payload: dict, *, config: ClientSettings | None, diagnostics: dict) -> dict:
     """用正确文案和 ASR 词级时间生成片段；不调用 TTS/ASR，不降级模型失败。
 
-    请求为 {script, asr_result, max_segment_chars}，读取 fun-asr transcripts 第一音轨，词时间为 begin_time/end_time 毫秒。
+    分段合成内部可用 shot_durations_ms 直接提供逐行毫秒数，不调用识别。
+    普通请求为 {script, asr_result, max_segment_chars}，读取 fun-asr transcripts 第一音轨，词时间为 begin_time/end_time 毫秒。
     替换/增删代价均为 1；波前搜索保留最远位置，平局依次优先替换、文案多字、
     ASR 多字。CT-Punc 对去标点的完整文案恢复标点，原标点优先叠加。
     按合并后的句读标点切开，保护数字/缩写并保留其他标点（空白本身不切）；超过 max_segment_chars（默认 8，不计标点空白）
@@ -335,7 +336,8 @@ def _segment(payload: dict, *, config: ClientSettings | None, diagnostics: dict)
     segment_max_length = payload.get("max_segment_chars", 8)
     if type(segment_max_length) is not int or segment_max_length < 1:
         raise ValueError("max_segment_chars 必须是大于零的整数。")
-    title_only = payload.get("asr_result") is None and title is not None
+    shot_durations = payload.get("shot_durations_ms")
+    title_only = shot_durations is None and payload.get("asr_result") is None and title is not None
     if not title_only:
         # HTTP 类型校验由路由负责；有 ASR 时仍须有效文案，标点不参与对齐。
         script = payload.get("script") or ""
@@ -346,7 +348,7 @@ def _segment(payload: dict, *, config: ClientSettings | None, diagnostics: dict)
         ]
         if not chars:
             raise ValueError("文案缺少有效字符。")
-        if payload.get("asr_result") is None:
+        if shot_durations is None and payload.get("asr_result") is None:
             raise ValueError("缺少 ASR 结果或标题。")
     # 客户端完整参数覆盖模型字段；服务端 HTTP 策略与切片超时仍从环境读取，不修改共享状态。
     diagnostics["stage"] = "config"
@@ -399,8 +401,16 @@ def _segment(payload: dict, *, config: ClientSettings | None, diagnostics: dict)
         except (AttributeError, TypeError, ValueError):
             raise RuntimeError("模型标题提词响应格式无效。") from None
     diagnostics["stage"] = "input"
-    # ponytail: MVP 信任上游 Fun-ASR 结构与词时间，只取第一音轨；接入其他来源时再扩展校验。
-    sentences = payload["asr_result"]["transcripts"][0]["sentences"]
+    if shot_durations is None:
+        sentences = payload["asr_result"]["transcripts"][0]["sentences"]
+    else:
+        # 每行原文为一个定长区间，空行（无字幕的头尾）也要推进时钟。
+        sentences = []
+        start = 0
+        for line, milliseconds in zip(script.split("\n"), shot_durations, strict=True):
+            stop = start + milliseconds
+            sentences.append({"words": [{"text": line, "begin_time": start, "end_time": stop}]})
+            start = stop
     # timeline_sentences 与 timeline 下标一一对应，记录每个字符所属的 ASR 句序号。
     timeline, timeline_sentences = [], []
     for sentence_index, sentence in enumerate(sentences):
@@ -540,7 +550,18 @@ def _segment(payload: dict, *, config: ClientSettings | None, diagnostics: dict)
     if english:
         diagnostics["stage"] = "punctuation_split"
         started = perf_counter()
-        english_spans = _split_english(script, offsets, max(18, segment_max_length * 6))
+        limit = max(18, segment_max_length * 6)
+        if shot_durations is None:
+            english_spans = _split_english(script, offsets, limit)
+        else:
+            # 英文断句也必须保留分段边界，逐行切分后转回完整文案的字符下标。
+            english_spans = []
+            base = 0
+            for line in script.split("\n"):
+                positions = [i for i, c in enumerate(line) if not c.isspace() and not _is_punctuation(c)]
+                if positions:
+                    english_spans.extend((base + a, base + b, text) for a, b, text in _split_english(line, positions, limit))
+                base += len(positions)
         trace["model_elapsed_ms"] = {"punctuation": round((perf_counter() - started) * 1000, 1)}
         spans = [(a, b) for a, b, _ in english_spans]
         segment_texts = [text for _, _, text in english_spans]
@@ -567,7 +588,12 @@ def _segment(payload: dict, *, config: ClientSettings | None, diagnostics: dict)
         offsets = [i for i, c in enumerate(script) if not c.isspace() and not _is_punctuation(c)]
         diagnostics["stage"] = "punctuation_split"
         boundaries = _slice_boundaries(script, offsets)
-        edges = list(boundaries)
+        if shot_durations is not None:
+            # 配音分界优先于自动切点，下一组开头的标点必须留在该组。
+            for cut in range(1, len(offsets)):
+                if timeline_sentences[cut] != timeline_sentences[cut - 1]:
+                    boundaries[cut] = script.index("\n", offsets[cut - 1], offsets[cut]) + 1
+        edges = sorted(boundaries)
         spans = list(zip(edges, edges[1:]))
         segment_texts = [script[boundaries[a]:boundaries[b]] for a, b in spans]
         trace.update(punctuation_piece_count=len(spans), keyword_candidates={})
@@ -683,6 +709,9 @@ def _segment(payload: dict, *, config: ClientSettings | None, diagnostics: dict)
         candidates = [keywords[key]] if key in keywords else []
         item["keyword"] = _pick_keyword(item["text"], candidates, keyword_max_length)
         rejected += len(candidates) - bool(item["keyword"])
+        # 分段混剪优先采用上游在本段中命中的词，仍沿用原文和词长校验。
+        if shot_durations is not None and payload.get("shot_keywords"):
+            item["keyword"] = _pick_keyword(item["text"], payload["shot_keywords"], keyword_max_length) or item["keyword"]
         # 有关键词即重点句 2，否则为普通句 1；CTA 需语义判断，不标注。
         item["level"] = 2 if item["keyword"] else 1
 

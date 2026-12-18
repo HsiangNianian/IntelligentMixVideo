@@ -27,12 +27,22 @@ tasks = Table(
 )
 
 
+# 旧版调度器按四种固定状态领取任务和通知。仅在数据库中区分分段模式，避免混部时被旧版领取。
+ACTIVE_STATUSES = ("queued", "processing", "seg_queued", "seg_processing")
+FINISHED_STATUSES = ("succeeded", "failed", "seg_succeeded", "seg_failed")
+
+
+def _stored_status(status: str, data: dict) -> str:
+    """写入分段专用状态，业务对象、日志和查询始终沿用公共状态。"""
+    return f"seg_{status}" if "segmented" in data else status
+
+
 def finished_tasks() -> set[str]:
     """只允许清理合成与通知均已结束的任务；终态不可重新推进。"""
     notification = tasks.c.data["notification_status"].as_string()
     with get_engine().connect() as connection:
         return set(connection.execute(select(tasks.c.task_id).where(
-            tasks.c.status.in_(("succeeded", "failed")),
+            tasks.c.status.in_(FINISHED_STATUSES),
             notification.is_(None) | notification.not_in(("pending", "sending")),
         )).scalars())
 
@@ -53,6 +63,7 @@ def initialize_schema() -> None:
 def _record(row) -> dict:
     """将数据库无时区北京时间恢复为 API 可序列化的带时区时间。"""
     result = dict(row._mapping)
+    result["status"] = result["status"].removeprefix("seg_")
     for name in ("created_at", "updated_at"):
         result[name] = result[name].replace(tzinfo=BEIJING)
     return result
@@ -70,7 +81,8 @@ def create(request: dict, output: dict, callback_base_url: str | None = None, ra
     )
     with get_engine().begin() as connection:
         connection.execute(tasks.insert().values(
-            **{**record, "created_at": now.replace(tzinfo=None), "updated_at": now.replace(tzinfo=None)},
+            **{**record, "status": _stored_status("queued", record["data"]),
+               "created_at": now.replace(tzinfo=None), "updated_at": now.replace(tzinfo=None)},
         ))
     add_log(record, "submitted", {"input": record["data"]["raw_request"], "output": {"data": record["task_id"]},
                                   "output_settings": output})
@@ -88,8 +100,8 @@ def pending(exclude: list[str], limit: int) -> list[dict]:
     """读取未完成合成及已落库的待通知终态，共享单进程调度名额。"""
     with get_engine().connect() as connection:
         rows = connection.execute(select(tasks).where(
-            (tasks.c.status.in_(("queued", "processing")) | (
-                tasks.c.status.in_(("succeeded", "failed")) &
+            (tasks.c.status.in_(ACTIVE_STATUSES) | (
+                tasks.c.status.in_(FINISHED_STATUSES) &
                 (tasks.c.data["notification_status"].as_string() == "pending")
                 & (tasks.c.data["notification_next_at"].as_string().is_(None)
                    | (tasks.c.data["notification_next_at"].as_string() <= datetime.now(UTC).isoformat()))
@@ -108,8 +120,8 @@ def advance(record: dict, stage: str, *, status: str = "processing", **data) -> 
     with get_engine().begin() as connection:
         changed = connection.execute(tasks.update().where(
             tasks.c.task_id == record["task_id"], tasks.c.version == record["version"],
-            tasks.c.status.in_(("queued", "processing")),
-        ).values(**values))
+            tasks.c.status.in_(ACTIVE_STATUSES),
+        ).values(**{**values, "status": _stored_status(status, values["data"])}))
         if changed.rowcount != 1:
             return None
     add_log({**record, **values}, "task_finished" if status in ("succeeded", "failed") else "stage_updated", data)
@@ -130,7 +142,7 @@ def notification_status(record: dict, status: Literal["pending", "sending", "sen
     with get_engine().begin() as connection:
         changed = connection.execute(tasks.update().where(
             tasks.c.task_id == record["task_id"], tasks.c.version == record["version"],
-            tasks.c.status.in_(("succeeded", "failed")),
+            tasks.c.status.in_(FINISHED_STATUSES),
             tasks.c.data["notification_status"].as_string() == expected,
         ).values(**values))
         if changed.rowcount != 1:

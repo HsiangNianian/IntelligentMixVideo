@@ -17,7 +17,7 @@ interface SectionProps {
   onRefresh: () => void;
   onCreate: () => void;
   searching: boolean;
-  editing?: { id: string | null; dirty: boolean } | null;
+  editing?: { id: string | null; dirty: boolean; pendingCovers?: ReadonlyMap<string, string> } | null;
   onOpen: (template: TemplateSummary) => void;
   onDelete: (template: TemplateSummary) => void;
   onCopyId: (template: TemplateSummary) => void;
@@ -55,6 +55,7 @@ export function TemplateSection({ state, templates, searching, error, onRefresh,
         {templates.length === 0 ? <p className="py-12 text-center text-sm text-muted-foreground">没有找到匹配的模板，请换个名称试试。</p> : <div className={templateGrid}>
           {templates.map((template) => <div key={template.template_id} className="min-w-0">
             <TemplateCard template={template} editing={template.template_id === editing?.id} dirty={editing?.dirty ?? false}
+              updatingCover={editing?.pendingCovers?.get(template.template_id) === (template.cover?.revision ?? template.template_id)}
               onOpen={() => onOpen(template)} onDelete={() => onDelete(template)} onCopyId={() => onCopyId(template)} />
             <h4 title={template.name} className="mt-3 truncate text-sm">{template.name}</h4>
             <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{template.description || "暂无模板说明"}</p>
