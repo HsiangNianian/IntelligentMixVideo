@@ -1,6 +1,9 @@
 """分段混剪的 HTTP 契约、分组裁剪、音画同步和恢复。运行 uv run --locked pytest tests/test_video_composition_segmented.py。"""
 
 import json
+from functools import partial
+import shutil
+import subprocess
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -11,6 +14,7 @@ from server.segmentation import segment, segmentation
 from server.template.schema import TemplateSave
 from server.template.store import get_template, save_template
 from server.video_composition import media, segmented, service, store
+from server.video_composition.errors import CompositionError
 from .conftest import template_track
 from .test_video_composition import finished, upstreams
 
@@ -41,7 +45,8 @@ def body(composition_case):
 def sources(upstreams, monkeypatch):
     """只替换媒体和模型，保留真实切片与字幕时间、数据库事务、IMS 请求构建和通知调度。"""
     monkeypatch.delenv("SEGMENT_MATCH_BASE_URL")
-    durations = {"start.wav": "1.123", "red.wav": "2.341", "blue.wav": "2.012", "end.wav": "1.500"}
+    durations = {"start.wav": "1.123", "red.wav": "2.341", "blue.wav": "2.012", "end.wav": "1.500",
+                 "image.wav": "1.001", "pair.wav": "2.133"}
     video_lengths = {"start.mp4": 2, "red.mp4?token=a%2Fb": 5, "blue.mp4": 0.784, "extra.mp4": 8, "end.mp4": 2}
 
     async def probe(url, timeout, *options):
@@ -50,7 +55,7 @@ def sources(upstreams, monkeypatch):
         assert options[:2] == ("-select_streams", "a:0")
         return {"streams": [{"duration": durations[url.removeprefix(URL)]}], "format": {"duration": "100"}}
 
-    async def video(url, timeout):
+    async def video(url, timeout, *, use_ticks=False):
         """多余的备用素材未登记，若越组探测会失败。"""
         return video_lengths[url.removeprefix(URL)]
 
@@ -126,6 +131,80 @@ def test_segmented_composition(upstreams, sources, client, body, animated, monke
     assert [(s["keyword"], s["level"]) for s in segments] == [("", 1), ("红色", 2), ("蓝色", 2), ("", 1)]
 
 
+@pytest.mark.parametrize("image", [True, False])
+def test_segmented_precise_coverage(sources, client, body, image):
+    """整毫秒图片和两段 30 fps 各 32 帧的视频均能铺满本组，不逐素材丢弃不足一毫秒的尾数。"""
+    group = body["subdivisions"][0]
+    if image:
+        group.update(subdivisionAudioUrl=URL + "image.wav",
+                     materials=[{"type": "image", "materialUrl": URL + "still.jpg", "duration": 1.001}])
+    else:
+        sources["32frames.mp4"] = 1.066667
+        group.update(subdivisionAudioUrl=URL + "pair.wav", materials=[{"materialUrl": URL + "32frames.mp4"}] * 2)
+    response = client.post(BASE + "/segmented", json=body)
+    assert response.status_code == 200
+    task_id = response.json()["data"]
+    result = finished(client, task_id)
+    assert result["status"] == "succeeded", result
+    timeline = store.get(task_id)["data"]["timeline"]
+    clips = timeline["VideoTracks"][0]["VideoTrackClips"]
+    voices = timeline["AudioTracks"][0]["AudioTrackClips"]
+    assert clips[2 if image else 3]["TimelineIn"] == voices[2]["TimelineIn"] == (2.124 if image else 3.256)
+    if not image:
+        assert clips[1]["TimelineOut"] == clips[2]["TimelineIn"] == 2.189667
+        assert clips[2]["Out"] == pytest.approx(1.066333)
+
+
+@pytest.mark.anyio
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="需要 FFmpeg 和 FFprobe")
+async def test_exact_frame_durations_do_not_consume_backup(tmp_path, monkeypatch):
+    """三个 31 帧镜头恰好覆盖 3.1 秒。逐镜取六位秒数会少一微秒，导致错误读取备用素材。"""
+    path = tmp_path / "31frames.mp4"
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=s=64x64:r=30",
+        "-frames:v", "31", "-c:v", "mpeg4", str(path),
+    ], check=True, timeout=10)
+    monkeypatch.setattr(media, "ffprobe_json", partial(media.ffprobe_json, remote=False))
+    monkeypatch.setattr(segmented, "audio_duration_ms", AsyncMock(side_effect=[1000, 3100, 1000]))
+    video = {"type": "video", "material_url": str(path)}
+    groups = [{"audio": "voice", "materials": [video] * count} for count in (1, 3, 1)]
+    groups[1]["materials"].append({"type": "video", "material_url": str(tmp_path / "unused.mp4")})
+    plan = await segmented.plan_groups(groups, 5, 30)
+    assert plan["material_durations"] == [1, 1.033333, 1.033334, 1.033333, 1]
+
+
+@pytest.mark.anyio
+@pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="需要 FFmpeg 和 FFprobe")
+async def test_real_narration_uses_first_audio_track(tmp_path, monkeypatch):
+    """真实双音轨 MKA 的容器跟随较长的第二轨，配音仍只取首轨 DURATION。"""
+    path = tmp_path / "two.mka"
+    subprocess.run([
+        "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono:d=1.001",
+        "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono:d=2.133", "-map", "0:a", "-map", "1:a",
+        "-c:a", "pcm_s16le", str(path),
+    ], check=True, timeout=10)
+    monkeypatch.setattr(media, "ffprobe_json", partial(media.ffprobe_json, remote=False))
+    assert await segmented.audio_duration_ms(str(path), 5) == 1001
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("stream,count,expected", [
+    ({"start_time": "1.5", "tags": {"DURATION-eng": "00:00:02.501900000"}}, 2, 1001),
+    ({"duration": "N/A"}, 1, 2133),
+    ({"duration": "N/A"}, 2, None),
+])
+async def test_narration_duration_fallback(monkeypatch, stream, count, expected):
+    """标签扣除轨道偏移，只有确认文件仅含这条音轨时才能用容器时长。"""
+    probe = {"streams": [stream], "format": {"nb_streams": count, "duration": "2.133"}}
+    monkeypatch.setattr(media, "ffprobe_json", AsyncMock(return_value=probe))
+    if expected is None:
+        with pytest.raises(CompositionError) as error:
+            await segmented.audio_duration_ms(URL + "voice.mka", 5)
+        assert error.value.error["code"] == "audio_probe_failed"
+    else:
+        assert await segmented.audio_duration_ms(URL + "voice.mka", 5) == expected
+
+
 def test_segmented_frame_rounding_without_callback(upstreams, sources, client, body):
     """无回调时也能查询成片，头部少一毫秒时音画共同调整，组内缺口仍使用本组备用。"""
     del body["callbackUrl"]
@@ -147,12 +226,12 @@ def test_segmented_frame_rounding_without_callback(upstreams, sources, client, b
 
 @pytest.mark.parametrize("failure", ["coverage", "audio", "ending"])
 def test_segmented_bad_media_stops_before_render(upstreams, sources, client, body, failure, monkeypatch):
-    """组内不足不能借下一组，片尾明显短于配音不能截掉口播，缺音轨不能用标注秒数替代。"""
+    """组内不足不能借下一组，片尾恰好短一帧不能截掉口播，缺音轨不能用标注秒数替代。"""
     if failure == "coverage":
         sources["red.mp4?token=a%2Fb"] = 1
         body["subdivisions"][0]["materials"].pop()
     elif failure == "ending":
-        sources["end.mp4"] = 1.37
+        sources["end.mp4"] = 44 / 30  # 1.5 秒配音对应 45 帧。
     else:
         monkeypatch.setattr(media, "ffprobe_json", AsyncMock(return_value={"streams": [], "format": {"duration": 5}}))
     response = client.post(BASE + "/segmented", json=body)
@@ -175,6 +254,8 @@ def test_segmented_bad_media_stops_before_render(upstreams, sources, client, bod
 @pytest.mark.parametrize("bad", [
     {"subdivisions": []}, {"openAudio": "file:///private/test.wav"}, {"materialEditType": 1},
     {"endVideo": ""}, {"copy": "不匹配"}, {"styleId": "a" * 24},
+    {"copy": "看一看一看", "subdivisions": [{"subdivisionCopy": "看一看", "subdivisionAudioUrl": URL + "one.wav",
+                                       "materials": [{"materialUrl": URL + "one.mp4"}]}]},
     {"subdivisions": [{"subdivisionCopy": "商品", "subdivisionAudioUrl": URL + "one.wav", "materials": []}]},
 ])
 def test_invalid_group_request_does_not_queue(client, body, bad, template_db):

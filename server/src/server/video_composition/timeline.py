@@ -200,7 +200,8 @@ def build_timeline(
         if len(durations) > len(request.materials):
             raise ValueError("素材时长与请求数量不一致")
         for material, seconds in zip(request.materials, durations):
-            end = min(duration, round(cursor + seconds, 3) if grouped else cursor + seconds)
+            # 分段组内切镜保留微秒，组尾自然落在配音的整毫秒边界。
+            end = min(duration, round(cursor + seconds, 6) if grouped else cursor + seconds)
             if abs(end - duration) < 1e-8:
                 end = duration
             clips.append(video(material.file_url, material.type, cursor, end, 0))

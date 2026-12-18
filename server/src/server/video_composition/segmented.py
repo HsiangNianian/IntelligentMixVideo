@@ -55,13 +55,14 @@ class SegmentedRequest(APIModel):
         """旧包用完整文案中唯一的连续中段定位头尾；无法定位时要求调用方明确提供。"""
         middle = "".join(group.subdivision_copy for group in self.subdivisions)
         if self.copy_text and (self.opening_copy is None or self.ending_copy is None):
-            if self.copy_text.count(middle) != 1:
+            # count 只统计不重叠的匹配，重复短语也可能有两个不同的起点。
+            start = self.copy_text.find(middle)
+            if start < 0 or start != self.copy_text.rfind(middle):
                 raise ValueError("无法从 copy 确定头尾文案，请提供 openingCopy 和 endingCopy")
-            opening, _, ending = self.copy_text.partition(middle)
             if self.opening_copy is None:
-                self.opening_copy = opening
+                self.opening_copy = self.copy_text[:start]
             if self.ending_copy is None:
-                self.ending_copy = ending
+                self.ending_copy = self.copy_text[start + len(middle):]
         if len(self.script()) > 20000:
             raise ValueError("合并文案超过 20000 字符")
         return self
@@ -110,14 +111,14 @@ def static_template(template: Template) -> Template:
 
 
 async def audio_duration_ms(url: str, timeout: float) -> int:
-    """确认配音有音频流，优先读首轨时长，缺失时使用音频文件总长。"""
+    """按首条音轨确定配音毫秒数，不能让较长的其他轨道推迟下一段。"""
     try:
         result = await media.ffprobe_json(url, timeout, "-select_streams", "a:0", "-show_entries",
-                                          "stream=duration:format=duration")
-        duration = result["streams"][0].get("duration")
-        if duration in (None, "N/A"):
-            duration = result["format"]["duration"]
-        milliseconds = floor(float(duration) * 1000 + 1e-7)
+                                          "stream=duration,start_time:stream_tags:format=nb_streams,duration")
+        container = result.get("format", {})
+        fallback = container.get("duration") if container.get("nb_streams") == 1 else None
+        duration = media.stream_duration(result["streams"][0], "音频", single_stream_duration=fallback)
+        milliseconds = floor(duration * 1000 + 1e-7)
         if milliseconds <= 0:
             raise ValueError("配音不足一毫秒")
         return milliseconds
@@ -126,34 +127,35 @@ async def audio_duration_ms(url: str, timeout: float) -> int:
 
 
 async def plan_groups(groups: list[dict], timeout: float, fps: int) -> dict:
-    """用整数毫秒独立铺满每组，够长即停。相同视频只探测一次，每次出镜从源零点开始。"""
+    """配音确定整毫秒组界，组内累计后再取微秒切点，避免逐镜截断。相同视频只探测一次。"""
     materials, durations, narration = [], [], []
-    video_ms = {}
+    video_seconds = {}
     for index, group in enumerate(groups):
-        target = await audio_duration_ms(group["audio"], timeout)
-        remaining = target
+        target_ms = await audio_duration_ms(group["audio"], timeout)
+        elapsed = 0.0
+        cursor_us = 0
         for item in group["materials"]:
             url = item["material_url"]
             if item["type"] == "image":
-                available = floor((item["duration"] or 3) * 1000)
+                seconds = item["duration"] or 3
             else:
-                if url not in video_ms:
-                    video_ms[url] = floor(await media.video_duration(url, timeout) * 1000 + 1e-7)
-                available = video_ms[url]
-            if available <= 0:
+                if url not in video_seconds:
+                    video_seconds[url] = await media.video_duration(url, timeout, use_ticks=True)
+                seconds = video_seconds[url]
+            if seconds < 0.001:
                 raise CompositionError("material_probe_failed", "分段画面不足一毫秒", "assembling")
-            used = min(available, remaining)
+            # 片头和片尾各只有一条视频。先按实际缺口判断一帧容差，再将音画一起裁到整毫秒。
+            if index in (0, len(groups) - 1) and 0 < round((target_ms / 1000 - seconds) * fps, 8) < 1:
+                target_ms = floor(seconds * 1000 + 1e-7)
+            elapsed += seconds
+            end_us = round(min(elapsed, target_ms / 1000) * 1_000_000)
             materials.append({"fileUrl": url, "type": item["type"]})
-            durations.append(used / 1000)
-            remaining -= used
-            if remaining == 0:
+            durations.append((end_us - cursor_us) / 1_000_000)
+            cursor_us = end_us
+            if cursor_us == target_ms * 1000:
                 break
-        if remaining:
-            # 数字人视频按帧结束，允许头尾少于一帧的舍入差；更大缺口不能静默截掉口播。
-            if index in (0, len(groups) - 1) and remaining * fps < 1000:
-                target -= remaining
-            else:
-                label = "片头" if index == 0 else "片尾" if index == len(groups) - 1 else f"中段第 {index} 组"
-                raise CompositionError("materials_duration_insufficient", f"{label}画面不足以覆盖配音", "assembling")
-        narration.append({"url": group["audio"], "duration_ms": target})
+        if cursor_us < target_ms * 1000:
+            label = "片头" if index == 0 else "片尾" if index == len(groups) - 1 else f"中段第 {index} 组"
+            raise CompositionError("materials_duration_insufficient", f"{label}画面不足以覆盖配音", "assembling")
+        narration.append({"url": group["audio"], "duration_ms": target_ms})
     return {"materials": materials, "material_durations": durations, "narration": narration}

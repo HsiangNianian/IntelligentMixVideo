@@ -426,6 +426,20 @@ def test_transition_list_uses_the_same_selection_for_remotion(composition_case, 
     assert remotion.plan(data, 120, timeline=timeline, transition_seed="mixed-task").instances == layered.instances
 
 
+def test_segmented_without_title_skips_english_title_effect(composition_case):
+    """TC 未传标题时，英文标题字效无译文也应跳过，其余字幕照常渲染。"""
+    data = case(composition_case)
+    data["request"] = {"compositionMode": "segmented", "styleId": data["request"]["styleId"],
+                       "text": data["request"]["text"]}
+    data["template"] = composition_case["template"]
+    title = next(track for track in data["template"]["tracks"] if track["target"] == "title")
+    data["template"]["tracks"].append({**title, "id": "title-en", "language": "en"})
+    placements = data["remotion"]["placements"]
+    placements.insert(0, {**placements[0], "id": "effect-en", "language": "en", "text_target": "title", "editor": {}})
+    overlay = remotion.plan(data, 120)
+    assert [item["config"]["layer"]["text"] for item in overlay.instances] == ["甲乙丙丁", "戊己庚辛"]
+
+
 def test_no_content_and_historical_task_skip_rendering(composition_case):
     """空标题、无字幕和旧任务均不回退示例，且不读取最新绑定。"""
     data = case(composition_case, "title")

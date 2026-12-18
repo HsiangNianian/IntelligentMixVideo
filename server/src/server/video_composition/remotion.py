@@ -298,19 +298,21 @@ def plan(data: dict, max_seconds: float, *, timeline: dict | None = None, transi
                         contents.append(([item[0] for item in shown], [item[1] for item in shown], [item[2] for item in shown],
                                          shown[0][2], shown[-1][3], "", ""))
         elif target == "title":
+            if not request.title or not request.title.strip():
+                continue
             # 多行字效按标题里的换行分行（空行忽略，多出的并入最后一行），所有行同时出现；没有换行时整段放在第一行，
             # 其余行没有文字、不显示。英文固定单行：换行按空格合并，整段显示在上栏。
             title = data.get("segmentation", {}).get("title_en") if language == "en" else request.title
             keyword = data.get("segmentation", {}).get("title_keyword_en", "") if language == "en" else title_keyword
-            if language == "en" and request.title and request.title.strip() and not (title and title.strip()):
+            if language == "en" and not (title and title.strip()):
                 raise ContentError("缺少英文标题译文")
             if bilingual_text:
                 # 双语字效的标题同样上下两栏：上栏中文标题，下栏它的英文译文，换行按空格合并到各自一行。
                 english = data.get("segmentation", {}).get("title_en")
-                if request.title and request.title.strip() and not (english and english.strip()):
+                if not (english and english.strip()):
                     raise ContentError("缺少英文标题译文")
-                texts = [part.strip() for part in (title or "").split("\n") if part.strip()]
-                translations = [part.strip() for part in (english or "").split("\n") if part.strip()]
+                texts = [part.strip() for part in title.split("\n") if part.strip()]
+                translations = [part.strip() for part in english.split("\n") if part.strip()]
                 if rows > 1 and len(texts) != len(translations):
                     raise ContentError("双栏双语标题的中英文分行必须一一对应")
                 if len(texts) > rows:
@@ -318,11 +320,11 @@ def plan(data: dict, max_seconds: float, *, timeline: dict | None = None, transi
                 if len(translations) > rows:
                     translations = translations[:rows - 1] + [" ".join(translations[rows - 1:])]
                 contents = [(texts, [keyword], [start] * len(texts), start, start + length_seconds,
-                             "\n".join(translations), "")] if request.title and request.title.strip() else []
+                             "\n".join(translations), "")]
             else:
-                parts = [part for part in title.split("\n") if part.strip()] if rows > 1 and title else []
+                parts = [part for part in title.split("\n") if part.strip()] if rows > 1 else []
                 texts = parts[:rows - 1] + [" ".join(parts[rows - 1:])] if len(parts) > rows else parts or [title.replace("\n", " ") if single_row else title]
-                contents = [(texts, [keyword], [start] * len(texts), start, start + length_seconds, "", "")] if request.title and request.title.strip() else []
+                contents = [(texts, [keyword], [start] * len(texts), start, start + length_seconds, "", "")]
         else:
             if sprite.kind == pb.SPRITE_KIND_TEXT or roles(schema)["text"]:
                 raise ContentError("文字资产必须选择标题或字幕，不能作为装饰渲染示例文案")
