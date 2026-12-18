@@ -8,6 +8,12 @@ import {
   buildOverlayCompositionPayload,
   buildWebRenderOptions,
 } from "@/features/client_overlay/overlayConfig";
+import {
+  SANDBOX_CSP,
+  buildTrackSandboxHtml,
+  loadCloudTemplateBundle,
+  parsePreviewBundle,
+} from "@/features/client_overlay/cloudSpriteLoader";
 import { createComposition } from "@/features/video_composition/api";
 import HomePage from "@/pages/HomePage";
 import { fetchMock } from "./setup";
@@ -113,4 +119,51 @@ test("主导航切换至端侧叠加工作区", async () => {
   await waitFor(() => expect(screen.getByText("端侧透明叠加与云端协同合成")).toBeTruthy());
   expect(screen.getByRole("button", { name: "3 Mbps (推荐·高清描边)" })).toBeTruthy();
   expect(screen.getByRole("button", { name: "提交云端 IMS 叠加" })).toBeTruthy();
+});
+
+// 场景：预览包解析绝不在宿主页面执行恶意脚本，沙箱 HTML 强制无同源 CSP 且忽略跨源字体拉取。
+test("预览包解析不执行脚本且沙箱文档强制隔离 CSP 与同源字体校验", async () => {
+  const markerKey = "__imv_untrusted_bundle_executed__";
+  const fakePreviewHtml = [
+    '<!doctype html><html><body><div id="root"></div>',
+    '<script type="application/json" id="imv-preview-host">{"config":{"fontFamily":"TestFont","text":"你好"}}</script>',
+    '<script type="application/json" id="imv-preview-fonts">[{"family":"TestFont","weight":"400","url":"https://evil.example.com/font.woff2"}]</script>',
+    `<script>/* imv-preview-protocol 3 */ (() => { globalThis.${markerKey} = true; var init={composition:{width:1080,height:1920,fps:30,duration_in_frames:90}}; function App(){ return (0,j.jsx)(P,{ref:r,component:C,inputProps:{}}); } function mount(){ (0,d.createRoot)(document.getElementById("root")).render((0,j.jsx)(App,{})); } mount(); })();</script>`,
+    "</body></html>",
+  ].join("");
+
+  const parsed = parsePreviewBundle(fakePreviewHtml);
+  expect((globalThis as Record<string, unknown>)[markerKey]).toBeUndefined();
+  expect(parsed.composition).toEqual({ width: 1080, height: 1920, fps: 30, duration_in_frames: 90 });
+
+  const requestedUrls: string[] = [];
+  fetchMock.mockImplementation((async (url) => {
+    const href = String(url);
+    requestedUrls.push(href);
+    if (href.endsWith("/template/tpl-1")) {
+      return Response.json({
+        template: {
+          name: "测试模板",
+          tracks: {
+            tracks: [{ id: "t1", target: "remotion", spriteId: "sp-1", start: 0, duration: 5 }],
+          },
+        },
+      });
+    }
+    if (href.endsWith("/api/sprites/sp-1/preview")) {
+      return new Response(fakePreviewHtml, { status: 200, headers: { "content-type": "text/html" } });
+    }
+    throw new Error(`unexpected fetch: ${href}`);
+  }) as typeof fetch);
+
+  const logs: string[] = [];
+  const bundle = await loadCloudTemplateBundle("https://api.example.com", "tpl-1", (line) => logs.push(line));
+  expect((globalThis as Record<string, unknown>)[markerKey]).toBeUndefined();
+  expect(requestedUrls).not.toContain("https://evil.example.com/font.woff2");
+  expect(logs.some((line) => line.includes("已忽略跨源字体地址"))).toBe(true);
+
+  const html = buildTrackSandboxHtml(bundle.tracks[0], "chan-1", 150, true);
+  expect(html).toContain(`content="${SANDBOX_CSP}"`);
+  expect(html).toContain("connect-src 'none'");
+  expect(html).not.toContain("allow-same-origin");
 });

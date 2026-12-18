@@ -1,5 +1,5 @@
-/** 对接云端 /template 与 /api/sprites/{id}/preview，将真实云端 Remotion 轨道挂入同文档 DOM 供端侧透明渲染。 */
-import { useEffect, useLayoutEffect, useRef } from "react";
+/** 对接云端 /template 与 /api/sprites/{id}/preview，在无同源权限的 sandbox iframe 中隔离执行预览包，仅回传纯像素 ImageBitmap 供端侧透明渲染。 */
+import { useEffect, useMemo, useRef } from "react";
 import {
   AbsoluteFill,
   continueRender,
@@ -38,19 +38,18 @@ interface RawRemotionTrack {
   };
 }
 
-interface SpriteRuntime {
-  createRoot: (container: HTMLElement) => {
-    render: (element: unknown) => void;
-    unmount: () => void;
-  };
-  jsx: (type: unknown, props: Record<string, unknown>) => unknown;
-  Player: unknown;
-  Comp: unknown;
+interface PreviewFontEntry {
+  family?: string;
+  weight?: string;
+  descriptors?: { weight?: string; style?: string };
+  url?: string;
 }
 
-interface PlayerHandle {
-  seekTo: (frame: number) => void;
-  pause: () => void;
+export interface InlinedFontAsset {
+  family: string;
+  weight: string;
+  style: string;
+  dataUrl: string;
 }
 
 export interface LoadedCloudTrack {
@@ -65,7 +64,9 @@ export interface LoadedCloudTrack {
   nativeDurationInFrames: number;
   values: Record<string, unknown>;
   transform: Record<string, number>;
-  runtime: SpriteRuntime;
+  hostRaw: string;
+  patchedBundleJs: string;
+  fonts: InlinedFontAsset[];
 }
 
 export interface LoadedCloudTemplate {
@@ -83,6 +84,22 @@ export interface CloudTemplateStageProps extends Record<string, unknown> {
   transparentBg: boolean;
 }
 
+/** 沙箱隔离策略：禁用同源、网络访问与表单提交，仅允许内联脚本与 data/blob 媒体和字体。 */
+export const SANDBOX_CSP =
+  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none';";
+
+const FRAME_TIMEOUT_MS = 10_000;
+const READY_TIMEOUT_MS = 15_000;
+
+/** 将任意 JSON 安全嵌入 HTML <script> 标签，转义尖括号与换行分隔符防止闭合标签注入。 */
+function safeJsonForScript(value: unknown): string {
+  return JSON.stringify(value)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
 /** 合并云端模板的轨道覆盖参数到 Sprite 默认配置。 */
 function mergeValues(
   defaults: Record<string, unknown>,
@@ -98,12 +115,23 @@ function mergeValues(
   return next;
 }
 
-/** 从预打包的 /api/sprites/{id}/preview HTML 中提取同文档可挂载的 Sprite 运行时。 */
-function extractSpriteFromPreviewHtml(html: string): {
-  runtime: SpriteRuntime;
+/** 将二进制字体字节编码为 data: URL，便于在 connect-src 'none' 沙箱与 SVG foreignObject 中离线绘制。 */
+function bytesToDataUrl(bytes: Uint8Array, mimeType: string): string {
+  let binary = "";
+  const chunkSize = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return `data:${mimeType};base64,${btoa(binary)}`;
+}
+
+/** 仅解析预览 HTML 中的静态元数据与脚本源码文本，绝不在宿主页面上下文编译或执行任何脚本。 */
+export function parsePreviewBundle(html: string): {
+  hostRaw: string;
   config: Record<string, unknown>;
   composition: { width: number; height: number; fps: number; duration_in_frames: number };
-  fonts: { family?: string; weight?: string; descriptors?: { weight?: string; style?: string }; url?: string }[];
+  fonts: PreviewFontEntry[];
+  patchedBundleJs: string;
 } {
   const hostMatch = html.match(/<script[^>]*id="imv-preview-host"[^>]*>([\s\S]*?)<\/script>/);
   const fontsMatch = html.match(/<script[^>]*id="imv-preview-fonts"[^>]*>([\s\S]*?)<\/script>/);
@@ -114,14 +142,7 @@ function extractSpriteFromPreviewHtml(html: string): {
 
   const hostRaw = hostMatch ? hostMatch[1] : "null";
   const hostJson = JSON.parse(hostRaw) as { config?: Record<string, unknown> } | null;
-  const fonts = fontsMatch
-    ? (JSON.parse(fontsMatch[1]) as {
-        family?: string;
-        weight?: string;
-        descriptors?: { weight?: string; style?: string };
-        url?: string;
-      }[])
-    : [];
+  const fonts = fontsMatch ? (JSON.parse(fontsMatch[1]) as PreviewFontEntry[]) : [];
 
   const jsCode = scriptMatch[1].split("/*! Bundled license")[0].trim();
   const rootMatch = jsCode.match(
@@ -150,69 +171,194 @@ function extractSpriteFromPreviewHtml(html: string): {
   if (!tailRegex.test(jsCode)) {
     throw new Error("无法定位 Sprite 预览脚本的启动尾段");
   }
-  const patched = jsCode.replace(
+  const patchedBundleJs = jsCode.replace(
     tailRegex,
     `return { createRoot: ${createRootNs}.createRoot, jsx: ${jsxNs}.jsx, Player: ${playerVar}, Comp: ${compVar} }; })()`,
   );
 
-  // 临时挂载 imv-preview-host 供脚本初始化读取精确的 box 与 config，随后立即清理。
-  const prev = document.getElementById("imv-preview-host");
-  const tempScript = document.createElement("script");
-  tempScript.type = "application/json";
-  tempScript.id = "imv-preview-host";
-  tempScript.textContent = hostRaw;
-  if (prev) prev.remove();
-  document.body.appendChild(tempScript);
-  try {
-    const factory = new Function(`return (\n${patched}\n);`) as () => SpriteRuntime;
-    return {
-      runtime: factory(),
-      config: hostJson?.config ?? {},
-      composition,
-      fonts: Array.isArray(fonts) ? fonts : [],
-    };
-  } finally {
-    tempScript.remove();
-    if (prev) document.body.appendChild(prev);
-  }
+  return {
+    hostRaw,
+    config: hostJson?.config ?? {},
+    composition,
+    fonts: Array.isArray(fonts) ? fonts : [],
+    patchedBundleJs,
+  };
 }
 
-/** 仅按需加载当前模板配置实际引用到的云端字体，超时或失败自动回退系统字体。 */
-async function loadReferencedFonts(
+/** 仅按需从当前配置服务同源读取模板实际引用的云端字体，转为 data URL 注入沙箱，拒绝跨源字体拉取。 */
+async function fetchInlinedFonts(
   baseUrl: string,
   values: Record<string, unknown>,
-  fonts: { family?: string; weight?: string; descriptors?: { weight?: string; style?: string }; url?: string }[],
+  fonts: PreviewFontEntry[],
   log: (line: string) => void,
-) {
+): Promise<InlinedFontAsset[]> {
+  const allowedOrigin = new URL(baseUrl).origin;
   const needed = new Set<string>();
   for (const [key, val] of Object.entries(values)) {
     if (typeof val === "string" && /font/i.test(key) && val.trim()) needed.add(val.trim());
   }
   const matched = fonts.filter((item) => item.family && item.url && needed.has(item.family));
+  const results: InlinedFontAsset[] = [];
+
   await Promise.all(
     matched.map(async (item) => {
       const family = item.family!;
-      const url = new URL(item.url!, baseUrl).href;
+      const resolved = new URL(item.url!, baseUrl);
+      if (resolved.origin !== allowedOrigin) {
+        log(`已忽略跨源字体地址: ${family}`);
+        return;
+      }
       const weight = item.descriptors?.weight ?? item.weight ?? "400";
       const style = item.descriptors?.style ?? "normal";
-      let timer: number | undefined;
+      const controller = new AbortController();
+      const timer = window.setTimeout(() => controller.abort(), 10_000);
       try {
-        const face = new FontFace(family, `url("${url}")`, { weight, style });
-        const loaded = await Promise.race([
-          face.load(),
-          new Promise<never>((_, reject) => {
-            timer = window.setTimeout(() => reject(new Error("字体加载超时")), 10_000);
-          }),
-        ]);
-        document.fonts.add(loaded);
-        log(`云端字体加载成功: ${family} (${weight})`);
+        const res = await fetch(resolved.href, { signal: controller.signal });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const buffer = await res.arrayBuffer();
+        const mimeType = res.headers.get("content-type")?.split(";")[0]?.trim() || "font/woff2";
+        results.push({ family, weight, style, dataUrl: bytesToDataUrl(new Uint8Array(buffer), mimeType) });
+        log(`云端字体已内联到沙箱: ${family} (${weight})`);
       } catch (error) {
-        log(`云端字体 ${family} 未加载，回退系统字体: ${error instanceof Error ? error.message : String(error)}`);
+        log(`云端字体 ${family} 加载失败，回退系统字体: ${error instanceof Error ? error.message : String(error)}`);
       } finally {
-        if (timer !== undefined) window.clearTimeout(timer);
+        window.clearTimeout(timer);
       }
     }),
   );
+  return results;
+}
+
+/** 构造在无同源权限 `<iframe sandbox="allow-scripts">` 中运行的隔离文档：执行预览包并按指令回传纯像素 ImageBitmap。 */
+export function buildTrackSandboxHtml(
+  track: LoadedCloudTrack,
+  channel: string,
+  durationInFrames: number,
+  loopToFill: boolean,
+): string {
+  const fontCss = track.fonts
+    .map((font) => {
+      const safeWeight = /^[0-9a-zA-Z\s-]+$/.test(font.weight) ? font.weight : "400";
+      const safeStyle = /^(normal|italic|oblique)$/i.test(font.style) ? font.style : "normal";
+      return `@font-face{font-family:${JSON.stringify(font.family)};src:url(${JSON.stringify(font.dataUrl)});font-weight:${safeWeight};font-style:${safeStyle};}`;
+    })
+    .join("\n")
+    .replace(/<\/style/gi, "<\\/style");
+
+  const config = {
+    channel,
+    width: track.width,
+    height: track.height,
+    fps: track.fps,
+    nativeDurationInFrames: track.nativeDurationInFrames,
+    durationInFrames,
+    loopToFill,
+    values: track.values,
+    transform: track.transform,
+    fonts: track.fonts,
+  };
+
+  // 转义 </script 避免预览包文本提前闭合外层 <script> 标签；hostRaw 经规范 JSON 序列化后再嵌入。
+  const escapedBundle = track.patchedBundleJs.replace(/<\/script/gi, "<\\/script");
+  const escapedHostRaw = safeJsonForScript(JSON.parse(track.hostRaw));
+
+  return [
+    "<!doctype html>",
+    '<html lang="zh-CN"><head><meta charset="utf-8">',
+    `<meta http-equiv="Content-Security-Policy" content="${SANDBOX_CSP}">`,
+    `<style>html,body,#root{margin:0;padding:0;width:${track.width}px;height:${track.height}px;overflow:hidden;background:transparent;}${fontCss}</style>`,
+    "</head><body>",
+    '<div id="root"></div>',
+    `<script type="application/json" id="imv-preview-host">${escapedHostRaw}</script>`,
+    `<script type="application/json" id="imv-sandbox-config">${safeJsonForScript(config)}</script>`,
+    "<script>",
+    "(() => {",
+    '  const cfg = JSON.parse(document.getElementById("imv-sandbox-config").textContent || "{}");',
+    "  const channel = cfg.channel;",
+    "  let playerHandle = null;",
+    "  let mountedFrames = cfg.loopToFill ? cfg.nativeDurationInFrames : Math.max(cfg.nativeDurationInFrames, cfg.durationInFrames);",
+    "  let root = null;",
+    "  let runtime = null;",
+    "  function post(payload, transfer) { window.parent.postMessage({ ...payload, channel }, '*', transfer || []); }",
+    "  function renderPlayer(targetFrames, initialFrame) {",
+    "    mountedFrames = targetFrames;",
+    "    root.render(runtime.jsx(runtime.Player, {",
+    "      ref: (instance) => { playerHandle = instance; if (instance) { instance.pause(); instance.seekTo(initialFrame); } },",
+    "      component: runtime.Comp,",
+    '      inputProps: { values: cfg.values, transform: cfg.transform, background: "", requestId: 1 },',
+    "      compositionWidth: cfg.width,",
+    "      compositionHeight: cfg.height,",
+    "      durationInFrames: targetFrames,",
+    "      fps: cfg.fps,",
+    "      controls: false, alwaysShowControls: false, loop: false, clickToPlay: false,",
+    "      doubleClickToFullscreen: false, spaceKeyToPlayOrPause: false, allowFullscreen: false, initiallyMuted: true,",
+    '      style: { width: cfg.width + "px", height: cfg.height + "px" },',
+    "    }));",
+    "  }",
+    "  async function rasterizeRoot() {",
+    '    const rootEl = document.getElementById("root");',
+    "    const clone = rootEl.cloneNode(true);",
+    '    clone.setAttribute("xmlns", "http://www.w3.org/1999/xhtml");',
+    "    const styles = Array.from(document.querySelectorAll('style')).map((el) => el.textContent || '').join('\\n');",
+    "    const serialized = new XMLSerializer().serializeToString(clone);",
+    "    const svg = '<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"' + cfg.width + '\" height=\"' + cfg.height + '\">' +",
+    "      (styles ? '<style>' + styles.replace(/&/g, '&amp;').replace(/</g, '&lt;') + '</style>' : '') +",
+    "      '<foreignObject width=\"' + cfg.width + '\" height=\"' + cfg.height + '\">' + serialized + '</foreignObject></svg>';",
+    "    const img = new Image();",
+    '    img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);',
+    "    await img.decode();",
+    '    const canvas = document.createElement("canvas");',
+    "    canvas.width = cfg.width; canvas.height = cfg.height;",
+    '    const ctx = canvas.getContext("2d");',
+    "    ctx.clearRect(0, 0, cfg.width, cfg.height);",
+    "    ctx.drawImage(img, 0, 0, cfg.width, cfg.height);",
+    "    return await createImageBitmap(canvas);",
+    "  }",
+    "  function waitPaint() {",
+    "    return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));",
+    "  }",
+    "  async function init() {",
+    "    try {",
+    "      await Promise.all((cfg.fonts || []).map(async (f) => {",
+    "        try {",
+    '          const face = new FontFace(f.family, "url(" + JSON.stringify(f.dataUrl) + ")", { weight: f.weight, style: f.style });',
+    "          document.fonts.add(await face.load());",
+    "        } catch {}",
+    "      }));",
+    `      runtime = (${escapedBundle});`,
+    '      root = runtime.createRoot(document.getElementById("root"));',
+    "      renderPlayer(mountedFrames, 0);",
+    "      await waitPaint();",
+    '      post({ type: "imv-sandbox-ready" });',
+    "    } catch (err) {",
+    '      post({ type: "imv-sandbox-error", error: String(err) });',
+    "    }",
+    "  }",
+    "  let chain = Promise.resolve();",
+    '  window.addEventListener("message", (event) => {',
+    "    if (event.source !== window.parent || !event.data || event.data.channel !== channel) return;",
+    '    if (event.data.type !== "imv-sandbox-render-frame") return;',
+    "    const { requestId, frame, targetFrames } = event.data;",
+    "    chain = chain.then(async () => {",
+    "      try {",
+    "        if (typeof targetFrames === 'number' && targetFrames > 0 && targetFrames !== mountedFrames) {",
+    "          renderPlayer(targetFrames, frame);",
+    "        } else if (playerHandle) {",
+    "          playerHandle.pause();",
+    "          playerHandle.seekTo(frame);",
+    "        }",
+    "        await waitPaint();",
+    "        const bitmap = await rasterizeRoot();",
+    '        post({ type: "imv-sandbox-frame", requestId, bitmap }, [bitmap]);',
+    "      } catch (err) {",
+    '        post({ type: "imv-sandbox-error", requestId, error: String(err) });',
+    "      }",
+    "    });",
+    "  });",
+    "  void init();",
+    "})();",
+    "</script></body></html>",
+  ].join("\n");
 }
 
 /** 拉取云端模板目录（GET /template）。 */
@@ -223,7 +369,7 @@ export async function fetchCloudTemplateList(baseUrl: string): Promise<CloudTemp
   return Array.isArray(data.templates) ? data.templates : [];
 }
 
-/** 拉取指定云端模板详情并加载其中所有 target=remotion 轨道对应的真实 Sprite。 */
+/** 拉取指定云端模板详情并解析其中所有 target=remotion 轨道对应的预览包数据（不在宿主执行脚本）。 */
 export async function loadCloudTemplateBundle(
   baseUrl: string,
   templateId: string,
@@ -248,22 +394,24 @@ export async function loadCloudTemplateBundle(
     log(`拉取 Remotion Sprite: ${spriteId} (${track.textTarget ?? "layer"})`);
     const previewRes = await fetch(`${baseUrl}/api/sprites/${encodeURIComponent(spriteId)}/preview`);
     if (!previewRes.ok) throw new Error(`拉取 Sprite ${spriteId} 预览失败（HTTP ${previewRes.status}）`);
-    const extracted = extractSpriteFromPreviewHtml(await previewRes.text());
-    const mergedValues = mergeValues(extracted.config, track.editor?.remotion?.parameters ?? []);
-    await loadReferencedFonts(baseUrl, mergedValues, extracted.fonts, log);
+    const parsed = parsePreviewBundle(await previewRes.text());
+    const mergedValues = mergeValues(parsed.config, track.editor?.remotion?.parameters ?? []);
+    const fonts = await fetchInlinedFonts(baseUrl, mergedValues, parsed.fonts, log);
     loadedTracks.push({
       id: track.id,
       spriteId,
       textTarget: track.textTarget ?? "remotion",
       startSeconds: typeof track.start === "number" ? track.start : 0,
       durationSeconds: typeof track.duration === "number" ? track.duration : null,
-      width: extracted.composition.width,
-      height: extracted.composition.height,
-      fps: extracted.composition.fps,
-      nativeDurationInFrames: extracted.composition.duration_in_frames,
+      width: parsed.composition.width,
+      height: parsed.composition.height,
+      fps: parsed.composition.fps,
+      nativeDurationInFrames: parsed.composition.duration_in_frames,
       values: mergedValues,
       transform: track.editor?.remotion?.transform ?? {},
-      runtime: extracted.runtime,
+      hostRaw: parsed.hostRaw,
+      patchedBundleJs: parsed.patchedBundleJs,
+      fonts,
     });
   }
 
@@ -278,90 +426,208 @@ export async function loadCloudTemplateBundle(
   };
 }
 
-/** 单个云端 Sprite 图层：挂载到同文档 DOM，并随外层 Remotion 帧号同步推进内部 Player。 */
+/** 单个云端 Sprite 隔离图层：预览包在无同源权限的 sandbox iframe 中运行，宿主仅接收并绘制纯像素 ImageBitmap。 */
 function CloudSpriteLayer({ track, loopToFill }: { track: LoadedCloudTrack; loopToFill: boolean }) {
   const frame = useCurrentFrame();
   const { fps, durationInFrames } = useVideoConfig();
   const { isRendering } = getRemotionEnvironment();
-  const hostRef = useRef<HTMLDivElement>(null);
-  const playerRef = useRef<PlayerHandle | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const requestSeqRef = useRef(0);
+  const readyRef = useRef(false);
+  const readyWaitersRef = useRef<Array<() => void>>([]);
+  const pendingRef = useRef(
+    new Map<number, { resolve: (bitmap: ImageBitmap) => void; reject: (err: Error) => void }>(),
+  );
+
+  const channel = useMemo(() => crypto.randomUUID(), [track, loopToFill, durationInFrames]);
+  const sandboxHtml = useMemo(
+    () => buildTrackSandboxHtml(track, channel, durationInFrames, loopToFill),
+    [track, channel, durationInFrames, loopToFill],
+  );
 
   const startFrame = Math.max(0, Math.round(track.startSeconds * fps));
   const trackFrames =
     track.durationSeconds !== null && track.durationSeconds > 0
       ? Math.max(1, Math.round(track.durationSeconds * fps))
       : durationInFrames;
-
   const visible = loopToFill ? true : frame >= startFrame && frame < startFrame + trackFrames;
   const targetInnerFrames = Math.max(track.nativeDurationInFrames, Math.min(trackFrames, durationInFrames));
   const localFrame = loopToFill
     ? frame % Math.max(1, track.nativeDurationInFrames)
     : Math.max(0, Math.min(targetInnerFrames - 1, frame - startFrame));
 
-  useLayoutEffect(() => {
-    const container = hostRef.current;
-    if (!container) return;
-    const root = track.runtime.createRoot(container);
-    root.render(
-      track.runtime.jsx(track.runtime.Player, {
-        ref: (instance: PlayerHandle | null) => {
-          playerRef.current = instance;
-          instance?.pause();
-          instance?.seekTo(localFrame);
-        },
-        component: track.runtime.Comp,
-        inputProps: { values: track.values, transform: track.transform, background: "", requestId: 1 },
-        compositionWidth: track.width,
-        compositionHeight: track.height,
-        durationInFrames: loopToFill ? track.nativeDurationInFrames : targetInnerFrames,
-        fps: track.fps,
-        controls: false,
-        alwaysShowControls: false,
-        loop: false,
-        clickToPlay: false,
-        doubleClickToFullscreen: false,
-        spaceKeyToPlayOrPause: false,
-        allowFullscreen: false,
-        initiallyMuted: true,
-        style: { width: "100%", height: "100%" },
-      }),
-    );
+  // 严格校验消息来源为当前沙箱 iframe 且匹配随机通道 ID。
+  useEffect(() => {
+    readyRef.current = false;
+    function onMessage(event: MessageEvent) {
+      const targetWindow = iframeRef.current?.contentWindow;
+      if (!targetWindow || event.source !== targetWindow || event.data?.channel !== channel) return;
+      if (event.data.type === "imv-sandbox-ready") {
+        readyRef.current = true;
+        const waiters = readyWaitersRef.current.splice(0);
+        for (const resolve of waiters) resolve();
+        return;
+      }
+      if (event.data.type === "imv-sandbox-frame" && typeof event.data.requestId === "number") {
+        const entry = pendingRef.current.get(event.data.requestId);
+        if (!entry) {
+          if (event.data.bitmap && typeof event.data.bitmap.close === "function") event.data.bitmap.close();
+          return;
+        }
+        pendingRef.current.delete(event.data.requestId);
+        entry.resolve(event.data.bitmap as ImageBitmap);
+        return;
+      }
+      if (event.data.type === "imv-sandbox-error") {
+        const err = new Error(String(event.data.error ?? "沙箱渲染失败"));
+        if (typeof event.data.requestId === "number") {
+          const entry = pendingRef.current.get(event.data.requestId);
+          if (entry) {
+            pendingRef.current.delete(event.data.requestId);
+            entry.reject(err);
+          }
+        }
+      }
+    }
+    window.addEventListener("message", onMessage);
     return () => {
-      playerRef.current = null;
-      queueMicrotask(() => root.unmount());
+      window.removeEventListener("message", onMessage);
+      readyRef.current = false;
+      readyWaitersRef.current.splice(0);
+      for (const entry of pendingRef.current.values()) entry.reject(new Error("沙箱已卸载"));
+      pendingRef.current.clear();
     };
-  }, [track, loopToFill, targetInnerFrames]);
+  }, [channel]);
 
   useEffect(() => {
-    if (!isRendering) {
-      playerRef.current?.seekTo(localFrame);
+    const canvas = canvasRef.current;
+    const ctx = canvas?.getContext("2d");
+    if (!visible) {
+      if (ctx) ctx.clearRect(0, 0, track.width, track.height);
       return;
     }
-    const handle = delayRender(`sync-sprite-${track.id}-${localFrame}`);
-    let rafId = 0;
+
+    let cancelled = false;
+    const handle = isRendering ? delayRender(`sandbox-sprite-${track.id}-${localFrame}`) : null;
     let settled = false;
-    const done = () => {
-      if (settled) return;
+    const finishRender = () => {
+      if (settled || handle === null) return;
       settled = true;
       continueRender(handle);
     };
-    const sync = () => {
-      playerRef.current?.pause();
-      playerRef.current?.seekTo(localFrame);
-      rafId = requestAnimationFrame(done);
-    };
-    rafId = requestAnimationFrame(sync);
+
+    const requestId = ++requestSeqRef.current;
+    let timer: number | undefined;
+    let readyTimer: number | undefined;
+    let readyWaiter: (() => void) | undefined;
+
+    async function drawFrame() {
+      try {
+        if (!readyRef.current) {
+          await new Promise<void>((resolve, reject) => {
+            readyTimer = window.setTimeout(() => reject(new Error("沙箱初始化超时")), READY_TIMEOUT_MS);
+            readyWaiter = () => {
+              if (readyTimer !== undefined) window.clearTimeout(readyTimer);
+              resolve();
+            };
+            readyWaitersRef.current.push(readyWaiter);
+          });
+        }
+        if (cancelled) return;
+        const targetWindow = iframeRef.current?.contentWindow;
+        if (!targetWindow) return;
+
+        const bitmap = await new Promise<ImageBitmap>((resolve, reject) => {
+          timer = window.setTimeout(() => {
+            pendingRef.current.delete(requestId);
+            reject(new Error("沙箱单帧渲染超时"));
+          }, FRAME_TIMEOUT_MS);
+          pendingRef.current.set(requestId, {
+            resolve: (bmp) => {
+              if (timer !== undefined) window.clearTimeout(timer);
+              resolve(bmp);
+            },
+            reject: (err) => {
+              if (timer !== undefined) window.clearTimeout(timer);
+              reject(err);
+            },
+          });
+          targetWindow.postMessage(
+            {
+              type: "imv-sandbox-render-frame",
+              channel,
+              requestId,
+              frame: localFrame,
+              targetFrames: loopToFill ? track.nativeDurationInFrames : targetInnerFrames,
+            },
+            "*",
+          );
+        });
+        if (cancelled) {
+          bitmap.close();
+          return;
+        }
+        if (ctx) {
+          ctx.clearRect(0, 0, track.width, track.height);
+          ctx.drawImage(bitmap, 0, 0, track.width, track.height);
+        }
+        bitmap.close();
+      } catch {
+        // 单帧失败时不阻塞渲染锁，避免整个合成任务挂死。
+      } finally {
+        finishRender();
+      }
+    }
+
+    void drawFrame();
     return () => {
-      cancelAnimationFrame(rafId);
-      done();
+      cancelled = true;
+      if (timer !== undefined) window.clearTimeout(timer);
+      if (readyTimer !== undefined) window.clearTimeout(readyTimer);
+      if (readyWaiter) {
+        const idx = readyWaitersRef.current.indexOf(readyWaiter);
+        if (idx >= 0) readyWaitersRef.current.splice(idx, 1);
+      }
+      pendingRef.current.delete(requestId);
+      finishRender();
     };
-  }, [frame, localFrame, isRendering, track.id]);
+  }, [frame, localFrame, visible, isRendering, channel, loopToFill, targetInnerFrames, track.id, track.width, track.height, track.nativeDurationInFrames]);
 
   return (
-    <div
-      ref={hostRef}
-      style={{ position: "absolute", inset: 0, visibility: visible ? "visible" : "hidden" }}
-    />
+    <>
+      <iframe
+        ref={iframeRef}
+        title={`隔离预览沙箱：${track.spriteId}`}
+        sandbox="allow-scripts"
+        srcDoc={sandboxHtml}
+        aria-hidden="true"
+        tabIndex={-1}
+        style={{
+          position: "fixed",
+          left: 0,
+          top: 0,
+          width: track.width,
+          height: track.height,
+          border: 0,
+          opacity: 0,
+          zIndex: -1,
+          pointerEvents: "none",
+        }}
+      />
+      <canvas
+        ref={canvasRef}
+        width={track.width}
+        height={track.height}
+        style={{
+          position: "absolute",
+          inset: 0,
+          width: "100%",
+          height: "100%",
+          visibility: visible ? "visible" : "hidden",
+        }}
+      />
+    </>
   );
 }
 
