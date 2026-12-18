@@ -155,7 +155,13 @@ try {
   const ratio = adjusted.height / (adjusted.height + (await inspector.boundingBox()).height);
   await page.setViewportSize({ width: 900, height: 720 });
   await divider.waitFor({ state: "hidden" });
-  assert.ok((await tracks.boundingBox()).y < (await inspector.boundingBox()).y);
+  // 窄屏重排可能跨帧移动整组面板，等素材栏移到底部后在同一帧核对三个区域。
+  await page.waitForFunction(() => {
+    const tracks = document.querySelector(".template-workspace-tracks").getBoundingClientRect();
+    const inspector = document.querySelector(".template-workspace-inspector").getBoundingClientRect();
+    const assets = document.querySelector(".template-workspace-assets").getBoundingClientRect();
+    return tracks.bottom <= inspector.top && inspector.bottom <= assets.top;
+  });
   await page.setViewportSize({ width: 1280, height: 720 });
   await divider.waitFor();
   await tracks.waitFor({ state: "visible" });
