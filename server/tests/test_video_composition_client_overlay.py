@@ -295,3 +295,138 @@ async def test_assemble_reuses_persisted_client_overlay_result(composition_case,
     saved = store.get(record["task_id"])
     assert saved["stage"] == "submitting"
     assert saved["data"]["timeline"]["VideoTracks"][-1]["VideoTrackClips"][0]["MediaURL"] == cached["video_url"]
+
+
+@pytest.mark.anyio
+async def test_client_overlay_rejects_oversized_dimensions_and_duration_before_libvpx_decode(tmp_path, monkeypatch):
+    """异常超大分辨率或超长时长的 WebM 在调用 libvpx 解码前即被拒绝。"""
+    sample = tmp_path / "dummy.webm"
+    sample.write_bytes(b"webm")
+    calls = []
+
+    async def fake_probe(path, timeout, *options):
+        calls.append(options)
+        if "-c:v" in options:
+            raise AssertionError("尺寸或时长超限时不应继续启动 libvpx 解码探测")
+        return {
+            "format": {"format_name": "matroska,webm", "duration": "5.0"},
+            "streams": [{"index": 0, "codec_type": "video", "codec_name": "vp9", "width": 8192, "height": 4320}],
+        }
+
+    monkeypatch.setattr(client_overlay, "_bounded_ffprobe_json", fake_probe)
+    with pytest.raises(CompositionError) as caught:
+        await client_overlay._probe_alpha_stream(sample, 30, fallback_fps=30)
+    assert caught.value.error["code"] == "overlay_invalid"
+    assert len(calls) == 1
+
+    calls.clear()
+
+    async def fake_probe_long(path, timeout, *options):
+        calls.append(options)
+        if "-c:v" in options:
+            raise AssertionError("超长时长不应继续启动 libvpx 解码探测")
+        return {
+            "format": {"format_name": "matroska,webm", "duration": str(client_overlay.MAX_OVERLAY_DURATION_SECONDS + 1)},
+            "streams": [{"index": 0, "codec_type": "video", "codec_name": "vp9", "width": 1080, "height": 1920}],
+        }
+
+    monkeypatch.setattr(client_overlay, "_bounded_ffprobe_json", fake_probe_long)
+    with pytest.raises(CompositionError) as caught_long:
+        await client_overlay._probe_alpha_stream(sample, 30, fallback_fps=30)
+    assert caught_long.value.error["code"] == "overlay_invalid"
+    assert len(calls) == 1
+
+
+def test_preflight_requires_libvpx_decoders_for_overlay_url(monkeypatch):
+    """携带 overlayUrl 时在 preflight 阶段校验 libvpx-vp9/libvpx 解码器支持，缺失立即报错。"""
+    client_overlay.require_libvpx_decoders.cache_clear()
+    req = CompositionRequest.model_validate({
+        "styleId": str(uuid4()),
+        "overlayUrl": "https://cdn.example.com/overlay.webm",
+        "materials": [{"fileUrl": "https://cdn.example.com/bg.jpg", "type": "image"}],
+        "processRules": {"videoDuration": 5},
+    })
+    monkeypatch.setattr(service, "render_preflight", lambda config=None: object())
+    monkeypatch.setattr(client_overlay.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(
+        client_overlay.subprocess, "run",
+        lambda *args, **kwargs: subprocess.CompletedProcess(args[0], 0, stdout=" V..... h264\n", stderr=""),
+    )
+    with pytest.raises(RuntimeError, match="libvpx"):
+        service.preflight(req)
+    client_overlay.require_libvpx_decoders.cache_clear()
+
+
+@pytest.mark.anyio
+async def test_overlay_tasks_use_isolated_db_status_and_idempotent_request_id(
+    composition_case, composition_runtime, monkeypatch,
+):
+    """overlayUrl 任务写入 ovl_ 前缀状态与旧 worker 隔离；携带 requestId 时幂等去重且冲突返回 409。"""
+    from fastapi import HTTPException
+    from sqlalchemy import select
+
+    store.initialize_schema()
+    monkeypatch.setattr(service, "preflight", lambda req, cfg=None: composition_runtime.settings)
+
+    request_id = str(uuid4())
+    raw = {
+        "requestId": request_id,
+        "styleId": composition_case["request"]["styleId"],
+        "overlayUrl": "https://cdn.example.com/mobile/overlay.webm",
+        "materials": [{"fileUrl": "https://cdn.example.com/bg.jpg", "type": "image"}],
+        "processRules": {"videoDuration": 5},
+    }
+    payload = CompositionRequest.model_validate(raw)
+    first = await composition_runtime.accept_composition(payload, "https://api.example.com", raw)
+    second = await composition_runtime.accept_composition(payload, "https://api.example.com", raw)
+    assert first["task_id"] == second["task_id"]
+    assert first["status"] == "queued"
+
+    # 数据库底层 status 使用 ovl_queued，防止旧版工作进程误领并丢弃 overlayUrl。
+    with store.get_engine().connect() as conn:
+        raw_status = conn.execute(select(store.tasks.c.status).where(store.tasks.c.task_id == first["task_id"])).scalar_one()
+    assert raw_status == "ovl_queued"
+    assert any(item["task_id"] == first["task_id"] and item["status"] == "queued" for item in store.pending([], 10))
+
+    # 同一 requestId 换不同输入返回 409。
+    conflict_raw = {**raw, "processRules": {"videoDuration": 10}}
+    with pytest.raises(HTTPException) as exc_info:
+        await composition_runtime.accept_composition(CompositionRequest.model_validate(conflict_raw), "https://api.example.com", conflict_raw)
+    assert exc_info.value.status_code == 409
+
+
+@pytest.mark.anyio
+async def test_assemble_extends_single_image_background_for_overlay_url(
+    composition_case, composition_runtime, monkeypatch,
+):
+    """携带 overlayUrl 的纯素材无声模式使用单张图片底片时，自动延长图片至目标时长（如 5 秒）。"""
+    store.initialize_schema()
+    request = {
+        "styleId": composition_case["request"]["styleId"],
+        "overlayUrl": "https://cdn.example.com/mobile/overlay.webm",
+        "materials": [{"fileUrl": "https://cdn.example.com/bg.jpg", "type": "image"}],
+        "processRules": {"videoDuration": 5},
+    }
+    record = store.create(request, composition_runtime.settings.output())
+    record = store.advance(
+        record, "assembling",
+        template=composition_case["template"],
+        duration_ms=5000,
+        remotion={"revision": "1", "placements": [], "assets": {}},
+        remotion_result={
+            "video_url": "https://oss.example.com/imv/video_composition/img-bg/overlay.webm",
+            "duration": 5.0, "width": 1080, "height": 1920, "fps": 30.0, "frames": 150,
+            "source": "client_overlay",
+        },
+    )
+
+    async def fake_storage(self):
+        return "outin-bucket.oss-cn-shanghai.aliyuncs.com"
+
+    monkeypatch.setattr(ims.IMS, "storage_location", fake_storage)
+    await service.Job(composition_runtime, record, composition_runtime.settings).assemble()
+    saved = store.get(record["task_id"])
+    assert saved["stage"] == "submitting"
+    assert saved["data"]["material_durations"] == [5.0]
+    bg_clip = saved["data"]["timeline"]["VideoTracks"][0]["VideoTrackClips"][0]
+    assert bg_clip["Type"] == "Image" and bg_clip["TimelineOut"] == 5.0

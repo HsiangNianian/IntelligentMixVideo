@@ -54,6 +54,8 @@ def preflight(request: CompositionRequest, config: ClientSettings | None = None)
     if request.composition_mode == "standard":
         if "materials" in request.model_fields_set and settings.match_base_url is None:
             raise ValueError("缺少素材匹配配置")
+    if request.overlay_url is not None:
+        client_overlay.require_libvpx_decoders()
     if (request.composition_mode in ("standard", "segmented") or request.overlay_url is not None or any(item.type == "video" for item in request.materials)) and shutil.which("ffprobe") is None:
         raise RuntimeError("缺少 FFprobe，无法读取视频时长")
     if request.composition_mode != "materials_silent":
@@ -175,6 +177,15 @@ class Runtime:
             raise
         self.wake.set()
         return record
+
+    async def accept_composition(self, payload: CompositionRequest, callback_base_url: str, raw_request: dict, *,
+                                 config: ClientSettings | None = None) -> dict:
+        """普通合成支持可选 requestId 幂等键：同键同输入返回原任务，换输入返回 409。"""
+        if payload.request_id is None:
+            return await self.accept(payload, callback_base_url, raw_request, config=config)
+        task_id = str(uuid5(NAMESPACE_URL, f"imv:composition:{payload.request_id}"))
+        submit = partial(self.accept, payload, callback_base_url, raw_request, config=config, task_id=task_id)
+        return await self._accept_once(task_id, raw_request, submit, "该合成请求 ID 已用于其他输入")
 
     async def accept_segmented(self, payload: SegmentedRequest, callback_base_url: str, raw_request: dict, *,
                                config: ClientSettings | None = None) -> dict:
@@ -754,7 +765,7 @@ class Job:
         if request.composition_mode != "standard" and "material_durations" not in data:
             durations = await self.runtime.step(self.record, "material_probe", lambda: media.material_durations(
                 request.materials, data["duration_ms"] / 1000, self.settings.composition_http_timeout_seconds,
-                extend_last_image=request.composition_mode == "materials_voice",
+                extend_last_image=request.composition_mode == "materials_voice" or request.overlay_url is not None,
             ), {"materials": data["request"]["materials"], "duration_ms": data["duration_ms"]})
             await self.save("assembling", material_durations=durations)
             data = self.record["data"]

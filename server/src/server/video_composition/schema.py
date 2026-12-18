@@ -63,6 +63,7 @@ class ProcessRules(APIModel):
 class CompositionRequest(APIModel):
     """合成输入含可选终态通知地址；原声音量、水印、卡片和其他控制字段暂不生效。"""
 
+    request_id: UUID | None = None
     text: str | None = Field(default=None, max_length=20000)
     copy_text: str | None = Field(default=None, alias="copy", max_length=20000, exclude=True)
     composition_mode: SkipJsonSchema[Literal["standard", "materials_voice", "materials_silent", "segmented"]] = "materials_silent"
