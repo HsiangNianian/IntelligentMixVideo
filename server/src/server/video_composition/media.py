@@ -8,25 +8,59 @@ from fractions import Fraction
 import json
 from math import isfinite
 import re
+from tempfile import TemporaryFile
+from typing import BinaryIO
 
+import httpx
+
+from . import public_http
 from .errors import CompositionError
 from .schema import Material
 
 
-async def ffprobe_json(target: str, timeout: float, *options: str, remote: bool = True) -> dict:
-    """运行 FFprobe 并返回 JSON 输出；远程地址只允许 HTTP(S) 与代理协议且带读取超时，本地文件不加限制。
+# 分段媒体逐个暂存，限制单个任务同时占用的临时空间。
+MAX_PROBE_BYTES = 512 * 1024 * 1024
+
+
+async def public_probe_json(url: str, timeout: float, *options: str) -> dict:
+    """按校验后的连接下载分段媒体，仅允许 FFprobe 读取已打开的文件。下载与探测共用超时。"""
+    try:
+        async with asyncio.timeout(timeout):
+            with TemporaryFile() as source:
+                async with public_http.client(timeout) as client:
+                    async with client.stream("GET", url, headers={"Accept-Encoding": "identity"}) as response:
+                        response.raise_for_status()
+                        if int(response.headers.get("Content-Length", 0)) > MAX_PROBE_BYTES:
+                            raise ValueError("分段媒体超过探测大小限制")
+                        size = 0
+                        async for chunk in response.aiter_raw(256 * 1024):
+                            size += len(chunk)
+                            if size > MAX_PROBE_BYTES:
+                                raise ValueError("分段媒体超过探测大小限制")
+                            await asyncio.to_thread(source.write, chunk)
+                source.seek(0)
+                return await ffprobe_json("fd:", timeout, *options, remote=False, stdin=source)
+    except (httpx.HTTPError, httpx.InvalidURL) as exc:
+        raise ValueError("分段媒体下载失败") from exc
+
+
+async def ffprobe_json(target: str, timeout: float, *options: str, remote: bool = True,
+                       stdin: BinaryIO | None = None) -> dict:
+    """运行 FFprobe 并返回 JSON 输出；远程直读限定协议与读取超时，传入文件句柄时禁用网络和路径访问。
 
     非零退出或输出不是 JSON 抛 ValueError（含退出码和 stderr，仅供私有诊断），超过 `timeout` 抛 TimeoutError；
     超时、取消或失败时都会杀死并回收子进程。
     """
     command = ["ffprobe", "-v", "error"]
-    if remote:
+    if stdin is not None:
+        command += ["-protocol_whitelist", "fd"]
+    elif remote:
         command += ["-protocol_whitelist", "http,https,tcp,tls,httpproxy", "-rw_timeout", str(int(timeout * 1_000_000))]
     process = None
     try:
         process = await asyncio.create_subprocess_exec(
             *command, *options, "-of", "json", target,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+            stdin=stdin, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         )
         output, stderr = await asyncio.wait_for(process.communicate(), timeout)
         if process.returncode:
@@ -62,15 +96,16 @@ def stream_duration(stream: dict, label: str, *, single_stream_duration: str | N
     return duration
 
 
-async def video_duration(url: str, timeout: float, *, use_ticks: bool = False) -> float:
+async def video_duration(url: str, timeout: float, *, segmented: bool = False) -> float:
     """读取首个视频流时长。分段合成优先用原始时间基，普通合成沿用秒数与 DURATION 标签。"""
     try:
-        fields = "duration,start_time" + (",duration_ts,time_base" if use_ticks else "")
-        data = await ffprobe_json(
+        probe = public_probe_json if segmented else ffprobe_json
+        fields = "duration,start_time" + (",duration_ts,time_base" if segmented else "")
+        data = await probe(
             url, timeout, "-select_streams", "v:0", "-show_entries", f"stream={fields}:stream_tags",
         )
         stream = data["streams"][0]
-        if use_ticks and isinstance(stream.get("duration_ts"), int) and stream.get("time_base"):
+        if segmented and isinstance(stream.get("duration_ts"), int) and stream.get("time_base"):
             # FFprobe 的 duration 只显示六位小数，多个非整微秒镜头拼接时需要保留余数。
             stream["duration"] = stream["duration_ts"] * Fraction(stream["time_base"])
         return stream_duration(stream, "视频")

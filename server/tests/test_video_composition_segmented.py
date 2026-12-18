@@ -1,19 +1,22 @@
 """分段混剪的 HTTP 契约、分组裁剪、音画同步和恢复。运行 uv run --locked pytest tests/test_video_composition_segmented.py。"""
 
+import asyncio
 import json
 from functools import partial
 import shutil
 import subprocess
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
+from uuid import uuid4
 
+import httpx
 import pytest
 from sqlalchemy import select
 
 from server.segmentation import segment, segmentation
 from server.template.schema import TemplateSave
 from server.template.store import get_template, save_template
-from server.video_composition import media, segmented, service, store
+from server.video_composition import media, public_http, segmented, service, store
 from server.video_composition.errors import CompositionError
 from .conftest import template_track
 from .test_video_composition import finished, upstreams
@@ -44,7 +47,6 @@ def body(composition_case):
 @pytest.fixture
 def sources(upstreams, monkeypatch):
     """只替换媒体和模型，保留真实切片与字幕时间、数据库事务、IMS 请求构建和通知调度。"""
-    monkeypatch.delenv("SEGMENT_MATCH_BASE_URL")
     durations = {"start.wav": "1.123", "red.wav": "2.341", "blue.wav": "2.012", "end.wav": "1.500",
                  "image.wav": "1.001", "pair.wav": "2.133"}
     video_lengths = {"start.mp4": 2, "red.mp4?token=a%2Fb": 5, "blue.mp4": 0.784, "extra.mp4": 8, "end.mp4": 2}
@@ -55,11 +57,13 @@ def sources(upstreams, monkeypatch):
         assert options[:2] == ("-select_streams", "a:0")
         return {"streams": [{"duration": durations[url.removeprefix(URL)]}], "format": {"duration": "100"}}
 
-    async def video(url, timeout, *, use_ticks=False):
+    async def video(url, timeout, *, segmented=False):
         """多余的备用素材未登记，若越组探测会失败。"""
+        assert segmented
         return video_lengths[url.removeprefix(URL)]
 
-    monkeypatch.setattr(media, "ffprobe_json", probe)
+    monkeypatch.setattr(public_http, "client", lambda timeout: service.httpx.AsyncClient(timeout=timeout))
+    monkeypatch.setattr(media, "public_probe_json", probe)
     monkeypatch.setattr(media, "video_duration", video)
     monkeypatch.setattr(service, "segment", segment)
     monkeypatch.setattr(segmentation.punctuation, "restore", lambda text, *, deadline: text)
@@ -72,7 +76,7 @@ def sources(upstreams, monkeypatch):
 
 @pytest.mark.parametrize("animated", [False, True])
 def test_segmented_composition(upstreams, sources, client, body, animated, monkeypatch, composition_case):
-    """同一动效模板生成两种包装，首尾及各组跟随配音毫秒边界，终态仍可查询并回调。"""
+    """启用匹配服务时两种包装均跳过匹配，各组跟随配音毫秒边界，终态可查询并回调。"""
     template = composition_case["template"]
     transition = "transition/normal/simplezoom"
     template["tracks"].append(template_track("transition", transition=transition))
@@ -155,6 +159,52 @@ def test_segmented_precise_coverage(sources, client, body, image):
         assert clips[2]["Out"] == pytest.approx(1.066333)
 
 
+def mock_public_http(monkeypatch, response, addresses=("93.184.216.34",)):
+    """隔离 DNS 与 HTTP 传输，保留地址校验、请求构建、流式读取及 FFprobe 文件输入。"""
+    records = [(None, None, None, "", (address, 443)) for address in addresses]
+    monkeypatch.setattr(asyncio.get_running_loop(), "getaddrinfo", AsyncMock(return_value=records))
+    send = MagicMock(return_value=response)
+    monkeypatch.setattr(httpx, "AsyncClient", partial(httpx.AsyncClient, transport=httpx.MockTransport(send)))
+    return send
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("failure", ["dns", "redirect", "size"])
+async def test_segmented_probe_rejects_invalid_sources(monkeypatch, failure):
+    """混合解析不发请求，重定向不跟随，无长度响应超限中止，均不启动 FFprobe。"""
+    addresses = ["93.184.216.34"]
+    if failure == "dns":
+        addresses.append("127.0.0.1")
+    response = (httpx.Response(302, headers={"Location": URL + "other"}) if failure == "redirect"
+                else httpx.Response(200, stream=httpx.ByteStream(b"oversize")))
+    send = mock_public_http(monkeypatch, response, addresses)
+    monkeypatch.setattr(media, "MAX_PROBE_BYTES", 4)
+    probe = AsyncMock()
+    monkeypatch.setattr(media, "ffprobe_json", probe)
+    with pytest.raises(CompositionError) as error:
+        await media.video_duration(URL + "source.mp4", 3, segmented=True)
+    assert error.value.error["code"] == "material_probe_failed"
+    assert send.call_count == (0 if failure == "dns" else 1)
+    probe.assert_not_awaited()
+
+
+@pytest.mark.anyio
+async def test_segmented_callback_rechecks_dns(monkeypatch, body, composition_runtime):
+    """终态投递前重新检查回调域名，解析到非公网则不发送，任务仍可查询。"""
+    store.initialize_schema()
+    request, prepared = segmented.SegmentedRequest.model_validate(body).snapshot()
+    record = store.create(request.model_dump(by_alias=True, mode="json"), {}, prepared=prepared)
+    error = CompositionError("audio_probe_failed", "配音读取失败", "assembling")
+    failed = store.advance(record, "failed", status="failed", error=error.error)
+    send = mock_public_http(monkeypatch, httpx.Response(204), addresses=["::1"])
+    await composition_runtime._notify(failed)
+    asyncio.get_running_loop().getaddrinfo.assert_awaited_once()
+    send.assert_not_called()
+    saved = store.get(record["task_id"])
+    assert saved["status"] == "failed" and saved["data"]["notification_status"] == "pending"
+    assert saved["data"]["notification_attempts"] == 1
+
+
 @pytest.mark.anyio
 @pytest.mark.skipif(not shutil.which("ffmpeg") or not shutil.which("ffprobe"), reason="需要 FFmpeg 和 FFprobe")
 async def test_exact_frame_durations_do_not_consume_backup(tmp_path, monkeypatch):
@@ -164,13 +214,17 @@ async def test_exact_frame_durations_do_not_consume_backup(tmp_path, monkeypatch
         "ffmpeg", "-nostdin", "-v", "error", "-f", "lavfi", "-i", "color=s=64x64:r=30",
         "-frames:v", "31", "-c:v", "mpeg4", str(path),
     ], check=True, timeout=10)
-    monkeypatch.setattr(media, "ffprobe_json", partial(media.ffprobe_json, remote=False))
+    send = mock_public_http(monkeypatch, httpx.Response(200, stream=httpx.ByteStream(path.read_bytes())))
     monkeypatch.setattr(segmented, "audio_duration_ms", AsyncMock(side_effect=[1000, 3100, 1000]))
-    video = {"type": "video", "material_url": str(path)}
+    video = {"type": "video", "material_url": URL + "31frames.mp4?token=a%2Fb"}
     groups = [{"audio": "voice", "materials": [video] * count} for count in (1, 3, 1)]
-    groups[1]["materials"].append({"type": "video", "material_url": str(tmp_path / "unused.mp4")})
+    groups[1]["materials"].append({"type": "video", "material_url": URL + "unused.mp4"})
     plan = await segmented.plan_groups(groups, 5, 30)
     assert plan["material_durations"] == [1, 1.033333, 1.033334, 1.033333, 1]
+    send.assert_called_once()
+    request = send.call_args.args[0]
+    assert request.url.host == "93.184.216.34" and request.url.raw_path == b"/31frames.mp4?token=a%2Fb"
+    assert request.headers["host"] == request.extensions["sni_hostname"] == "media.example.test"
 
 
 @pytest.mark.anyio
@@ -183,8 +237,8 @@ async def test_real_narration_uses_first_audio_track(tmp_path, monkeypatch):
         "-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono:d=2.133", "-map", "0:a", "-map", "1:a",
         "-c:a", "pcm_s16le", str(path),
     ], check=True, timeout=10)
-    monkeypatch.setattr(media, "ffprobe_json", partial(media.ffprobe_json, remote=False))
-    assert await segmented.audio_duration_ms(str(path), 5) == 1001
+    mock_public_http(monkeypatch, httpx.Response(200, stream=httpx.ByteStream(path.read_bytes())))
+    assert await segmented.audio_duration_ms(URL + "two.mka", 5) == 1001
 
 
 @pytest.mark.anyio
@@ -196,7 +250,7 @@ async def test_real_narration_uses_first_audio_track(tmp_path, monkeypatch):
 async def test_narration_duration_fallback(monkeypatch, stream, count, expected):
     """标签扣除轨道偏移，只有确认文件仅含这条音轨时才能用容器时长。"""
     probe = {"streams": [stream], "format": {"nb_streams": count, "duration": "2.133"}}
-    monkeypatch.setattr(media, "ffprobe_json", AsyncMock(return_value=probe))
+    monkeypatch.setattr(media, "public_probe_json", AsyncMock(return_value=probe))
     if expected is None:
         with pytest.raises(CompositionError) as error:
             await segmented.audio_duration_ms(URL + "voice.mka", 5)
@@ -205,8 +259,9 @@ async def test_narration_duration_fallback(monkeypatch, stream, count, expected)
         assert await segmented.audio_duration_ms(URL + "voice.mka", 5) == expected
 
 
-def test_segmented_frame_rounding_without_callback(upstreams, sources, client, body):
-    """无回调时也能查询成片，头部少一毫秒时音画共同调整，组内缺口仍使用本组备用。"""
+def test_segmented_frame_rounding_without_callback(upstreams, sources, client, body, monkeypatch):
+    """无需匹配配置或回调也能查询成片，头部少一毫秒时音画共同调整，组内缺口使用本组备用。"""
+    monkeypatch.delenv("SEGMENT_MATCH_BASE_URL")
     del body["callbackUrl"]
     sources["start.mp4"] = 1.122
     sources["blue.mp4"] = 1.913
@@ -233,7 +288,7 @@ def test_segmented_bad_media_stops_before_render(upstreams, sources, client, bod
     elif failure == "ending":
         sources["end.mp4"] = 44 / 30  # 1.5 秒配音对应 45 帧。
     else:
-        monkeypatch.setattr(media, "ffprobe_json", AsyncMock(return_value={"streams": [], "format": {"duration": 5}}))
+        monkeypatch.setattr(media, "public_probe_json", AsyncMock(return_value={"streams": [], "format": {"duration": 5}}))
     response = client.post(BASE + "/segmented", json=body)
     assert response.status_code == 200
     result = finished(client, response.json()["data"])
@@ -251,19 +306,137 @@ def test_segmented_bad_media_stops_before_render(upstreams, sources, client, bod
     assert upstreams["notifications"][0]["body"]["status"] == "failed"
 
 
+def test_leading_question_mark_stays_in_its_group(sources, client, body):
+    """组首问号不能被中文标点切点移到上一段配音。"""
+    del body["copy"]
+    body["subdivisions"][1]["subdivisionCopy"] = "？蓝色款"
+    response = client.post(BASE + "/segmented", json=body)
+    assert response.status_code == 200
+    task_id = response.json()["data"]
+    assert finished(client, task_id)["status"] == "succeeded"
+    captions = store.get(task_id)["data"]["timeline"]["SubtitleTracks"][1]["SubtitleTrackClips"]
+    assert [clip["Content"] for clip in captions] == ["红色款", "？蓝色款"]
+
+
+def test_legacy_dispatcher_cannot_take_segmented_work(template_db, body):
+    """新调度器能恢复各阶段，旧调度器按原状态筛选时不能取得分段任务或其待发通知。"""
+    store.initialize_schema()
+    request, prepared = segmented.SegmentedRequest.model_validate(body).snapshot()
+    record = store.create(request.model_dump(by_alias=True, mode="json"), {}, prepared=prepared)
+    for status in ("queued", "processing", "failed"):
+        if status != "queued":
+            record = store.advance(record, "template" if status == "processing" else "failed", status=status)
+        assert [item["status"] for item in store.pending([], 1)] == [status]
+        assert store.get(record["task_id"])["status"] == status
+        with template_db.connect() as connection:
+            legacy = store.tasks.c.status.in_(("queued", "processing", "failed", "succeeded"))
+            assert not connection.execute(select(store.tasks.c.task_id).where(legacy)).all()
+    claimed = store.notification_status(record, "sending")
+    assert record["task_id"] not in store.finished_tasks()
+    store.notification_status(claimed, "sent")
+    assert record["task_id"] in store.finished_tasks()
+
+
+@pytest.mark.parametrize("invalid", ["punctuation", "groups", "materials", "total"])
+def test_invalid_segmented_input_never_queues(upstreams, sources, client, body, template_db, invalid):
+    """中段没有正文、组数或单组及合计素材超限时，即使没有旧版 copy 也须在入队前拒绝。"""
+    del body["copy"]
+    group = body["subdivisions"][0]
+    if invalid == "punctuation":
+        group["subdivisionCopy"] = " \n……！？。 "
+    elif invalid == "groups":
+        body["subdivisions"] = [group] * 101
+    elif invalid == "materials":
+        group["materials"] = group["materials"][:1] * 51
+    else:
+        group["materials"] *= 25
+        body["subdivisions"] = [group] * 10 + [body["subdivisions"][1]]
+    response = client.post(BASE + "/segmented", json=body)
+    assert response.status_code == 422 and URL not in response.text
+    with template_db.connect() as connection:
+        assert not connection.execute(select(store.tasks.c.task_id)).all()
+    assert not upstreams["audio_probes"]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("with_key", [True, False])
+async def test_concurrent_segmented_submissions(composition_runtime, body, with_key):
+    """两次并发受理仅在使用同一请求 ID 时去重，未传 ID 时允许主动重复创作。"""
+    store.initialize_schema()
+    if with_key:
+        body["requestId"] = str(uuid4())
+    payload = segmented.SegmentedRequest.model_validate(body)
+    records = await asyncio.gather(*(composition_runtime.accept_segmented(payload, "http://testserver", body)
+                                     for _ in range(2)))
+    assert len({item["task_id"] for item in records}) == len(store.pending([], 2)) == (1 if with_key else 2)
+
+
+def test_segmented_retry_reuses_snapshot(upstreams, sources, client, body, template_db, monkeypatch):
+    """丢失响应后同键重放复用原任务，不重读映射，不重投或重复通知，换文案返回冲突。"""
+    legacy = "a" * 24
+    monkeypatch.setenv("IMV_SEGMENTED_STYLE_MAP", json.dumps({legacy: body["styleId"]}))
+    body.update(styleId=legacy, requestId=str(uuid4()))
+    first = client.post(BASE + "/segmented", json=body)
+    assert first.status_code == 200
+    task_id = first.json()["data"]
+    assert finished(client, task_id)["status"] == "succeeded"
+    assert upstreams["notification_entered"].wait(5)
+    monkeypatch.delenv("IMV_SEGMENTED_STYLE_MAP")
+    retry = client.post(BASE + "/segmented", json=body)
+    assert retry.status_code == 200 and retry.json() == first.json()
+    assert retry.headers["Location"] == first.headers["Location"] == f"{BASE}/{task_id}"
+    conflict = client.post(BASE + "/segmented", json={**body, "title": "换标题"})
+    assert conflict.status_code == 409
+    with template_db.connect() as connection:
+        assert connection.execute(select(store.tasks.c.task_id)).scalars().all() == [task_id]
+    assert len(upstreams["submits"]) == len(upstreams["notifications"]) == 1
+
+
 @pytest.mark.parametrize("bad", [
     {"subdivisions": []}, {"openAudio": "file:///private/test.wav"}, {"materialEditType": 1},
+    {"openAudio": "https://127.0.0.1/start.wav"}, {"endVideo": "http://[::1]/end.mp4"},
+    {"callbackUrl": "http://localhost/notify"}, {"backgroundMusic": "http://10.0.0.1/music.mp3"},
     {"endVideo": ""}, {"copy": "不匹配"}, {"styleId": "a" * 24},
     {"copy": "看一看一看", "subdivisions": [{"subdivisionCopy": "看一看", "subdivisionAudioUrl": URL + "one.wav",
                                        "materials": [{"materialUrl": URL + "one.mp4"}]}]},
     {"subdivisions": [{"subdivisionCopy": "商品", "subdivisionAudioUrl": URL + "one.wav", "materials": []}]},
 ])
-def test_invalid_group_request_does_not_queue(client, body, bad, template_db):
+def test_invalid_group_request_does_not_queue(sources, client, body, bad, template_db):
     """缺媒体、错类型、无法拆分的旧文案、未知映射在入队前拒绝，不能污染任务表。"""
     response = client.post(BASE + "/segmented", json={**body, **bad})
     assert response.status_code == 422 and URL not in response.text
     with template_db.connect() as connection:
         assert not connection.execute(select(store.tasks.c.task_id)).all()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("saved", [False, True])
+async def test_resume_interrupted_probe(upstreams, sources, composition_runtime, body, monkeypatch, saved):
+    """计划落库前中断允许重探，落库后中断直接复用，均只提交一次 IMS。"""
+    store.initialize_schema()
+    request, prepared = segmented.SegmentedRequest.model_validate(body).snapshot()
+    record = await composition_runtime.accept(request, "http://testserver", body, prepared=prepared)
+    job = service.Job(composition_runtime, record, composition_runtime.settings)
+    with monkeypatch.context() as patch:
+        if saved:
+            original = job.save
+
+            async def interrupt(stage, **data):
+                """模拟媒体计划已经落库、尚未调用切片服务时退出。"""
+                if stage == "segmentation":
+                    raise asyncio.CancelledError
+                await original(stage, **data)
+
+            patch.setattr(job, "save", interrupt)
+        else:
+            patch.setattr(service, "plan_groups", AsyncMock(side_effect=asyncio.CancelledError))
+        with pytest.raises(asyncio.CancelledError):
+            await job.prepare()
+    interrupted = store.get(record["task_id"])
+    assert interrupted["stage"] == "template" and ("narration" in interrupted["data"]) == saved
+    await composition_runtime._execute(interrupted)
+    assert store.get(record["task_id"])["status"] == "succeeded"
+    assert len(upstreams["audio_probes"]) == 4 and len(upstreams["submits"]) == 1
 
 
 @pytest.mark.anyio
@@ -278,7 +451,7 @@ async def test_resume_segmented_plan(upstreams, sources, composition_runtime, bo
     job = service.Job(composition_runtime, store.get(record["task_id"]), composition_runtime.settings)
     await job.prepare()
     assert job.record["stage"] == "assembling"
-    monkeypatch.setattr(media, "ffprobe_json", AsyncMock(side_effect=AssertionError("重复探测")))
+    monkeypatch.setattr(media, "public_probe_json", AsyncMock(side_effect=AssertionError("重复探测")))
     monkeypatch.setattr(media, "video_duration", AsyncMock(side_effect=AssertionError("重复探测")))
     await composition_runtime._execute(store.get(record["task_id"]))
     saved = store.get(record["task_id"])

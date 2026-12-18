@@ -5,20 +5,22 @@ from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from fastapi import HTTPException
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import SettingsError
 
+from ..segmentation.segmentation import _core
 from ..template.schema import Template
 from . import media
 from .errors import CompositionError
-from .schema import APIModel, CompositionRequest, MediaURL
+from .public_http import PublicURL
+from .schema import APIModel, CompositionRequest
 from .settings import SegmentedSettings
 
 
 class GroupMaterial(APIModel):
     """组内按序取用的素材。视频使用实际流时长，图片可显式指定秒数。"""
 
-    material_url: MediaURL
+    material_url: PublicURL
     type: Literal["video", "image"] = "video"
     duration: float = Field(default=0, ge=0, strict=True, allow_inf_nan=False)
 
@@ -26,33 +28,45 @@ class GroupMaterial(APIModel):
 class Subdivision(APIModel):
     """上游提供一段口播和对应画面，标注秒数只作参考。"""
 
-    subdivision_audio_url: MediaURL
-    subdivision_copy: str = Field(min_length=1, max_length=20000, pattern=r"\S")
+    subdivision_audio_url: PublicURL
+    subdivision_copy: str = Field(min_length=1, max_length=20000)
     duration: float | None = Field(default=None, ge=0, strict=True, allow_inf_nan=False)
-    materials: list[GroupMaterial] = Field(min_length=1)
+    materials: list[GroupMaterial] = Field(min_length=1, max_length=50)
+
+    @field_validator("subdivision_copy")
+    @classmethod
+    def require_caption(cls, value: str) -> str:
+        """沿用切片的正文计数规则，保留原标点供字幕显示和旧版 copy 匹配。"""
+        if not _core(value):
+            raise ValueError("中段文案必须包含正文")
+        return value
 
 
 class SegmentedRequest(APIModel):
     """分段入口独有的头尾、分组和包装字段。兼容旧包中的顶层 audioUrl，配音只取各段。"""
 
+    request_id: UUID | None = None
     style_id: UUID | Annotated[str, Field(pattern=r"^[0-9a-fA-F]{24}$")]
     material_edit_type: Literal[3, 4] = 3
-    open_video: MediaURL
-    open_audio: MediaURL
-    end_video: MediaURL
-    end_audio: MediaURL
-    subdivisions: list[Subdivision] = Field(min_length=1)
+    open_video: PublicURL
+    open_audio: PublicURL
+    end_video: PublicURL
+    end_audio: PublicURL
+    subdivisions: list[Subdivision] = Field(min_length=1, max_length=100)
     opening_copy: str | None = None
     ending_copy: str | None = None
     copy_text: str | None = Field(default=None, alias="copy", max_length=20000)
     title: str | None = None
     key_words: list[str] = Field(default_factory=list)
-    background_music: MediaURL | None = None
-    callback_url: MediaURL | None = None
+    background_music: PublicURL | None = None
+    callback_url: PublicURL | None = None
 
     @model_validator(mode="after")
     def resolve_captions(self) -> Self:
         """旧包用完整文案中唯一的连续中段定位头尾；无法定位时要求调用方明确提供。"""
+        # 备用视频也可能逐一探测，限制整个任务的最坏探测次数。
+        if sum(len(group.materials) for group in self.subdivisions) > 500:
+            raise ValueError("中段素材总数超过 500")
         middle = "".join(group.subdivision_copy for group in self.subdivisions)
         if self.copy_text and (self.opening_copy is None or self.ending_copy is None):
             # count 只统计不重叠的匹配，重复短语也可能有两个不同的起点。
@@ -113,8 +127,10 @@ def static_template(template: Template) -> Template:
 async def audio_duration_ms(url: str, timeout: float) -> int:
     """按首条音轨确定配音毫秒数，不能让较长的其他轨道推迟下一段。"""
     try:
-        result = await media.ffprobe_json(url, timeout, "-select_streams", "a:0", "-show_entries",
-                                          "stream=duration,start_time:stream_tags:format=nb_streams,duration")
+        result = await media.public_probe_json(
+            url, timeout, "-select_streams", "a:0", "-show_entries",
+            "stream=duration,start_time:stream_tags:format=nb_streams,duration",
+        )
         container = result.get("format", {})
         fallback = container.get("duration") if container.get("nb_streams") == 1 else None
         duration = media.stream_duration(result["streams"][0], "音频", single_stream_duration=fallback)
@@ -140,7 +156,7 @@ async def plan_groups(groups: list[dict], timeout: float, fps: int) -> dict:
                 seconds = item["duration"] or 3
             else:
                 if url not in video_seconds:
-                    video_seconds[url] = await media.video_duration(url, timeout, use_ticks=True)
+                    video_seconds[url] = await media.video_duration(url, timeout, segmented=True)
                 seconds = video_seconds[url]
             if seconds < 0.001:
                 raise CompositionError("material_probe_failed", "分段画面不足一毫秒", "assembling")

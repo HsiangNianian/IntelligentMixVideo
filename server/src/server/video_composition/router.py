@@ -33,9 +33,8 @@ async def create_composition(payload: CompositionRequest, request: Request, resp
 @router.post("/segmented", status_code=200, response_model=AcceptedResponse)
 async def create_segmented(payload: SegmentedRequest, request: Request, response: Response, config: Config) -> AcceptedResponse:
     """ME 和 TC 共用分段入口，返回普通合成的任务 ID 和查询地址。"""
-    composition, prepared = payload.snapshot()
-    record = await request.app.state.video_composition.accept(
-        composition, str(request.base_url).rstrip("/"), await request.json(), config=config, prepared=prepared,
+    record = await request.app.state.video_composition.accept_segmented(
+        payload, str(request.base_url).rstrip("/"), await request.json(), config=config,
     )
     response.headers["Location"] = f"/api/v1/video-compositions/{record['task_id']}"
     return AcceptedResponse(data=record["task_id"])

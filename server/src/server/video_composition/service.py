@@ -1,6 +1,7 @@
 """单进程合成调度：持久化阶段、有限恢复和异步上游调用，退出收束任务与后台日志。"""
 
 import asyncio
+from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from functools import partial
@@ -20,13 +21,13 @@ from ..segmentation import segment, translate
 from ..segmentation.segmentation import _is_english
 from ..segmentation.settings import Settings as SegmentationSettings
 from ..template.store import get_template
-from . import ims, media, playground, remotion, store, subtitle_capacity, zos
+from . import ims, media, playground, public_http, remotion, store, subtitle_capacity, zos
 from .errors import CompositionError, remaining
 from .execution_log import close_logs, exception_details, log_dispatch_error, recover_logs
 from .matching import Matching, payload, validated_matches
 from .playback import material_intervals
 from .schema import CompositionRequest, MatchCallback, MatchedSegment, PlaygroundRequest, PositiveSeconds, Segment, TaskResponse
-from .segmented import plan_groups, static_template
+from .segmented import SegmentedRequest, plan_groups, static_template
 from .settings import DEFAULT_COMPOSITION_CONCURRENCY, ClientSettings, Settings, ZosSettings
 from .timeline import build_timeline, validate_segments
 from .frame_mask import upload_mask
@@ -103,7 +104,7 @@ class Runtime:
         self.dispatcher: asyncio.Task | None = None
         self.wake = asyncio.Event()
         # 同进程幂等受理串行，避免重试覆盖首次受理时绑定的内存凭据。
-        self.playground_submissions = asyncio.Lock()
+        self.idempotent_submissions = asyncio.Lock()
 
     async def sync(self, function, *args, **kwargs):
         """在线程中运行完整同步操作；调用方取消后继续跟踪线程，连接不跨 await。"""
@@ -175,25 +176,46 @@ class Runtime:
         self.wake.set()
         return record
 
+    async def accept_segmented(self, payload: SegmentedRequest, callback_base_url: str, raw_request: dict, *,
+                               config: ClientSettings | None = None) -> dict:
+        """分段请求用独立的幂等键空间，重试时原样比对首次提交的 JSON。"""
+        async def submit(task_id: str | None = None) -> dict:
+            """仅新任务解析模板映射并固定媒体顺序。"""
+            request, prepared = payload.snapshot()
+            return await self.accept(request, callback_base_url, raw_request, config=config,
+                                     prepared=prepared, task_id=task_id)
+
+        if payload.request_id is None:
+            return await submit()
+        task_id = str(uuid5(NAMESPACE_URL, f"imv:segmented:{payload.request_id}"))
+        return await self._accept_once(task_id, raw_request, partial(submit, task_id), "该分段请求 ID 已用于其他输入")
+
     async def accept_playground(self, payload: PlaygroundRequest, callback_base_url: str, *, config: ClientSettings | None = None) -> dict:
         """相同请求 UUID 返回已持久化的任务；不同输入复用该键返回 409，不重复渲染。"""
         if payload.request_id is None:
             return await self._accept_playground(payload, callback_base_url, config=config)
         task_id = str(uuid5(NAMESPACE_URL, f"imv:playground:{payload.request_id}"))
+        submit = partial(self._accept_playground, payload, callback_base_url, config=config, task_id=task_id)
+        return await self._accept_once(task_id, payload.model_dump(mode="json", by_alias=True), submit,
+                                       "该操练场请求 ID 已用于其他样本或模板")
+
+    async def _accept_once(self, task_id: str, raw_request: dict, submit: Callable[[], Awaitable[dict]],
+                           conflict: str) -> dict:
+        """同键提交共用首次成功落库的任务，冲突时保留原任务和凭据。"""
 
         async def replay() -> dict | None:
             """受理前查已有快照；不重新读取样本、模板或配置，也不替换任务凭据。"""
             record = await self.sync(store.get, task_id)
-            if record is not None and record["data"].get("raw_request") != payload.model_dump(mode="json", by_alias=True):
-                raise HTTPException(409, "该操练场请求 ID 已用于其他样本或模板")
+            if record is not None and record["data"].get("raw_request") != raw_request:
+                raise HTTPException(409, conflict)
             return record
 
-        async with self.playground_submissions:
+        async with self.idempotent_submissions:
             record = await replay()
             if record is not None:
                 return record
             try:
-                return await self._accept_playground(payload, callback_base_url, config=config, task_id=task_id)
+                return await submit()
             except IntegrityError:
                 # 数据库主键也约束其他运行实例的竞争；只恢复真实已落库的同一请求。
                 record = await replay()
@@ -414,8 +436,11 @@ class Runtime:
                         "errorMessage": result.error.message if result.error else None}
                 await self.log(claimed, "notification_started", input={"url": claimed["data"]["request"]["callbackUrl"],
                                                                       "body": body})
-                async with asyncio.timeout(self.settings.composition_http_timeout_seconds if self.settings else 30):
-                    async with httpx.AsyncClient(timeout=self.settings.composition_http_timeout_seconds if self.settings else 30, follow_redirects=False) as client:
+                timeout = self.settings.composition_http_timeout_seconds if self.settings else 30
+                async with asyncio.timeout(timeout):
+                    client = (public_http.client(timeout) if "segmented" in claimed["data"]
+                              else httpx.AsyncClient(timeout=timeout, follow_redirects=False))
+                    async with client:
                         async with client.stream("POST", claimed["data"]["request"]["callbackUrl"],
                                                  json=body) as response:
                             details["http_status"] = response.status_code

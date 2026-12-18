@@ -589,10 +589,10 @@ def _segment(payload: dict, *, config: ClientSettings | None, diagnostics: dict)
         diagnostics["stage"] = "punctuation_split"
         boundaries = _slice_boundaries(script, offsets)
         if shot_durations is not None:
-            # 分段混剪按配音分组切开，避免相邻两组共用同一条字幕。
+            # 配音分界优先于自动切点，下一组开头的标点必须留在该组。
             for cut in range(1, len(offsets)):
                 if timeline_sentences[cut] != timeline_sentences[cut - 1]:
-                    boundaries.setdefault(cut, script.index("\n", offsets[cut - 1], offsets[cut]) + 1)
+                    boundaries[cut] = script.index("\n", offsets[cut - 1], offsets[cut]) + 1
         edges = sorted(boundaries)
         spans = list(zip(edges, edges[1:]))
         segment_texts = [script[boundaries[a]:boundaries[b]] for a, b in spans]
