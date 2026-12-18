@@ -65,7 +65,8 @@ async function renderCover(input: CoverInput, signal: AbortSignal): Promise<Blob
   const host = document.createElement("div");
   host.className = "home-cover-capture";
   // WebKitGTK 和 WebView2 可读取视口外的文档。标签页共享与 WKWebView 取可视区域。
-  if (!stream && /Linux|Windows/.test(navigator.userAgent)) {
+  const offscreen = !stream && /Linux|Windows/.test(navigator.userAgent);
+  if (offscreen) {
     host.dataset.offscreen = "";
     host.inert = true; // 键盘切换焦点时跳过后台的播放器和字效 iframe。
   }
@@ -76,9 +77,9 @@ async function renderCover(input: CoverInput, signal: AbortSignal): Promise<Blob
   try {
     return await new Promise<Blob>((resolve, reject) => {
       const options = { signal: listeners.signal };
-      // 最小化的 WebView 仍可能报告 visible，却不再绘制。恢复窗口时用同一份模板重新挂载播放器。
+      // 全屏元素遮住视口取帧画布，离屏快照仍可继续。恢复时沿用原输入，忽略旧播放器的迟到回执。
       const sync = () => {
-        if (!stream && (document.hidden || !document.hasFocus())) {
+        if ((!offscreen && document.fullscreenElement) || (!stream && (document.hidden || !document.hasFocus()))) {
           root?.unmount();
           root = undefined;
         } else if (!root) {
@@ -88,6 +89,7 @@ async function renderCover(input: CoverInput, signal: AbortSignal): Promise<Blob
             reject={error => { if (root === current) reject(error); }} /></Tooltip.Provider>);
         }
       };
+      if (!offscreen) document.addEventListener("fullscreenchange", sync, options);
       if (!stream) {
         window.addEventListener("focus", sync, options);
         window.addEventListener("blur", sync, options);
