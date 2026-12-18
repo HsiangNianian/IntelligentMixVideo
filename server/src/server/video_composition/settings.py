@@ -1,6 +1,7 @@
 """合成配置读取固定的 server/.env 和优先级更高的环境变量，不保存云端凭证到任务。"""
 
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 from pydantic_settings import SettingsConfigDict
@@ -10,6 +11,12 @@ from .schema import MediaURL, media_url
 
 # 延迟加载 IMS 凭据时，调度器仍使用同一份合成并发默认值。
 DEFAULT_COMPOSITION_CONCURRENCY = 12
+
+
+class SegmentedSettings(CommonSettings):
+    """仅接收旧业务样式 ID 时加载映射，已创建的任务直接复用模板 UUID。"""
+
+    imv_segmented_style_map: dict[str, UUID] = Field(default_factory=dict)
 
 
 class ClientSettings(BaseModel):

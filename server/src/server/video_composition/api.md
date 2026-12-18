@@ -1,6 +1,6 @@
 # 视频合成接口文档
 
-本文按当前 `router.py`、`schema.py`、`service.py` 实现整理，更新日期：2026-12-02。
+本文按当前 `router.py`、`schema.py`、`segmented.py` 和 `service.py` 实现整理，更新日期为 2026-12-18。
 
 ## 1. 接口概览
 
@@ -9,6 +9,7 @@
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
 | POST | `/api/v1/video-compositions` | 创建异步合成任务 |
+| POST | `/api/v1/video-compositions/segmented` | 用已准备的片头、素材组和片尾创建 ME / TC 混剪任务 |
 | POST | `/api/v1/video-compositions/playground` | 复用固定中英样本，按新模板创建合成任务 |
 | GET | `/api/v1/video-compositions/{taskId}` | 查询状态和成片地址 |
 | GET | `/api/v1/video-compositions/{taskId}/logs?module=...` | 按模块读取本机任务日志或全部错误详情 |
@@ -16,7 +17,52 @@
 
 当前模块没有任务列表、取消、删除、重新执行失败任务或重新发送最终通知接口。普通创建接口没有调用方幂等键，重复 POST 会创建新的任务；响应丢失时不要盲目重复提交。操练场支持下述可选 `requestId`，用于找回已受理的同一次提交。
 
-业务调用流程：创建任务 → 保存返回的 `taskId` → 接收最终通知或查询任务 → 取得视频地址。后台根据原始 `text`／`copy` 和顶层 `audioUrl` 自动判断并保存模式，准备素材与文字，共用模板、IMS、ZOS、查询和通知。`compositionMode` 是内部字段，不属于公开请求参数，调用方传入也不能覆盖服务端判定。
+创建任务后保存返回的任务 ID，接收最终通知或查询任务取得视频地址。普通入口根据原始 `text`／`copy` 和顶层 `audioUrl` 判断模式，分段入口固定为 `segmented`。两者共用模板、IMS、ZOS、查询和通知。`compositionMode` 是内部字段，调用方不能覆盖。
+
+### ME / TC 分段混剪
+
+`POST /api/v1/video-compositions/segmented` 一次提交已生成的头尾视频、各段配音和已选素材。沿用普通受理响应、`Location`、查询、终态回调及可选的 `X-IMS-Config` 请求头。示例中的地址和模板 ID 需替换为可用值。
+
+```json
+{
+  "styleId": "11111111-1111-4111-8111-111111111111",
+  "materialEditType": 4,
+  "title": "早餐搭配",
+  "openVideo": "https://media.example.com/open.mp4",
+  "openAudio": "https://media.example.com/open.wav",
+  "openingCopy": "今天做一份早餐。",
+  "subdivisions": [
+    {
+      "subdivisionCopy": "先烤面包。",
+      "subdivisionAudioUrl": "https://media.example.com/toast.wav",
+      "duration": 3,
+      "materials": [
+        {"materialUrl": "https://media.example.com/bread.mp4", "duration": 0},
+        {"materialUrl": "https://media.example.com/oven.mp4", "duration": 5}
+      ]
+    },
+    {
+      "subdivisionCopy": "再加一杯牛奶。",
+      "subdivisionAudioUrl": "https://media.example.com/milk.wav",
+      "materials": [{"materialUrl": "https://media.example.com/milk.mp4"}]
+    }
+  ],
+  "endVideo": "https://media.example.com/end.mp4",
+  "endAudio": "https://media.example.com/end.wav",
+  "endingCopy": "开动吧！",
+  "keyWords": ["面包", "牛奶"],
+  "backgroundMusic": "https://media.example.com/music.mp3",
+  "callbackUrl": "https://business.example.com/result"
+}
+```
+
+- `materialEditType` 缺省或为 `3` 时走 ME，保留静态标题、字幕样式与上下蒙版。`4` 走 TC，按选定模板启用 IMS 动画、转场、滤镜、特效及 Remotion 叠加。两者使用相同的画面和配音时序。上游共用的 `agentType` 不参与判断。
+- `styleId` 必填。可直接传已保存的 IMV 模板 UUID。兼容旧的 24 位十六进制样式 ID 时，服务端在 `server/.env` 设置 `IMV_SEGMENTED_STYLE_MAP={"0123456789abcdef01234567":"11111111-1111-4111-8111-111111111111"}` 并重启。映射在受理时固定，找不到映射返回 422，映射配置无效返回 503。
+- 头尾四个音视频地址必填。`subdivisions` 至少一组，每组必填非空 `subdivisionCopy`、`subdivisionAudioUrl` 和非空 `materials`。音视频地址为 HTTP(S) 直链。各段实际配音依次放在同一条音轨，所有视频静音。兼容包的顶层 `audioUrl` 被忽略。可选 `backgroundMusic` 为音乐直链，按 0.1 音量循环铺满全片。
+- `openingCopy`、`endingCopy` 可选。旧包带完整 `copy` 且缺任一头尾文案时，需要全部 `subdivisionCopy` 顺序拼接后在 `copy` 中连续且唯一出现，从前后缀补齐缺项，否则返回 422。没有 `copy` 时缺文案的头尾只放音画。每段内部换行合为空格，段间使用换行分隔，合计最多 20000 字符。标题 `title`、关键词数组 `keyWords` 和 `callbackUrl` 可选。
+- 组内按传入顺序从源零点播放，最后用到的素材裁至本段配音结束，此后不读取本组备用链接。素材 `materialUrl` 必填，`type` 默认为 `video`。分组和视频的 `duration` 只作参考，允许 0，均以 FFprobe 实测为准。显式 `type: "image"` 的图片按 `duration` 秒显示，缺省或 0 时为 3 秒。
+- 每段按音频时长向下取整至毫秒。头尾画面比配音短不足一帧时按画面长度同步裁尾。其余缺口报 `materials_duration_insufficient` 并标明位置，不能借用其他组。配音或视频无法探测时分别报 `audio_probe_failed` 或 `material_probe_failed`。以上媒体错误在受理后经查询和回调报告，任务不提交 IMS。
+- 后端跳过 ASR 和素材召回。按段内正文字符分配配音时间，保留切句、模型提词及模板需要的翻译。每条字幕优先使用 `keyWords` 中在本条原文最先出现的合格词，未命中则用模型结果。字幕显示按输出帧率对齐。
 
 ### 操练场
 

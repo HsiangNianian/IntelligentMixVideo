@@ -26,6 +26,7 @@ from .execution_log import close_logs, exception_details, log_dispatch_error, re
 from .matching import Matching, payload, validated_matches
 from .playback import material_intervals
 from .schema import CompositionRequest, MatchCallback, MatchedSegment, PlaygroundRequest, PositiveSeconds, Segment, TaskResponse
+from .segmented import plan_groups, static_template
 from .settings import DEFAULT_COMPOSITION_CONCURRENCY, ClientSettings, Settings, ZosSettings
 from .timeline import build_timeline, validate_segments
 from .frame_mask import upload_mask
@@ -52,11 +53,13 @@ def preflight(request: CompositionRequest, config: ClientSettings | None = None)
     if request.composition_mode == "standard":
         if "materials" in request.model_fields_set and settings.match_base_url is None:
             raise ValueError("缺少素材匹配配置")
-    if (request.composition_mode == "standard" or any(item.type == "video" for item in request.materials)) and shutil.which("ffprobe") is None:
+    if (request.composition_mode in ("standard", "segmented") or any(item.type == "video" for item in request.materials)) and shutil.which("ffprobe") is None:
         raise RuntimeError("缺少 FFprobe，无法读取视频时长")
     if request.composition_mode != "materials_silent":
         if request.text or (request.title and request.title.strip()):
             SegmentationSettings()
+        if request.composition_mode == "segmented":
+            return settings
         from ..asr.asr import settings as asr_settings
 
         if not asr_settings.dashscope_api_key.get_secret_value().strip():
@@ -145,7 +148,10 @@ class Runtime:
         if self.stopping:
             raise HTTPException(503, "合成服务正在停止")
         try:
-            settings = await self.sync(render_preflight, config) if prepared is not None else await self.sync(preflight, request, config)
+            if prepared is not None and prepared.get("playground"):
+                settings = await self.sync(render_preflight, config)
+            else:
+                settings = await self.sync(preflight, request, config)
         except (ValueError, RuntimeError):
             raise HTTPException(503, "视频合成配置或媒体工具不可用，请检查服务端环境") from None
         # 调度器只保留运行策略；每项云端凭据绑定独立任务，不充当其他任务的默认值。
@@ -506,6 +512,7 @@ class Job:
         """模板读取后按模式准备文字和总时长；无声只提标题词，只有标准模式可能匹配。"""
         config = self.runtime.client_configs.get(self.record["task_id"])
         request = CompositionRequest.from_snapshot(self.record["data"]["request"])
+        grouped = self.record["data"].get("segmented")
         await self.runtime.sync(preflight, request, config)
         needs_matching = request.composition_mode == "standard" and "materials" in request.model_fields_set
         if needs_matching and not self.record["data"].get("callback_base_url"):
@@ -519,6 +526,8 @@ class Job:
                 raise CompositionError("template_not_found" if exc.status_code == 404 else "template_error", "模板不存在或无法读取", "template") from None
             except Exception:
                 raise CompositionError("template_error", "模板读取失败", "template") from None
+            if grouped and grouped["material_edit_type"] == 3:
+                template = static_template(template)
             # 两份模板一起持久化，后续恢复只读取这一份快照；源码在组装前写入 Remotion 日志。
             await self.runtime.log(self.record, "step_started", step="remotion_snapshot", input={"style_id": str(request.style_id)})
             effects = await remotion.snapshot(template)
@@ -550,18 +559,34 @@ class Job:
                 prepared["segmentation"] = await self.translate_texts(prepared["segmentation"], request)
             await self.save("assembling", **prepared)
             return
-        await self.save("asr")
-        from ..asr import transcribe
+        if grouped:
+            data = self.record["data"]
+            if "narration" not in data:
+                plan = await self.runtime.step(self.record, "material_probe", lambda: plan_groups(
+                    grouped["groups"], self.settings.composition_http_timeout_seconds, data["output"]["fps"],
+                ), {"groups": grouped["groups"]})
+                await self.save("template", request={**data["request"], "materials": plan["materials"]},
+                                material_durations=plan["material_durations"], narration=plan["narration"])
+            durations = [item["duration_ms"] for item in self.record["data"]["narration"]]
+            duration_ms = sum(durations)
+            timing = {"shot_durations_ms": durations}
+            if grouped["key_words"]:
+                timing["shot_keywords"] = grouped["key_words"]
+            await self.runtime.log(self.record, "step_skipped", step="asr", output={"reason": "使用分段口播与时长"})
+        else:
+            await self.save("asr")
+            from ..asr import transcribe
 
-        asr_result = await self.runtime.step(self.record, "asr",
-            lambda: transcribe(request.audio_url, wait_seconds=self.settings.composition_asr_wait_seconds), {"audio_url": request.audio_url})
-        duration_ms = asr_result.get("properties", {}).get("original_duration_in_milliseconds")
-        if type(duration_ms) is not int or duration_ms <= 0:
-            raise CompositionError("audio_duration_missing", "ASR 结果缺少有效的实际音频总时长", "asr")
+            asr_result = await self.runtime.step(self.record, "asr",
+                lambda: transcribe(request.audio_url, wait_seconds=self.settings.composition_asr_wait_seconds), {"audio_url": request.audio_url})
+            timing = {"asr_result": asr_result}
+            duration_ms = asr_result.get("properties", {}).get("original_duration_in_milliseconds")
+            if type(duration_ms) is not int or duration_ms <= 0:
+                raise CompositionError("audio_duration_missing", "ASR 结果缺少有效的实际音频总时长", "asr")
         segmented, segments = {"segments": []}, []
         if request.text:
             await self.save("segmentation", duration_ms=duration_ms)
-            segment_input = {"title": request.title, "script": request.text, "asr_result": asr_result}
+            segment_input = {"title": request.title, "script": request.text, **timing}
             segment_input["max_segment_chars"] = self.record["data"]["max_segment_chars"]
             segmented = await self.runtime.step(self.record, "segmentation", lambda: self.runtime.sync(segment, segment_input), segment_input)
             segments = TypeAdapter(list[Segment]).validate_python(segmented["segments"])
@@ -718,6 +743,8 @@ class Job:
                       **{key: data["output"][key] for key in ("width", "height", "fps")})
         if request.composition_mode != "standard":
             inputs["material_durations"] = data["material_durations"]
+        if request.composition_mode == "segmented":
+            inputs["narration"] = data["narration"]
         layout = data["template"].get("split_screen") or {}
         avatar_effects = data["template"].get("avatar_effects") or {}
         needs_circle = layout.get("enabled") and layout.get("layout") == "circle" and bool(

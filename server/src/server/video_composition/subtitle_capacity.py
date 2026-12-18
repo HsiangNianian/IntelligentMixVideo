@@ -97,7 +97,7 @@ async def calculate(task_id: str, data: dict, *, diagnostics: dict | None = None
     """
     editors = [EffectTemplateEditor.model_validate(track["editor"]) for track in data["template"].get("tracks", [])
                if track["target"] == "subtitle" and track.get("language", "zh") == "zh"]
-    if not editors and data["request"].get("compositionMode") == "materials_voice":
+    if not editors and data["request"].get("compositionMode") in ("materials_voice", "segmented"):
         editors = [EffectTemplateEditor()]
     placements = []
     for placement in remotion.active_placements(data):
