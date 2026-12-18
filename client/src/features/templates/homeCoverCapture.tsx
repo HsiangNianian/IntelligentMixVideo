@@ -41,11 +41,11 @@ function CoverPreview({ draft, media, assets, transitionRandom, stream, resolve,
 }
 
 /** 以主页已核对的模板详情和原素材取帧；卸载或取消时释放播放器。 */
-export async function captureHomeCover(template: Template, signal: AbortSignal, stream?: MediaStream): Promise<Blob> {
+export async function captureHomeCover(template: Template, signal: AbortSignal, stream?: MediaStream, transitionRandom?: readonly [number, number]): Promise<Blob> {
   const source = template.cover?.source ?? "builtin";
   const media = await readCoverMedia(source, signal);
   const assets = template.clips.length ? await listSprites(signal) : [];
-  return capturePreviewCover({ draft: toDraft(template), media, assets, stream }, signal);
+  return capturePreviewCover({ draft: toDraft(template), media, assets, stream, transitionRandom }, signal);
 }
 
 // 主页补图和不同模板的保存可能重叠。每次只挂载一个取帧播放器，上传阶段不占用画布。

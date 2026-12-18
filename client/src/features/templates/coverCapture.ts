@@ -13,8 +13,8 @@ export async function waitForCover(test: () => boolean, timeout = 15000, message
 
 /** 浏览器会话的选择凭证，仅存活到本次保存或重试结束。 */
 const captureGrants = new WeakMap<MediaStream, { valid: () => boolean; clear: () => void }>();
-// 浏览器的捕获句柄属于整个标签页。连续保存时，旧任务释放媒体不能清空新一次授权。
-let currentHandle: string | undefined;
+// 捕获句柄属于整个标签页。重叠的授权共用同一标识，每条媒体流仍单独申请并验证。
+let currentHandle: { value: string; users: number } | undefined;
 
 /** 停止采集并撤销本次标签页的识别凭证。 */
 export function releaseCoverTab(stream?: MediaStream) {
@@ -31,11 +31,15 @@ export async function requestCoverTab(): Promise<MediaStream | undefined> {
     setCaptureHandleConfig?: (options: { handle: string; permittedOrigins: string[] }) => void;
   };
   if (!devices?.setCaptureHandleConfig) throw new Error("请在桌面客户端或支持标签页捕获的浏览器中重试");
-  const handle = crypto.randomUUID();
-  devices.setCaptureHandleConfig({ handle, permittedOrigins: [location.origin] });
-  currentHandle = handle;
+  if (!currentHandle) {
+    const value = crypto.randomUUID();
+    devices.setCaptureHandleConfig({ handle: value, permittedOrigins: [location.origin] });
+    currentHandle = { value, users: 0 };
+  }
+  const handle = currentHandle;
+  handle.users++;
   const clear = () => {
-    if (currentHandle !== handle) return;
+    if (--handle.users > 0) return;
     currentHandle = undefined;
     devices.setCaptureHandleConfig!({ handle: "", permittedOrigins: [] });
   };
@@ -45,7 +49,7 @@ export async function requestCoverTab(): Promise<MediaStream | undefined> {
       selfBrowserSurface: "include", monitorTypeSurfaces: "exclude",
     } as DisplayMediaStreamOptions);
     const track = stream.getVideoTracks()[0] as MediaStreamTrack & { getCaptureHandle?: () => { handle: string } | null };
-    const valid = () => track?.readyState === "live" && track.getCaptureHandle?.()?.handle === handle;
+    const valid = () => track?.readyState === "live" && track.getCaptureHandle?.()?.handle === handle.value;
     if (!valid()) {
       stream.getTracks().forEach(item => item.stop());
       throw new Error("请在共享选择器中选择当前模板标签页");

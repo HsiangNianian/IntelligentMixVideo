@@ -1,9 +1,10 @@
 /** bun tests/backfill-template.browser.mjs：验证主页补图与编辑器保存；模拟桌面快照和慢绘制 SDK，不连接业务服务。 */
 import assert from "node:assert/strict";
-import { create, toBinary } from "@bufbuild/protobuf";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { chromium } from "playwright-core";
 import { createServer } from "vite";
 import { ListSpritesResponseSchema, SpriteKind } from "../src/generated/imv/sprite/v1/sprite_pb.ts";
+import { SaveTemplateRequestSchema } from "../src/generated/imv/template/v1/template_pb.ts";
 import { jsonListResponse, jsonTemplateResponse, savedTemplate } from "./fixtures.ts";
 
 /** 读取实际上传的封面，检查上、中、下三处的图层颜色，避免只验证播放器回执。 */
@@ -39,7 +40,13 @@ const sdk = `window.AliyunTimelinePlayer = class {
       this.emit("render");
     };
   }
-  async setTimeline() { setTimeout(() => this.emit("canplay"), 30); }
+  async setTimeline(timeline) {
+    // 测试模板的 IMS 标题在最上层，AI 接管字幕时，SDK 只收到一条文字轨。
+    const texts = timeline.VideoTracks.filter(row => row.Type === "Subtitle");
+    this.title = texts.at(-1).VideoTrackClips[0].Content;
+    this.hasSubtitle = texts.length > 1;
+    setTimeout(() => this.emit("canplay"), 30);
+  }
   pause() {} destroy() {}
   get currentTime() { return this.time || 0; }
   set currentTime(t) {
@@ -53,8 +60,11 @@ const sdk = `window.AliyunTimelinePlayer = class {
       mark.width = 60; mark.height = 30;
       const brush = mark.getContext("2d");
       ctx.clearRect(0,0,60,90);
-      brush.fillStyle = "lime"; brush.fillRect(0,0,60,30); ctx.drawImage(mark,0,0);
-      brush.fillStyle = "blue"; brush.fillRect(0,0,60,30); ctx.drawImage(mark,0,60);
+      brush.fillStyle = this.title === "保存的标题" ? "cyan" : "lime";
+      brush.fillRect(0,0,60,30); ctx.drawImage(mark,0,0);
+      if (this.hasSubtitle) {
+        brush.fillStyle = "blue"; brush.fillRect(0,0,60,30); ctx.drawImage(mark,0,60);
+      }
     };
     if (parent.holdText) parent.paintTitle = paint;
     else setTimeout(paint,350);
@@ -203,9 +213,14 @@ try {
   platform = "Windows";
   let writes = 0, uploaded;
   const sprite = { spriteId: "caption", name: "字幕", kind: SpriteKind.TEXT, canvas: { width: 1080, height: 1920, fps: 30, previewFrames: 90 } };
-  template.clips = [{ id: "clip", sprite_id: sprite.spriteId, text_target: "subtitle", start: 0, duration: 30, parameters: {}, transform: {} }];
+  const transition = { ...sprite, spriteId: "wipe", name: "转场", kind: SpriteKind.TRANSITION_OVERLAY };
+  template.clips = [
+    { id: "clip", sprite_id: sprite.spriteId, text_target: "subtitle", start: 0, duration: 30, parameters: {}, transform: {} },
+    // 老模板的转场时长由目录补齐，聚焦后时长不变时不应重建时间线。
+    { id: "legacy", sprite_id: transition.spriteId, transition_boundary: 1, start: 0, duration: null, parameters: {}, transform: {} },
+  ];
   await page.route(base + "/api/sprites", route => {
-    return route.fulfill({ contentType: "application/x-protobuf", body: Buffer.from(toBinary(ListSpritesResponseSchema, create(ListSpritesResponseSchema, { sprites: [sprite] }))) });
+    return route.fulfill({ contentType: "application/x-protobuf", body: Buffer.from(toBinary(ListSpritesResponseSchema, create(ListSpritesResponseSchema, { sprites: [sprite, transition] }))) });
   });
   await page.route(base + "/api/sprites/stream", route => route.fulfill({ status: 204 }));
   await page.route(base + "/api/sprites/caption/preview**", route => route.fulfill({ contentType: "text/html", body: `
@@ -220,7 +235,9 @@ try {
   await page.route(base + "/template", async route => {
     assert.equal(route.request().method(), "POST");
     writes++;
-    template.tracks[0].editor.title = "保存的标题";
+    const saved = fromBinary(SaveTemplateRequestSchema, route.request().postDataBuffer());
+    template.tracks[0].editor.title = saved.tracks.tracks.find(track => track.target === "title").editor.title;
+    assert.equal(template.tracks[0].editor.title, "保存的标题");
     template.cover = { ...template.cover, revision: "editor" };
     await route.fulfill({ json: await jsonTemplateResponse(template, "save").json() });
   });
@@ -244,7 +261,8 @@ try {
   await page.waitForSelector("form [data-cover-time='0.1']");
   const refreshed = page.waitForResponse(base + "/api/sprites");
   await page.evaluate(() => window.testFocus(true));
-  await refreshed;
+  await (await refreshed).finished();
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
   await page.waitForSelector("[data-capturing] [data-cover-seek-painted]");
   assert.equal(await progress.inputValue(), "0.1", "刷新字幕目录不应重置播放位置");
   assert.equal(await page.locator("form [data-capturing]").count(), 0);
@@ -256,7 +274,7 @@ try {
   await page.getByText("封面更新中…").waitFor({state: "detached"});
   assert.equal(await title.inputValue(), "后续草稿");
   assert.equal(writes, 1);
-  assert.deepEqual(await coverColors(page, uploaded), [[0, 255, 0, 255], [255, 0, 255, 255], [0, 0, 255, 255]], "PNG 应包含隔离播放器的 AI 字幕");
+  assert.deepEqual(await coverColors(page, uploaded), [[0, 255, 255, 255], [255, 0, 255, 255], [30, 0, 0, 255]], "PNG 应包含已保存的标题、AI 字幕和第 30 帧");
   assert.equal(await page.locator(".home-cover-capture").count(), 0);
   console.log("PASS: 重新聚焦和继续编辑不打断第 30 帧取图，封面回执不覆盖新草稿");
 } finally {

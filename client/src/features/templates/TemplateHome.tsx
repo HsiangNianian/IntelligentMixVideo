@@ -35,7 +35,7 @@ function useTemplateCollection(revision: number, active: boolean) {
   const address = apiBase();
   const previousAddress = useRef(address);
 
-  const load = useCallback(async (manual = false) => {
+  const load = useCallback(async (manual = false, publishing?: EditingState["pendingCovers"]) => {
     running.current?.abort();
     const controller = new AbortController();
     const { signal } = controller;
@@ -50,8 +50,11 @@ function useTemplateCollection(revision: number, active: boolean) {
       setTemplates(items);
       const missing = manual ? await syncLoadedCovers(items) : new Set<string>();
       if (signal.aborted) return;
-      const pending = items.filter(item => !item.validation_error && (needsInitialCover(item) || (manual
-        && (missing.has(item.template_id) || !item.cover?.url || item.cover.revision !== item.cover.publishedRevision))));
+      // 手动刷新仍读取完整列表，但不重复申请共享或抢占编辑器正在发布的修订。
+      const pending = items.filter(item => !item.validation_error
+        && publishing?.get(item.template_id) !== (item.cover?.revision ?? item.template_id)
+        && (needsInitialCover(item) || (manual
+          && (missing.has(item.template_id) || !item.cover?.url || item.cover.revision !== item.cover.publishedRevision))));
       setBatch({ pending: new Set(pending), missing, address });
       if (!pending.length) setRefreshing(false);
     } catch (reason) {
@@ -172,7 +175,8 @@ function useTemplateCollection(revision: number, active: boolean) {
     queueMicrotask(() => { if (mounted) void load(); });
     return () => { mounted = false; running.current?.abort(); };
   }, [revision, load]);
-  return { templates, loading, error, refreshing, authorize, refresh: (): void => { void load(); }, sync: () => { void load(true); } };
+  return { templates, loading, error, refreshing, authorize, refresh: (): void => { void load(); },
+    sync: (publishing?: EditingState["pendingCovers"]) => { void load(true, publishing); } };
 }
 
 type Collection = Pick<ReturnType<typeof useTemplateCollection>, "templates" | "loading" | "error" | "refresh">;
@@ -220,7 +224,7 @@ export function TemplateHome({ onSelect, onDelete, onOpenRemotion, onOpenSetting
   const state = sectionState(cloud);
   return <>
     <HomeView cloudState={state} onCreate={() => setCreating(true)} onOpenEffects={onOpenRemotion} onOpenSettings={onOpenSettings}
-      count={state === "ready" ? cloud.templates.length : 0} refreshing={cloud.loading || cloud.refreshing} onRefresh={cloud.sync} query={query} onSearch={setQuery}>
+      count={state === "ready" ? cloud.templates.length : 0} refreshing={cloud.loading || cloud.refreshing} onRefresh={() => cloud.sync(editing?.pendingCovers)} query={query} onSearch={setQuery}>
       {cloud.authorize && <Button type="button" variant="outline" size="sm" onClick={cloud.authorize}>共享当前标签页以补截封面</Button>}
       <TemplateCollection collection={cloud} query={query} onCreate={() => setCreating(true)} onSelect={onSelect} onDelete={onDelete} editing={editing} />
     </HomeView>
