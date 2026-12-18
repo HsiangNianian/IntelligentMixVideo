@@ -310,6 +310,22 @@ def test_segmented_slow_and_loop(upstreams, sources, client, body, mode):
     assert clips[-1]["TimelineIn"] == timeline["AudioTracks"][0]["AudioTrackClips"][-1]["TimelineIn"] == 5.476
 
 
+@pytest.mark.parametrize("mode", [3, 4])
+def test_segmented_minimum_speed(upstreams, sources, client, body, mode):
+    """两组末镜均为 80 毫秒，补到 800 毫秒用 0.1 倍速，补到 801 毫秒才定格。"""
+    body["materialEditType"] = mode
+    sources.update({"red.mp4?token=a%2Fb": 1.541, "unused.mp4": 0.08, "blue.mp4": 1.211, "extra.mp4": 0.08})
+    response = client.post(BASE + "/segmented", json=body)
+    assert response.status_code == 200
+    assert finished(client, response.json()["data"])["status"] == "succeeded"
+    timeline = json.loads(upstreams["submits"][0]["timeline"])
+    clips = timeline["VideoTracks"][0]["VideoTrackClips"]
+    assert clips[2]["Out"] == clips[4]["Out"] == 0.08
+    assert clips[2]["Speed"] == 0.1
+    assert {"Type": "FreezeFrame", "Duration": 0.721} in clips[4]["Effects"]
+    assert [clips[i]["TimelineOut"] for i in (2, 4)] == [3.464, 5.476]
+
+
 @pytest.mark.parametrize("source,expected", [(2.141, "freeze"), (2.140, "slow"), (1.340, "loop")])
 @pytest.mark.anyio
 async def test_segmented_fill_thresholds(sources, body, source, expected):

@@ -149,7 +149,7 @@ async def audio_duration_ms(url: str, timeout: float) -> int:
 
 async def plan_groups(groups: list[dict], timeout: float, fps: int) -> dict:
     """配音固定每组毫秒边界，镜头累计到微秒。补时只动本组末条，源出点与成片时长分开保存。"""
-    materials, durations, narration, fills = [], [], [], []
+    materials, durations_us, narration, fills = [], [], [], []
     video_seconds = {}
     loop_budget = MAX_LOOP_CLIPS
     for index, group in enumerate(groups):
@@ -170,7 +170,7 @@ async def plan_groups(groups: list[dict], timeout: float, fps: int) -> dict:
             elapsed += seconds
             end_us = round(min(elapsed, target_ms / 1000) * 1_000_000)
             materials.append({"fileUrl": url, "type": item["type"]})
-            durations.append((end_us - cursor_us) / 1_000_000)
+            durations_us.append(end_us - cursor_us)
             cursor_us = end_us
             # 先判断缺口，再决定是否探测下一条，避免只用几帧备用画面。
             if target_us - cursor_us <= MAX_FREEZE_GAP_US:
@@ -187,17 +187,18 @@ async def plan_groups(groups: list[dict], timeout: float, fps: int) -> dict:
                 end_us = round(min(elapsed, target_ms / 1000) * 1_000_000)
                 fills.append({"index": len(materials), "mode": "loop"})
                 materials.append(materials[-1])
-                durations.append((end_us - cursor_us) / 1_000_000)
+                durations_us.append(end_us - cursor_us)
                 cursor_us = end_us
                 gap_us = target_us - cursor_us
                 loop_budget -= 1
 
         if gap_us:
-            # 图片直接延长。视频低于 IMS 最低速率或循环预算耗尽时定格，始终保留完整配音。
-            source = durations[-1]
-            durations[-1] = round(source + gap_us / 1_000_000, 6)
+            # 用整数微秒判断 IMS 的 0.1 倍速下限，避免浮点误差把恰好十倍的时长判为定格。
+            source_us = durations_us[-1]
+            durations_us[-1] += gap_us
             if item["type"] == "video":
-                mode = "slow" if slow and source / durations[-1] >= 0.1 else "freeze"
-                fills.append({"index": len(materials) - 1, "mode": mode, "source_duration": source})
+                mode = "slow" if slow and source_us * 10 >= durations_us[-1] else "freeze"
+                fills.append({"index": len(materials) - 1, "mode": mode, "source_duration": source_us / 1_000_000})
         narration.append({"url": group["audio"], "duration_ms": target_ms})
-    return {"materials": materials, "material_durations": durations, "narration": narration, "material_fills": fills}
+    return {"materials": materials, "material_durations": [us / 1_000_000 for us in durations_us],
+            "narration": narration, "material_fills": fills}

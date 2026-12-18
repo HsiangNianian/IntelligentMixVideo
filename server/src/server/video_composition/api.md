@@ -80,7 +80,7 @@ ME 与 TC 共用下列规则，无需新增参数。中段缺口超过 0.2 秒�
 
 例如中段配音 5.199 秒，前两条视频分别为 3 秒和 2.1 秒。第二条视频的末帧保持 0.099 秒，无需读取第三条备用视频。
 
-[IMS 视频速率](https://help.aliyun.com/zh/ims/developer-reference/timeline-configuration-description)最低为 0.1 倍。所需速率更低、循环源短于一帧，或单次任务已额外展开 500 个循环片段时，剩余缺口改用定格。循环接缝不参与转场选点。[IMS 静帧](https://help.aliyun.com/zh/ims/developer-reference/effect-configuration-description)所在镜头两侧不叠加原生转场，独立的 Remotion 叠加仍按模板处理。任务恢复沿用已保存的画面、配音和补时计划。
+[IMS 视频速率](https://help.aliyun.com/zh/ims/developer-reference/timeline-configuration-description)最低为 0.1 倍，恰好达到下限时仍慢放。所需速率更低、循环源短于一帧，或单次任务已额外展开 500 个循环片段时，剩余缺口改用定格。循环接缝不参与转场选点。[IMS 静帧](https://help.aliyun.com/zh/ims/developer-reference/effect-configuration-description)所在镜头两侧跳过原生转场，不占用转场间隔，也不推进顺序候选。Remotion 叠加仍按模板处理。任务恢复沿用已保存的画面、配音和补时计划。
 
 升级期间，分段任务的创建与查询应路由到新版服务。分段任务在数据库中使用带 `seg_` 前缀的状态，旧版调度器不会领取这些任务或通知。对外仍返回普通任务状态。回滚前应先停收分段请求，并等已受理的分段任务和通知处理完毕。
 

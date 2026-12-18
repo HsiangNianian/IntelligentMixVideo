@@ -212,20 +212,18 @@ def build_timeline(
             raise ValueError("素材时长不足以覆盖成片")
 
     # 分段补时不延长源出点。循环片段已在计划中展开，各自从源零点播放。
-    frozen_boundaries = set()
     if grouped:
         for fill in material_fills or []:
             if fill["mode"] == "loop":
                 continue
             clip = clips[fill["index"]]
             clip["Out"] = fill["source_duration"]
-            length = round(clip["TimelineOut"] - clip["TimelineIn"], 6)
+            source_us = round(clip["Out"] * 1_000_000)
+            length_us = round((clip["TimelineOut"] - clip["TimelineIn"]) * 1_000_000)
             if fill["mode"] == "slow":
-                clip["Speed"] = clip["Out"] / length
+                clip["Speed"] = source_us / length_us
             else:
-                clip["Effects"].append({"Type": "FreezeFrame", "Duration": round(length - clip["Out"], 6)})
-                # IMS 定格不能与原生转场混用，排除该镜头两侧。Remotion 叠加仍独立渲染。
-                frozen_boundaries.update((fill["index"], fill["index"] + 1))
+                clip["Effects"].append({"Type": "FreezeFrame", "Duration": (length_us - source_us) / 1_000_000})
 
     warnings = []
     def text(role: str, content: str, start: float, end: float,
@@ -317,6 +315,8 @@ def build_timeline(
                        if track.target == "remotion" and track.text_target is not None and track.language != "en"
                        and _bilingual_asset(remotion_assets or {}, track.sprite_id)}
     tracks = [track for track in template.tracks if track.target != "remotion" and (track.target, track.language) not in remotion_texts]
+    # 带补时计划的分段任务需要两端共用的切点兼容性检查。
+    use_keyword_transitions = use_keyword_transitions or bool(material_fills)
     if not template.transition_enabled or layout:
         tracks = [track for track in tracks if track.target != "transition"]
     elif use_keyword_transitions or template.transition_mode is not None:
@@ -354,7 +354,7 @@ def build_timeline(
         track_parameters = parameters_for(track.editor)
         applied = resolved.tracks[track.id]
         if track.target == "transition":
-            if applied.end > applied.start and track.transition_boundary not in frozen_boundaries:
+            if applied.end > applied.start:
                 clips[track.transition_boundary - 1]["Effects"].append({
                     "Type": "DLTransition", **track_parameters["transition"], "Duration": round(applied.end - applied.start, 10),
                 })
