@@ -16,11 +16,13 @@ export interface CloudTemplateSummary {
   description?: string;
 }
 
-interface RawTrackParam {
+export interface RawTrackParam {
   key: string;
   numberValue?: number;
   stringValue?: string;
   boolValue?: boolean;
+  stringListValue?: { values?: string[] } | string[];
+  numberListValue?: { values?: number[] } | number[];
 }
 
 interface RawRemotionTrack {
@@ -32,6 +34,7 @@ interface RawRemotionTrack {
   textTarget?: string;
   editor?: {
     remotion?: {
+      businessTarget?: string;
       parameters?: RawTrackParam[];
       transform?: Record<string, number>;
     };
@@ -56,6 +59,8 @@ export interface LoadedCloudTrack {
   id: string;
   spriteId: string;
   textTarget: string;
+  textProp?: string;
+  keywordsProp?: string;
   startSeconds: number;
   durationSeconds: number | null;
   width: number;
@@ -84,6 +89,11 @@ export interface CloudTemplateStageProps extends Record<string, unknown> {
   transparentBg: boolean;
 }
 
+export interface RequestedTextOverrides {
+  title?: string;
+  subtitle?: string;
+}
+
 /** 沙箱隔离策略：禁用同源、网络访问与表单提交，仅允许内联脚本与 data/blob 媒体和字体。 */
 export const SANDBOX_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none';";
@@ -100,19 +110,139 @@ function safeJsonForScript(value: unknown): string {
     .replace(/\u2029/g, "\\u2029");
 }
 
-/** 合并云端模板的轨道覆盖参数到 Sprite 默认配置。 */
-function mergeValues(
+/** 合并云端模板的轨道覆盖参数到 Sprite 默认配置，完整支持标量与 stringListValue/numberListValue 数组覆盖。 */
+export function mergeValues(
   defaults: Record<string, unknown>,
   params: RawTrackParam[],
 ): Record<string, unknown> {
   const next: Record<string, unknown> = { ...defaults };
   for (const item of params) {
     if (!item?.key) continue;
-    if (typeof item.numberValue === "number") next[item.key] = item.numberValue;
-    else if (typeof item.stringValue === "string") next[item.key] = item.stringValue;
-    else if (typeof item.boolValue === "boolean") next[item.key] = item.boolValue;
+    if (item.stringListValue !== undefined) {
+      const list = Array.isArray(item.stringListValue)
+        ? item.stringListValue
+        : Array.isArray(item.stringListValue.values)
+          ? item.stringListValue.values
+          : null;
+      if (list) next[item.key] = [...list];
+    } else if (item.numberListValue !== undefined) {
+      const list = Array.isArray(item.numberListValue)
+        ? item.numberListValue
+        : Array.isArray(item.numberListValue.values)
+          ? item.numberListValue.values
+          : null;
+      if (list) next[item.key] = [...list];
+    } else if (typeof item.numberValue === "number") {
+      next[item.key] = item.numberValue;
+    } else if (typeof item.stringValue === "string") {
+      next[item.key] = item.stringValue;
+    } else if (typeof item.boolValue === "boolean") {
+      next[item.key] = item.boolValue;
+    }
   }
   return next;
+}
+
+/** 在对象副本上按点路径设置属性值，避免污染模板原始默认配置。 */
+function setNestedPath(target: Record<string, unknown>, path: string, value: unknown): boolean {
+  const parts = path.split(".").filter(Boolean);
+  if (parts.length === 0) return false;
+  let current: Record<string, unknown> = target;
+  for (let i = 0; i < parts.length - 1; i += 1) {
+    const key = parts[i];
+    const next = current[key];
+    if (!next || typeof next !== "object" || Array.isArray(next)) return false;
+    current[key] = { ...(next as Record<string, unknown>) };
+    current = current[key] as Record<string, unknown>;
+  }
+  current[parts[parts.length - 1]] = value;
+  return true;
+}
+
+/** 将请求中的标题或字幕替换到对应 textTarget 的 Sprite 参数副本中，并清理已过期的模板示例关键词。 */
+export function applyRequestedText(
+  track: LoadedCloudTrack,
+  overrides: RequestedTextOverrides,
+): LoadedCloudTrack {
+  const target = track.textTarget;
+  const replacement =
+    target === "title"
+      ? overrides.title?.trim()
+      : target === "subtitle"
+        ? overrides.subtitle?.trim()
+        : undefined;
+  if (!replacement) return track;
+
+  const nextValues: Record<string, unknown> = structuredClone(track.values);
+  const candidates = [
+    ...(track.textProp ? [track.textProp] : []),
+    "text",
+    "0_text",
+    target,
+  ];
+  let injected = false;
+  for (const key of candidates) {
+    if (key.includes(".")) {
+      if (setNestedPath(nextValues, key, replacement)) {
+        injected = true;
+        break;
+      }
+    } else if (key in nextValues || key === track.textProp) {
+      nextValues[key] = replacement;
+      injected = true;
+      break;
+    }
+  }
+  if (!injected) {
+    nextValues[track.textProp || "text"] = replacement;
+  }
+
+  // 替换文案后清空模板自带的示例关键词，避免旧示例词错误高亮新文案。
+  const keywordsKey = track.keywordsProp || ("keywords" in nextValues ? "keywords" : "");
+  if (keywordsKey) {
+    if (keywordsKey.includes(".")) setNestedPath(nextValues, keywordsKey, []);
+    else if (Array.isArray(nextValues[keywordsKey])) nextValues[keywordsKey] = [];
+  }
+
+  return { ...track, values: nextValues };
+}
+
+/** 将外层合成帧号按真实秒数换算到单个 Sprite 自身的帧率与可见区间，循环模式仅在轨道有效区间内循环。 */
+export function resolveTrackFrame(params: {
+  frame: number;
+  compositionFps: number;
+  compositionDurationInFrames: number;
+  track: Pick<LoadedCloudTrack, "startSeconds" | "durationSeconds" | "fps" | "nativeDurationInFrames">;
+  loopToFill: boolean;
+}): {
+  visible: boolean;
+  localFrame: number;
+  targetInnerFrames: number;
+} {
+  const compFps = Math.max(1, params.compositionFps);
+  const spriteFps = Math.max(1, params.track.fps);
+  const nativeFrames = Math.max(1, params.track.nativeDurationInFrames);
+  const compTime = params.frame / compFps;
+  const compDuration = params.compositionDurationInFrames / compFps;
+
+  const start = Math.max(0, params.track.startSeconds);
+  const end =
+    params.track.durationSeconds !== null && params.track.durationSeconds > 0
+      ? Math.min(compDuration, start + params.track.durationSeconds)
+      : compDuration;
+  const visible = end > start && compTime >= start - 1e-6 && compTime < end - 1e-6;
+
+  const windowSpriteFrames = Math.max(1, Math.round(Math.max(0, end - start) * spriteFps));
+  const targetInnerFrames = params.loopToFill
+    ? nativeFrames
+    : Math.max(nativeFrames, windowSpriteFrames);
+  const elapsedSeconds = Math.max(0, compTime - start);
+  const elapsedSpriteFrame = Math.max(0, Math.round(elapsedSeconds * spriteFps));
+  const localFrame = params.loopToFill
+    ? elapsedSpriteFrame % nativeFrames
+    : Math.min(targetInnerFrames - 1, elapsedSpriteFrame);
+
+  return { visible, localFrame, targetInnerFrames };
 }
 
 /** 将二进制字体字节编码为 data: URL，便于在 connect-src 'none' 沙箱与 SVG foreignObject 中离线绘制。 */
@@ -227,6 +357,31 @@ async function fetchInlinedFonts(
     }),
   );
   return results;
+}
+
+/** 读取 Sprite 发布元数据中的 textProp/keywordsProp，缺失或旧服务端时静默回退默认字段名。 */
+async function fetchSpriteTextProps(
+  baseUrl: string,
+  spriteId: string,
+): Promise<{ textProp?: string; keywordsProp?: string }> {
+  try {
+    const res = await fetch(`${baseUrl}/api/sprites/${encodeURIComponent(spriteId)}`);
+    if (!res.ok) return {};
+    const data = (await res.json()) as {
+      textProp?: string;
+      text_prop?: string;
+      keywordsProp?: string;
+      keywords_prop?: string;
+      sprite?: { textProp?: string; text_prop?: string; keywordsProp?: string; keywords_prop?: string };
+    };
+    const src = data.sprite ?? data;
+    return {
+      textProp: src.textProp || src.text_prop || undefined,
+      keywordsProp: src.keywordsProp || src.keywords_prop || undefined,
+    };
+  } catch {
+    return {};
+  }
 }
 
 /** 构造在无同源权限 `<iframe sandbox="allow-scripts">` 中运行的隔离文档：执行预览包并按指令回传纯像素 ImageBitmap。 */
@@ -391,8 +546,12 @@ export async function loadCloudTemplateBundle(
   const loadedTracks: LoadedCloudTrack[] = [];
   for (const track of remotionTracks) {
     const spriteId = track.spriteId!;
-    log(`拉取 Remotion Sprite: ${spriteId} (${track.textTarget ?? "layer"})`);
-    const previewRes = await fetch(`${baseUrl}/api/sprites/${encodeURIComponent(spriteId)}/preview`);
+    const textTarget = track.textTarget ?? track.editor?.remotion?.businessTarget ?? "remotion";
+    log(`拉取 Remotion Sprite: ${spriteId} (${textTarget})`);
+    const [previewRes, spriteProps] = await Promise.all([
+      fetch(`${baseUrl}/api/sprites/${encodeURIComponent(spriteId)}/preview`),
+      fetchSpriteTextProps(baseUrl, spriteId),
+    ]);
     if (!previewRes.ok) throw new Error(`拉取 Sprite ${spriteId} 预览失败（HTTP ${previewRes.status}）`);
     const parsed = parsePreviewBundle(await previewRes.text());
     const mergedValues = mergeValues(parsed.config, track.editor?.remotion?.parameters ?? []);
@@ -400,7 +559,9 @@ export async function loadCloudTemplateBundle(
     loadedTracks.push({
       id: track.id,
       spriteId,
-      textTarget: track.textTarget ?? "remotion",
+      textTarget,
+      textProp: spriteProps.textProp,
+      keywordsProp: spriteProps.keywordsProp,
       startSeconds: typeof track.start === "number" ? track.start : 0,
       durationSeconds: typeof track.duration === "number" ? track.duration : null,
       width: parsed.composition.width,
@@ -440,22 +601,19 @@ function CloudSpriteLayer({ track, loopToFill }: { track: LoadedCloudTrack; loop
     new Map<number, { resolve: (bitmap: ImageBitmap) => void; reject: (err: Error) => void }>(),
   );
 
-  const channel = useMemo(() => crypto.randomUUID(), [track, loopToFill, durationInFrames]);
-  const sandboxHtml = useMemo(
-    () => buildTrackSandboxHtml(track, channel, durationInFrames, loopToFill),
-    [track, channel, durationInFrames, loopToFill],
-  );
+  const { visible, localFrame, targetInnerFrames } = resolveTrackFrame({
+    frame,
+    compositionFps: fps,
+    compositionDurationInFrames: durationInFrames,
+    track,
+    loopToFill,
+  });
 
-  const startFrame = Math.max(0, Math.round(track.startSeconds * fps));
-  const trackFrames =
-    track.durationSeconds !== null && track.durationSeconds > 0
-      ? Math.max(1, Math.round(track.durationSeconds * fps))
-      : durationInFrames;
-  const visible = loopToFill ? true : frame >= startFrame && frame < startFrame + trackFrames;
-  const targetInnerFrames = Math.max(track.nativeDurationInFrames, Math.min(trackFrames, durationInFrames));
-  const localFrame = loopToFill
-    ? frame % Math.max(1, track.nativeDurationInFrames)
-    : Math.max(0, Math.min(targetInnerFrames - 1, frame - startFrame));
+  const channel = useMemo(() => crypto.randomUUID(), [track, loopToFill, targetInnerFrames]);
+  const sandboxHtml = useMemo(
+    () => buildTrackSandboxHtml(track, channel, targetInnerFrames, loopToFill),
+    [track, channel, targetInnerFrames, loopToFill],
+  );
 
   // 严格校验消息来源为当前沙箱 iframe 且匹配随机通道 ID。
   useEffect(() => {
@@ -559,7 +717,7 @@ function CloudSpriteLayer({ track, loopToFill }: { track: LoadedCloudTrack; loop
               channel,
               requestId,
               frame: localFrame,
-              targetFrames: loopToFill ? track.nativeDurationInFrames : targetInnerFrames,
+              targetFrames: targetInnerFrames,
             },
             "*",
           );
@@ -592,7 +750,7 @@ function CloudSpriteLayer({ track, loopToFill }: { track: LoadedCloudTrack; loop
       pendingRef.current.delete(requestId);
       finishRender();
     };
-  }, [frame, localFrame, visible, isRendering, channel, loopToFill, targetInnerFrames, track.id, track.width, track.height, track.nativeDurationInFrames]);
+  }, [frame, localFrame, visible, isRendering, channel, targetInnerFrames, track.id, track.width, track.height]);
 
   return (
     <>

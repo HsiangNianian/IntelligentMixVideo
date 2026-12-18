@@ -109,6 +109,7 @@ export function buildWebRenderOptions(params: {
 }
 
 export interface OverlayCompositionInput {
+  requestId?: string;
   styleId: string;
   overlayUrl: string;
   materialUrl: string;
@@ -117,7 +118,7 @@ export interface OverlayCompositionInput {
   title?: string;
 }
 
-/** 校验并构造携带 overlayUrl 的纯素材无声合成请求体，用于触发端云协同 IMS 叠加渲染。 */
+/** 校验并构造携带 overlayUrl 与可选幂等 requestId 的纯素材无声合成请求体，用于触发端云协同 IMS 叠加渲染。 */
 export function buildOverlayCompositionPayload(input: OverlayCompositionInput): Record<string, unknown> {
   const styleId = input.styleId.trim();
   const overlayUrl = input.overlayUrl.trim();
@@ -129,7 +130,9 @@ export function buildOverlayCompositionPayload(input: OverlayCompositionInput): 
     throw new Error("成片时长必须为正数");
   }
   const title = input.title?.trim();
+  const requestId = input.requestId?.trim();
   return {
+    ...(requestId ? { requestId } : {}),
     styleId,
     overlayUrl,
     ...(title ? { title } : {}),

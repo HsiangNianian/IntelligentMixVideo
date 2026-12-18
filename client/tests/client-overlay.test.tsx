@@ -10,10 +10,15 @@ import {
 } from "@/features/client_overlay/overlayConfig";
 import {
   SANDBOX_CSP,
+  applyRequestedText,
   buildTrackSandboxHtml,
   loadCloudTemplateBundle,
+  mergeValues,
   parsePreviewBundle,
+  resolveTrackFrame,
+  type LoadedCloudTrack,
 } from "@/features/client_overlay/cloudSpriteLoader";
+import { ClientOverlayWorkspace, mergeTaskStatus } from "@/features/client_overlay/ClientOverlayWorkspace";
 import { createComposition } from "@/features/video_composition/api";
 import HomePage from "@/pages/HomePage";
 import { fetchMock } from "./setup";
@@ -166,4 +171,178 @@ test("预览包解析不执行脚本且沙箱文档强制隔离 CSP 与同源字
   expect(html).toContain(`content="${SANDBOX_CSP}"`);
   expect(html).toContain("connect-src 'none'");
   expect(html).not.toContain("allow-same-origin");
+});
+
+// 场景：mergeValues 正确解码 stringListValue 与 numberListValue 数组覆盖参数。
+test("mergeValues 支持 stringListValue 和 numberListValue 数组覆盖", () => {
+  const merged = mergeValues(
+    { keywords: ["旧词"], colors: ["#000"], steps: [1], title: "默认" },
+    [
+      { key: "keywords", stringListValue: { values: ["新品", "优惠"] } },
+      { key: "colors", stringListValue: ["#ff0000", "#00ff00"] },
+      { key: "steps", numberListValue: { values: [0, 30] } },
+      { key: "title", stringValue: "新标题" },
+    ],
+  );
+  expect(merged).toEqual({
+    keywords: ["新品", "优惠"],
+    colors: ["#ff0000", "#00ff00"],
+    steps: [0, 30],
+    title: "新标题",
+  });
+});
+
+// 场景：applyRequestedText 将请求标题与字幕替换到对应 textTarget 的 Sprite 参数副本中并清理示例关键词。
+test("applyRequestedText 注入请求标题与字幕而不修改原始模板值", () => {
+  const baseTrack: LoadedCloudTrack = {
+    id: "t-title",
+    spriteId: "sp-1",
+    textTarget: "title",
+    textProp: "layer.text",
+    keywordsProp: "layer.keywords",
+    startSeconds: 0,
+    durationSeconds: 3,
+    width: 1080,
+    height: 1920,
+    fps: 30,
+    nativeDurationInFrames: 90,
+    values: { layer: { text: "模板示例标题", keywords: ["示例"] }, color: "#fff" },
+    transform: {},
+    hostRaw: "{}",
+    patchedBundleJs: "{}",
+    fonts: [],
+  };
+
+  const substituted = applyRequestedText(baseTrack, { title: "真实业务标题", subtitle: "真实字幕" });
+  expect((substituted.values.layer as Record<string, unknown>).text).toBe("真实业务标题");
+  expect((substituted.values.layer as Record<string, unknown>).keywords).toEqual([]);
+  // 原对象保持不变。
+  expect((baseTrack.values.layer as Record<string, unknown>).text).toBe("模板示例标题");
+  expect((baseTrack.values.layer as Record<string, unknown>).keywords).toEqual(["示例"]);
+
+  const subtitleTrack: LoadedCloudTrack = {
+    ...baseTrack,
+    id: "t-sub",
+    textTarget: "subtitle",
+    textProp: "text",
+    keywordsProp: "keywords",
+    values: { text: "旧字幕", keywords: ["旧"] },
+  };
+  const substitutedSub = applyRequestedText(subtitleTrack, { subtitle: "新字幕内容" });
+  expect(substitutedSub.values.text).toBe("新字幕内容");
+  expect(substitutedSub.values.keywords).toEqual([]);
+});
+
+// 场景：resolveTrackFrame 在循环模式下仍保留轨道起止区间，并在不同 Sprite 帧率间按秒准确换算。
+test("resolveTrackFrame 保留轨道可见区间并正确换算不同 Sprite FPS", () => {
+  const track = { startSeconds: 2, durationSeconds: 3, fps: 60, nativeDurationInFrames: 90 };
+
+  // 起点前（1.5s）即使 loopToFill=true 仍不可见。
+  expect(
+    resolveTrackFrame({ frame: 45, compositionFps: 30, compositionDurationInFrames: 300, track, loopToFill: true }).visible,
+  ).toBe(false);
+
+  // 2.5s 处于 [2, 5) 区间内，相对起点经过 0.5s，对应 60fps Sprite 的第 30 帧。
+  const mid = resolveTrackFrame({ frame: 75, compositionFps: 30, compositionDurationInFrames: 300, track, loopToFill: true });
+  expect(mid.visible).toBe(true);
+  expect(mid.localFrame).toBe(30);
+
+  // 4.0s 相对起点经过 2.0s（120 帧 @ 60fps），loopToFill=true 对 90 帧取模为第 30 帧。
+  const looped = resolveTrackFrame({ frame: 120, compositionFps: 30, compositionDurationInFrames: 300, track, loopToFill: true });
+  expect(looped.visible).toBe(true);
+  expect(looped.localFrame).toBe(30);
+
+  // 5.5s 超出 [2, 5) 区间后不可见。
+  expect(
+    resolveTrackFrame({ frame: 165, compositionFps: 30, compositionDurationInFrames: 300, track, loopToFill: true }).visible,
+  ).toBe(false);
+});
+
+// 场景：mergeTaskStatus 拒绝迟到的非终态响应覆盖同一任务的终态结果。
+test("mergeTaskStatus 防止过期刷新覆盖已终态任务", () => {
+  const finished = {
+    taskId: "t-1",
+    status: "succeeded" as const,
+    stage: "completed",
+    result: { videoUrl: "https://oss.example.com/done.mp4", durationSeconds: 5 },
+    error: null,
+    createdAt: "2026-12-18T00:00:00Z",
+    updatedAt: "2026-12-18T00:01:00Z",
+  };
+  const stale = { ...finished, status: "processing" as const, stage: "rendering", result: null };
+  expect(mergeTaskStatus(finished, stale)).toBe(finished);
+});
+
+// 场景：提交失败重试沿用同一幂等 requestId；POST 成功但首次 GET 失败时仍保留 taskId 且后续查询可恢复。
+test("幂等重试复用 requestId 且首次状态查询失败不丢失 taskId", async () => {
+  const postBodies: Record<string, unknown>[] = [];
+  let postCount = 0;
+  let getCount = 0;
+
+  fetchMock.mockImplementation((async (url, init) => {
+    const href = String(url);
+    if (href.endsWith("/template")) return jsonListResponse([savedTemplate()]);
+    if (href.includes(`/template/${savedTemplate().template_id}`)) {
+      return Response.json({
+        template: {
+          name: savedTemplate().name,
+          tracks: { tracks: [{ id: "t1", target: "remotion", spriteId: "sp-1", start: 0, duration: 5 }] },
+        },
+      });
+    }
+    if (href.endsWith("/api/sprites/sp-1")) return Response.json({ textProp: "text" });
+    if (href.endsWith("/api/sprites/sp-1/preview")) {
+      return new Response(
+        '<!doctype html><html><body><div id="root"></div><script type="application/json" id="imv-preview-host">{"config":{"text":"示例"}}</script><script>/* imv-preview-protocol 3 */ (()=>{var init={composition:{width:1080,height:1920,fps:30,duration_in_frames:90}};function App(){return (0,j.jsx)(P,{ref:r,component:C,inputProps:{}});}function m(){(0,d.createRoot)(document.getElementById("root")).render((0,j.jsx)(App,{}));}m();})();</script></body></html>',
+        { status: 200, headers: { "content-type": "text/html" } },
+      );
+    }
+    if (href.endsWith("/api/v1/video-compositions") && init?.method === "POST") {
+      postCount += 1;
+      postBodies.push(JSON.parse(String(init.body)));
+      if (postCount === 1) throw new Error("网络超时");
+      return Response.json({ code: 200, message: "操作成功", data: "22222222-2222-4222-8222-222222222222" });
+    }
+    if (href.endsWith("/api/v1/video-compositions/22222222-2222-4222-8222-222222222222")) {
+      getCount += 1;
+      if (getCount === 1) throw new Error("首次查询瞬态失败");
+      return Response.json({
+        taskId: "22222222-2222-4222-8222-222222222222",
+        status: "succeeded",
+        stage: "completed",
+        result: { videoUrl: "https://oss.example.com/final.mp4", durationSeconds: 5 },
+        error: null,
+        createdAt: "2026-12-18T00:00:00Z",
+        updatedAt: "2026-12-18T00:01:00Z",
+      });
+    }
+    return Response.json({});
+  }) as typeof fetch);
+
+  render(<ClientOverlayWorkspace />);
+  const tplButton = await screen.findByRole("button", { name: savedTemplate().name });
+  fireEvent.click(tplButton);
+  await waitFor(() => expect(screen.getByText(/已加载「/)).toBeTruthy());
+
+  fireEvent.change(screen.getByLabelText(/透明叠加视频公网直链/), {
+    target: { value: "https://oss.joyfile.net/a/overlay.webm" },
+  });
+  fireEvent.change(screen.getByLabelText(/底片素材公网直链/), {
+    target: { value: "https://oss.joyfile.net/a/bg.mp4" },
+  });
+
+  // 第一次提交网络失败，重试第二次必须复用同一个 requestId。
+  fireEvent.click(screen.getByRole("button", { name: "提交云端 IMS 叠加" }));
+  await waitFor(() => expect(screen.getByText("网络超时")).toBeTruthy());
+  fireEvent.click(screen.getByRole("button", { name: "提交云端 IMS 叠加" }));
+
+  // 第二次 POST 成功但首次 GET 失败，taskId 仍立即显示在界面上。
+  await waitFor(() => expect(screen.getByText(/任务 22222222-2222-4222-8222-222222222222/)).toBeTruthy());
+  expect(postBodies).toHaveLength(2);
+  expect(postBodies[0].requestId).toBe(postBodies[1].requestId);
+  expect(typeof postBodies[0].requestId).toBe("string");
+
+  // 再次查询后恢复到 succeeded 成片结果。
+  fireEvent.click(screen.getByRole("button", { name: "查询进度" }));
+  await waitFor(() => expect(screen.getByText("https://oss.example.com/final.mp4")).toBeTruthy());
 });

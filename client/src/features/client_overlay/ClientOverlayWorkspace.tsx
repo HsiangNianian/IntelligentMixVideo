@@ -1,4 +1,4 @@
-/** 端侧透明叠加与云端 IMS 合成工作区：拉取云端模板渲染 3 Mbps VP9+Alpha WebM，并提交 overlayUrl 闭环合成。 */
+/** 端侧透明叠加与云端 IMS 合成工作区：拉取云端模板注入请求文案后渲染 3 Mbps VP9+Alpha WebM，并通过幂等 requestId + overlayUrl 提交云端 IMS 合成。 */
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Player } from "@remotion/player";
 import {
@@ -16,6 +16,7 @@ import { apiBase } from "@/lib/api-base";
 import { createComposition, getComposition, type CompositionTask } from "@/features/video_composition/api";
 import {
   CloudTemplateStage,
+  applyRequestedText,
   fetchCloudTemplateList,
   loadCloudTemplateBundle,
   type CloudTemplateStageProps,
@@ -53,11 +54,26 @@ const CHECKERBOARD_STYLE = {
   backgroundSize: "24px 24px",
 };
 
-/** 端侧透明叠加工作区：支持云端模板端侧高码率渲染及 overlayUrl 提交至云端 IMS 合成。 */
+/** 合并任务状态：防止迟到的非终态响应回退同一任务的已完成/已失败状态。 */
+export function mergeTaskStatus(previous: CompositionTask | null, next: CompositionTask): CompositionTask {
+  if (
+    previous &&
+    previous.taskId === next.taskId &&
+    (previous.status === "succeeded" || previous.status === "failed") &&
+    next.status !== "succeeded" &&
+    next.status !== "failed"
+  ) {
+    return previous;
+  }
+  return next;
+}
+
+/** 端侧透明叠加工作区：支持云端模板文案替换、端侧高码率渲染及幂等 overlayUrl 提交至云端 IMS 合成。 */
 export function ClientOverlayWorkspace() {
   const overlayUrlId = useId();
   const materialUrlId = useId();
   const titleId = useId();
+  const subtitleId = useId();
 
   const serviceBase = apiBase();
   const [loadingCloud, setLoadingCloud] = useState(false);
@@ -65,7 +81,7 @@ export function ClientOverlayWorkspace() {
   const [templates, setTemplates] = useState<CloudTemplateSummary[]>([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState("");
   const [loadedTemplate, setLoadedTemplate] = useState<LoadedCloudTemplate | null>(null);
-  const [loopToFill, setLoopToFill] = useState(true);
+  const [loopToFill, setLoopToFill] = useState(false);
   const [useCloudResolution, setUseCloudResolution] = useState(true);
 
   const [formatId, setFormatId] = useState<OutputFormatPreset["id"]>("webm-vp9");
@@ -88,6 +104,7 @@ export function ClientOverlayWorkspace() {
   const [materialUrl, setMaterialUrl] = useState("");
   const [materialType, setMaterialType] = useState<"video" | "image">("video");
   const [compositionTitle, setCompositionTitle] = useState("");
+  const [overlaySubtitle, setOverlaySubtitle] = useState("");
   const [submittingIms, setSubmittingIms] = useState(false);
   const [imsError, setImsError] = useState("");
   const [imsTask, setImsTask] = useState<CompositionTask | null>(null);
@@ -95,6 +112,11 @@ export function ClientOverlayWorkspace() {
   const outputUrlRef = useRef("");
   const abortRef = useRef<AbortController | null>(null);
   const pollTimerRef = useRef<number | null>(null);
+  const templateLoadSeqRef = useRef(0);
+  const capabilitySeqRef = useRef(0);
+  const pendingRequestIdRef = useRef<string | null>(null);
+  const activeTaskIdRef = useRef<string | null>(null);
+  const pollSeqRef = useRef(0);
 
   const outputFormat = useMemo(
     () => OUTPUT_FORMATS.find((item) => item.id === formatId) ?? OUTPUT_FORMATS[0],
@@ -104,18 +126,31 @@ export function ClientOverlayWorkspace() {
     () => RESOLUTION_PRESETS.find((item) => item.id === resolutionId) ?? RESOLUTION_PRESETS[0],
     [resolutionId],
   );
-  const compositionWidth = loadedTemplate && useCloudResolution ? loadedTemplate.width : resolution.width;
-  const compositionHeight = loadedTemplate && useCloudResolution ? loadedTemplate.height : resolution.height;
-  const fps = loadedTemplate ? loadedTemplate.fps : 30;
+  const templateMatchesSelection =
+    loadedTemplate !== null && loadedTemplate.templateId === selectedTemplateId;
+  const compositionWidth = templateMatchesSelection && useCloudResolution ? loadedTemplate.width : resolution.width;
+  const compositionHeight = templateMatchesSelection && useCloudResolution ? loadedTemplate.height : resolution.height;
+  const fps = templateMatchesSelection ? loadedTemplate.fps : 30;
   const durationInFrames = Math.max(1, Math.round(seconds * fps));
+
+  // 将用户输入的标题与字幕实时替换到对应 textTarget 的 Sprite 参数副本中，确保预览与导出内容一致。
+  const effectiveTracks = useMemo(
+    () =>
+      templateMatchesSelection
+        ? loadedTemplate.tracks.map((track) =>
+            applyRequestedText(track, { title: compositionTitle, subtitle: overlaySubtitle }),
+          )
+        : [],
+    [templateMatchesSelection, loadedTemplate, compositionTitle, overlaySubtitle],
+  );
 
   const stageProps = useMemo<CloudTemplateStageProps>(
     () => ({
-      tracks: loadedTemplate?.tracks ?? [],
+      tracks: effectiveTracks,
       loopToFill,
       transparentBg: outputFormat.transparent,
     }),
-    [loadedTemplate, loopToFill, outputFormat.transparent],
+    [effectiveTracks, loopToFill, outputFormat.transparent],
   );
 
   /** 追加带时间戳的诊断日志，便于真机或桌面端排查编码与提交流程。 */
@@ -141,32 +176,41 @@ export function ClientOverlayWorkspace() {
     }
   }
 
-  /** 拉取并加载选中云端模板内的 Remotion Sprite 图层。 */
+  /** 切换模板时立即中止未完成渲染并清空旧模板，按请求序号忽略过期响应。 */
   async function handleSelectTemplate(templateId: string) {
+    abortRef.current?.abort();
+    const seq = ++templateLoadSeqRef.current;
     setSelectedTemplateId(templateId);
+    setLoadedTemplate(null);
+    setSummary(null);
+    setRenderError("");
+    setCloudError("");
     if (!templateId) {
-      setLoadedTemplate(null);
+      setLoadingCloud(false);
       return;
     }
     setLoadingCloud(true);
-    setCloudError("");
     try {
       const bundle = await loadCloudTemplateBundle(serviceBase, templateId, appendLog);
+      if (seq !== templateLoadSeqRef.current) return;
       setLoadedTemplate(bundle);
       appendLog(`云端模板「${bundle.name}」就绪: ${bundle.tracks.length} 条 Remotion 轨 (${bundle.width}×${bundle.height} @ ${bundle.fps}fps)`);
     } catch (error) {
+      if (seq !== templateLoadSeqRef.current) return;
       const msg = error instanceof Error ? error.message : String(error);
       setCloudError(msg);
       setLoadedTemplate(null);
       appendLog(`加载云端模板失败: ${msg}`);
     } finally {
-      setLoadingCloud(false);
+      if (seq === templateLoadSeqRef.current) setLoadingCloud(false);
     }
   }
 
-  /** 检测当前设备在指定格式、分辨率与数值码率下的端侧可编码能力。 */
+  /** 检测当前设备在指定格式、分辨率与数值码率下的端侧可编码能力，丢弃已过期的检测响应。 */
   async function runCapabilityCheck() {
+    const seq = ++capabilitySeqRef.current;
     setChecking(true);
+    setCapability(null);
     setCheckError("");
     try {
       const options = buildWebRenderOptions({
@@ -177,22 +221,25 @@ export function ClientOverlayWorkspace() {
         hardwareAcceleration: hwAccel,
       });
       const result = await canRenderMediaOnWeb(options);
+      if (seq !== capabilitySeqRef.current) return;
       setCapability(result);
       appendLog(
         `能力检测 (${outputFormat.id}, ${compositionWidth}×${compositionHeight}, ${(bitrateBps / 1_000_000).toFixed(1)}Mbps): canRender=${result.canRender}, codec=${result.resolvedVideoCodec ?? "none"}`,
       );
     } catch (error) {
+      if (seq !== capabilitySeqRef.current) return;
       const msg = error instanceof Error ? error.message : String(error);
       setCheckError(msg);
       appendLog(`能力检测异常: ${msg}`);
     } finally {
-      setChecking(false);
+      if (seq === capabilitySeqRef.current) setChecking(false);
     }
   }
 
-  /** 使用 @remotion/web-renderer 在端侧编码透明 WebM 并生成可下载预览对象。 */
+  /** 使用 @remotion/web-renderer 在端侧编码透明 WebM，仅当所选模板与已加载模板一致时允许启动。 */
   async function handleRender() {
-    if (rendering || !loadedTemplate) return;
+    if (rendering || !templateMatchesSelection || !loadedTemplate) return;
+    const renderTemplateId = loadedTemplate.templateId;
     setRendering(true);
     setRenderError("");
     setProgress(null);
@@ -214,7 +261,7 @@ export function ClientOverlayWorkspace() {
       const { getBlob } = await renderMediaOnWeb({
         composition: {
           component: CloudTemplateStage,
-          id: `client-overlay-${loadedTemplate.templateId.slice(0, 8)}`,
+          id: `client-overlay-${renderTemplateId.slice(0, 8)}`,
           width: compositionWidth,
           height: compositionHeight,
           fps,
@@ -230,14 +277,18 @@ export function ClientOverlayWorkspace() {
         hardwareAcceleration: renderOptions.hardwareAcceleration,
         outputTarget: renderOptions.outputTarget,
         signal: controller.signal,
-        onProgress: (p) => setProgress(p),
+        onProgress: (p) => {
+          if (!controller.signal.aborted) setProgress(p);
+        },
       });
+      if (controller.signal.aborted) return;
       const blob = await getBlob();
+      if (controller.signal.aborted) return;
       const elapsedMs = performance.now() - startedAt;
       if (outputUrlRef.current) URL.revokeObjectURL(outputUrlRef.current);
       const url = URL.createObjectURL(blob);
       outputUrlRef.current = url;
-      const filename = `overlay-${loadedTemplate.templateId.slice(0, 8)}-${compositionWidth}x${compositionHeight}-${seconds}s.${outputFormat.ext}`;
+      const filename = `overlay-${renderTemplateId.slice(0, 8)}-${compositionWidth}x${compositionHeight}-${seconds}s.${outputFormat.ext}`;
       setSummary({
         url,
         sizeBytes: blob.size,
@@ -253,21 +304,49 @@ export function ClientOverlayWorkspace() {
         `端侧合成完成: ${(blob.size / 1024).toFixed(1)} KB, 耗时 ${(elapsedMs / 1000).toFixed(2)}s (${(durationInFrames / (elapsedMs / 1000)).toFixed(1)} fps)`,
       );
     } catch (error) {
+      if (controller.signal.aborted) return;
       const msg = error instanceof Error ? error.message : String(error);
       setRenderError(msg);
       appendLog(`端侧合成失败: ${msg}`);
     } finally {
-      abortRef.current = null;
+      if (abortRef.current === controller) abortRef.current = null;
       setRendering(false);
     }
   }
 
-  /** 提交携带 overlayUrl 的云端 IMS 合成任务并启动状态轮询。 */
+  /** 拉取指定任务最新状态，按请求序号与任务 ID 过滤迟到响应，不覆盖已终态结果。 */
+  async function refreshImsTask(targetTaskId = activeTaskIdRef.current): Promise<"terminal" | "active" | "missing" | "error"> {
+    if (!targetTaskId) return "terminal";
+    const seq = ++pollSeqRef.current;
+    try {
+      const next = await getComposition(targetTaskId, undefined, serviceBase);
+      if (seq !== pollSeqRef.current || activeTaskIdRef.current !== targetTaskId) return "active";
+      setImsError("");
+      let finalStatus = next.status;
+      setImsTask((prev) => {
+        const merged = mergeTaskStatus(prev, next);
+        finalStatus = merged.status;
+        return merged;
+      });
+      appendLog(`IMS 任务 ${next.taskId.slice(0, 8)} 状态: ${finalStatus} / ${next.stage}`);
+      return finalStatus === "succeeded" || finalStatus === "failed" ? "terminal" : "active";
+    } catch (error) {
+      if (seq !== pollSeqRef.current || activeTaskIdRef.current !== targetTaskId) return "error";
+      const status = (error as { status?: number })?.status;
+      setImsError(error instanceof Error ? error.message : String(error));
+      return status === 404 ? "missing" : "error";
+    }
+  }
+
+  /** 提交携带稳定幂等键 requestId 与 overlayUrl 的云端 IMS 任务；创建成功后立即记录 taskId 并持续跟踪。 */
   async function handleSubmitIms() {
     setImsError("");
     setSubmittingIms(true);
     try {
+      const requestId = pendingRequestIdRef.current ?? crypto.randomUUID();
+      pendingRequestIdRef.current = requestId;
       const payload = buildOverlayCompositionPayload({
+        requestId,
         styleId: selectedTemplateId,
         overlayUrl,
         materialUrl,
@@ -276,9 +355,21 @@ export function ClientOverlayWorkspace() {
         title: compositionTitle,
       });
       const taskId = await createComposition(payload, serviceBase);
+      // 受理成功后立即清除本次幂等键并持久化 taskId，即使首次 GET 失败也不丢失任务跟踪。
+      pendingRequestIdRef.current = null;
+      activeTaskIdRef.current = taskId;
+      const now = new Date().toISOString();
+      setImsTask({
+        taskId,
+        status: "queued",
+        stage: "queued",
+        result: null,
+        error: null,
+        createdAt: now,
+        updatedAt: now,
+      });
       appendLog(`已提交端云协同 IMS 任务: ${taskId}`);
-      const initial = await getComposition(taskId, undefined, serviceBase);
-      setImsTask(initial);
+      await refreshImsTask(taskId);
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       setImsError(msg);
@@ -288,17 +379,10 @@ export function ClientOverlayWorkspace() {
     }
   }
 
-  /** 手动刷新当前 IMS 任务状态。 */
-  async function refreshImsTask() {
-    if (!imsTask) return;
-    try {
-      const next = await getComposition(imsTask.taskId, undefined, serviceBase);
-      setImsTask(next);
-      appendLog(`IMS 任务 ${next.taskId.slice(0, 8)} 状态: ${next.status} / ${next.stage}`);
-    } catch (error) {
-      setImsError(error instanceof Error ? error.message : String(error));
-    }
-  }
+  // 提交输入变化时生成新的幂等尝试边界，避免修改参数后复用到旧 requestId。
+  useEffect(() => {
+    pendingRequestIdRef.current = null;
+  }, [selectedTemplateId, overlayUrl, materialUrl, materialType, seconds, compositionTitle, serviceBase]);
 
   useEffect(() => {
     void loadTemplates();
@@ -308,18 +392,29 @@ export function ClientOverlayWorkspace() {
     void runCapabilityCheck();
   }, [outputFormat.id, compositionWidth, compositionHeight, bitrateBps, hwAccel]);
 
+  // 任务未达终态时持续轮询，瞬态 GET 失败后自动重试，直到成功、失败或 404。
+  const pollingTaskId = imsTask && imsTask.status !== "succeeded" && imsTask.status !== "failed" ? imsTask.taskId : null;
   useEffect(() => {
-    if (!imsTask || imsTask.status === "succeeded" || imsTask.status === "failed") return;
-    pollTimerRef.current = window.setTimeout(() => {
-      void refreshImsTask();
-    }, 5000);
+    if (!pollingTaskId) return;
+    let disposed = false;
+    function schedule() {
+      pollTimerRef.current = window.setTimeout(async () => {
+        if (disposed) return;
+        const outcome = await refreshImsTask(pollingTaskId!);
+        if (!disposed && (outcome === "active" || outcome === "error")) {
+          schedule();
+        }
+      }, 5000);
+    }
+    schedule();
     return () => {
+      disposed = true;
       if (pollTimerRef.current !== null) {
         window.clearTimeout(pollTimerRef.current);
         pollTimerRef.current = null;
       }
     };
-  }, [imsTask]);
+  }, [pollingTaskId, serviceBase]);
 
   useEffect(() => {
     return () => {
@@ -354,7 +449,7 @@ export function ClientOverlayWorkspace() {
             <Cloud className="size-4" />
             1. 选择云端模板（当前服务：{serviceBase}）
           </div>
-          {loadedTemplate ? (
+          {templateMatchesSelection ? (
             <span className="text-xs text-fg-muted">
               已加载「{loadedTemplate.name}」· {loadedTemplate.tracks.length} 条 Remotion 轨
             </span>
@@ -368,7 +463,7 @@ export function ClientOverlayWorkspace() {
               size="sm"
               variant={selectedTemplateId === item.templateId ? "default" : "outline"}
               onClick={() => void handleSelectTemplate(item.templateId)}
-              disabled={loadingCloud}
+              disabled={loadingCloud || rendering}
             >
               {item.name}
             </Button>
@@ -378,6 +473,29 @@ export function ClientOverlayWorkspace() {
           ) : null}
         </div>
         {cloudError ? <p className="text-xs text-destructive">{cloudError}</p> : null}
+
+        <div className="grid gap-3 pt-1 sm:grid-cols-2">
+          <div className="space-y-1">
+            <Label htmlFor={titleId} className="text-xs text-fg-muted">标题文案（注入标题字效；留空使用模板默认文案）</Label>
+            <Input
+              id={titleId}
+              placeholder="输入本次合成的标题内容"
+              value={compositionTitle}
+              onChange={(e) => setCompositionTitle(e.target.value)}
+              disabled={rendering}
+            />
+          </div>
+          <div className="space-y-1">
+            <Label htmlFor={subtitleId} className="text-xs text-fg-muted">字幕文案（注入字幕字效；留空使用模板默认文案）</Label>
+            <Input
+              id={subtitleId}
+              placeholder="输入本次端侧叠加的字幕内容"
+              value={overlaySubtitle}
+              onChange={(e) => setOverlaySubtitle(e.target.value)}
+              disabled={rendering}
+            />
+          </div>
+        </div>
 
         <div className="grid gap-3 pt-2 sm:grid-cols-2 lg:grid-cols-4">
           <div className="space-y-1.5">
@@ -479,7 +597,7 @@ export function ClientOverlayWorkspace() {
                 onClick={() => setLoopToFill((v) => !v)}
                 disabled={rendering}
               >
-                {loopToFill ? "循环铺满时长" : "按原轨道时序"}
+                {loopToFill ? "区间内循环动画" : "按原轨道时序"}
               </Button>
             </div>
           </div>
@@ -505,7 +623,7 @@ export function ClientOverlayWorkspace() {
               type="button"
               size="sm"
               onClick={() => void handleRender()}
-              disabled={rendering || !loadedTemplate || capability?.canRender === false}
+              disabled={rendering || !templateMatchesSelection || checking || capability?.canRender !== true}
             >
               {rendering ? <Loader2 className="size-4 animate-spin" /> : <Film className="size-4" />}
               开始端侧渲染 {outputFormat.ext.toUpperCase()}
@@ -540,7 +658,7 @@ export function ClientOverlayWorkspace() {
             className="mx-auto flex w-full max-w-[280px] items-center justify-center overflow-hidden rounded-md border border-line"
             style={{ ...(outputFormat.transparent ? CHECKERBOARD_STYLE : {}), aspectRatio: `${compositionWidth} / ${compositionHeight}` }}
           >
-            {loadedTemplate ? (
+            {templateMatchesSelection ? (
               <Player
                 component={CloudTemplateStage}
                 inputProps={stageProps}
@@ -612,16 +730,7 @@ export function ClientOverlayWorkspace() {
               onChange={(e) => setMaterialUrl(e.target.value)}
             />
           </div>
-          <div className="space-y-1">
-            <Label htmlFor={titleId} className="text-xs text-fg-muted">可选标题（留空跳过提词模型）</Label>
-            <Input
-              id={titleId}
-              placeholder="留空不触发服务端标题生成"
-              value={compositionTitle}
-              onChange={(e) => setCompositionTitle(e.target.value)}
-            />
-          </div>
-          <div className="flex items-end gap-2">
+          <div className="flex flex-wrap items-end gap-2 sm:col-span-2">
             <Button
               type="button"
               size="sm"
@@ -636,7 +745,7 @@ export function ClientOverlayWorkspace() {
               variant={materialType === "image" ? "default" : "outline"}
               onClick={() => setMaterialType("image")}
             >
-              图片底片
+              图片底片（自动延长至成片时长）
             </Button>
             <Button type="button" size="sm" onClick={() => void handleSubmitIms()} disabled={submittingIms}>
               {submittingIms ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />}
