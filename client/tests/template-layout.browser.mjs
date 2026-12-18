@@ -1,4 +1,4 @@
-/** 模板编辑布局回归：验证自绘顶栏，用随包视频和临时草稿验证分隔线，隔离 API 与外部 SDK。执行 bun tests/template-layout.browser.mjs。 */
+/** 模板编辑布局回归：用随包视频和临时草稿验证自绘顶栏、全屏切换与分隔线，隔离 API 与外部 SDK。执行 bun tests/template-layout.browser.mjs。 */
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
 import { createServer } from "vite";
@@ -67,6 +67,24 @@ try {
   const tracks = page.locator(".template-workspace-tracks");
   const inspector = page.locator(".template-workspace-inspector");
   const canvas = page.locator(".template-preview-canvas");
+
+  // 同一个按钮能退出全屏，双击画面和 Esc 后按钮也要跟随实际全屏状态。
+  const enter = canvas.getByRole("button", { name: "全屏预览" });
+  const exit = canvas.getByRole("button", { name: "退出全屏" });
+  const picture = canvas.locator(".template-preview-frame");
+  await enter.click();
+  await exit.click();
+  await enter.waitFor();
+  assert.equal(await page.evaluate(() => document.fullscreenElement), null);
+  await picture.dblclick();
+  await exit.waitFor();
+  await picture.dblclick();
+  await enter.waitFor();
+  await enter.click();
+  await exit.waitFor();
+  await page.keyboard.press("Escape");
+  await enter.waitFor();
+  assert.equal(await page.evaluate(() => document.fullscreenElement), null);
 
   // 场景：三个视频并排在一条加高的轨道中，与上方的文字轨道分别对齐，缩略图不会挤成细条。
   const frame = await tracks.locator(".template-timeline-video-clip img").first().boundingBox();

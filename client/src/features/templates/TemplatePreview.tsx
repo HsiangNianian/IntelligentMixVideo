@@ -8,7 +8,8 @@ import { createPortal } from "react-dom";
 import { captureCoverFrame, captureFrame } from "./coverCapture";
 import { frameMaskImage, frameMaskRects } from "./frameMask";
 import { useFrameMaskImages } from "./useFrameMaskImages";
-import { Maximize2, Pause, Play, RotateCw, SkipBack } from "lucide-react";
+import { Maximize2, Minimize2, Pause, Play, RotateCw, SkipBack } from "lucide-react";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { previewOpeningDuration } from "./avatarPreview";
 import { Hint } from "@/components/Hint";
@@ -94,6 +95,38 @@ export function TemplatePreview({ timelineHost, captureRef, coverAssetsReady = t
   const boundTexts = remotionTexts(draft, bilingualClips);
   const replacedTexts = [...boundTexts].sort().join();
   const stage = useRef<HTMLDivElement>(null);
+  const interactive = Boolean(onMediaChange);
+  const [fullscreen, setFullscreen] = useState(false);
+  const fullscreenLabel = fullscreen ? "退出全屏" : "全屏预览";
+  const FullscreenIcon = fullscreen ? Minimize2 : Maximize2;
+
+  // 以实际全屏元素为准，浏览器或桌面端自行退出时也能还原按钮。
+  useEffect(() => {
+    const canvas = stage.current;
+    if (!canvas || !interactive) return;
+    const sync = () => setFullscreen(document.fullscreenElement === canvas);
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape" && document.fullscreenElement === canvas) void toggleFullscreen();
+    };
+    document.addEventListener("fullscreenchange", sync);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("fullscreenchange", sync);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [interactive]);
+
+  /** 右下角按钮和画面双击共用切换逻辑，不重建播放器。 */
+  async function toggleFullscreen() {
+    const canvas = stage.current;
+    if (!canvas) return;
+    try {
+      if (document.fullscreenElement === canvas) await document.exitFullscreen();
+      else await canvas.requestFullscreen();
+    } catch {
+      toast.error("无法切换全屏预览");
+    }
+  }
   const container = useRef<HTMLDivElement>(null);
   const latest = useRef(draft);
   const latestMedia = useRef(media);
@@ -717,8 +750,9 @@ export function TemplatePreview({ timelineHost, captureRef, coverAssetsReady = t
         data-cover-ready={coverAssetsReady && ready && !failed && !seeking && !previewError && !mediaError && !mediaFailures.length && maskImages.ready}
         data-cover-time={time} data-cover-layers={sprites.filter(clip => clip.start <= 1 && clip.end > 1).length} className="template-preview-canvas relative mx-auto w-full overflow-hidden rounded-lg bg-black" style={{ aspectRatio: `${PREVIEW_CANVAS.width} / ${PREVIEW_CANVAS.height}`, maxWidth: `${48 * PREVIEW_CANVAS.width / PREVIEW_CANVAS.height}dvh`, "--preview-ratio": PREVIEW_CANVAS.width / PREVIEW_CANVAS.height } as CSSProperties} aria-label="模板视频预览">
         {/* 播放器与叠加层共用一个按画布比例排布的画面框：全屏时画布撑满屏幕，画面框仍按视频比例居中，字效与选择框随画面缩放而不是按整个屏幕排布。 */}
-        <div className="template-preview-frame absolute inset-0 overflow-hidden">
-          <div ref={container} className={`template-preview-player absolute inset-0 size-full ${basicFallback ? "invisible" : ""}`} />
+        <div className="template-preview-frame absolute inset-0 overflow-hidden" onDoubleClick={interactive ? toggleFullscreen : undefined}>
+          {/* SDK 的 iframe 不会冒泡双击事件，由画面框接收，文字和资产仍可单独交互。 */}
+          <div ref={container} className={`template-preview-player pointer-events-none absolute inset-0 size-full ${basicFallback ? "invisible" : ""}`} />
           {basicFallback && media && resolved && <BasicVideoPreview ref={basic} media={media} resolved={resolved} order={videoOrder} layout={draft.split_screen} avatarSource={avatarSource} avatarEffects={draft.avatar_effects} previewCenter={previewCenter}
             onTime={(value) => { if (source === "basic") showTime(value); }}
             onReady={() => { setBasicReady(true); setStatus("基础视频已就绪，点击播放查看效果"); }}
@@ -744,7 +778,12 @@ export function TemplatePreview({ timelineHost, captureRef, coverAssetsReady = t
           {sprites.length > 0 && <SpriteOverlay ref={overlay} clips={sprites} stageAspect={PREVIEW_CANVAS.width / PREVIEW_CANVAS.height} initialTime={time} selectedId={selectedId} onMove={onSpriteMove} onSelect={onSelect} />}
         </div>
         {!videoReady && !failed && <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-white/60"><Spinner className="size-6" /></div>}
-        {onMediaChange && <Hint label="全屏预览"><Button type="button" variant="ghost" size="icon-xs" aria-label="全屏预览" onClick={() => { if (stage.current) void stage.current.requestFullscreen(); }} className="template-preview-fullscreen absolute bottom-2 right-2 rounded-[5px] p-0"><Maximize2 className="size-3" aria-hidden="true" /></Button></Hint>}
+        {interactive && <Hint label={fullscreenLabel}>
+          <Button type="button" variant="ghost" size="icon-xs" aria-label={fullscreenLabel} title={fullscreen ? fullscreenLabel : undefined}
+            onClick={toggleFullscreen} className="template-preview-fullscreen absolute bottom-2 right-2 rounded-[5px] p-0">
+            <FullscreenIcon className="size-3" aria-hidden="true" />
+          </Button>
+        </Hint>}
       </div>;
   if (!onMediaChange) return canvas;
   // 时间轴继续由同一个播放时钟驱动，尺寸变化时仅调整布局。
