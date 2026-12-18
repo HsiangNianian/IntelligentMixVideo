@@ -87,7 +87,7 @@ def build_timeline(
     request: dict, template: dict, segments: list[dict], matches: list[dict],
     duration_ms: int | float, *, width: int, height: int, fps: int,
     material_durations: list[float] | None = None, title_keyword: str = "", transition_seed: str = "",
-    narration: list[dict] | None = None,
+    narration: list[dict] | None = None, material_fills: list[dict] | None = None,
     title_en: str | None = None, title_keyword_en: str = "",
     frame_mask_url: str | None = None,
     split_assets: dict | None = None, avatar_opening: dict | None = None,
@@ -211,6 +211,20 @@ def build_timeline(
         if cursor < duration:
             raise ValueError("素材时长不足以覆盖成片")
 
+    # 分段补时不延长源出点。循环片段已在计划中展开，各自从源零点播放。
+    if grouped:
+        for fill in material_fills or []:
+            if fill["mode"] == "loop":
+                continue
+            clip = clips[fill["index"]]
+            clip["Out"] = fill["source_duration"]
+            source_us = round(clip["Out"] * 1_000_000)
+            length_us = round((clip["TimelineOut"] - clip["TimelineIn"]) * 1_000_000)
+            if fill["mode"] == "slow":
+                clip["Speed"] = source_us / length_us
+            else:
+                clip["Effects"].append({"Type": "FreezeFrame", "Duration": (length_us - source_us) / 1_000_000})
+
     warnings = []
     def text(role: str, content: str, start: float, end: float,
              config: EffectTemplateEditor, effects: dict) -> dict:
@@ -301,13 +315,15 @@ def build_timeline(
                        if track.target == "remotion" and track.text_target is not None and track.language != "en"
                        and _bilingual_asset(remotion_assets or {}, track.sprite_id)}
     tracks = [track for track in template.tracks if track.target != "remotion" and (track.target, track.language) not in remotion_texts]
+    # 带补时计划的分段任务需要两端共用的切点兼容性检查。
+    use_keyword_transitions = use_keyword_transitions or bool(material_fills)
     if not template.transition_enabled or layout:
         tracks = [track for track in tracks if track.target != "transition"]
     elif use_keyword_transitions or template.transition_mode is not None:
         selected = keyword_transitions(template.model_dump(mode="json"), clips, source, matches,
                                        standard=standard, fps=fps, seed=transition_seed, assets=remotion_assets or {},
                                        duration=duration if use_transition_spacing else None,
-                                       ordered=use_transition_spacing == "ordered") \
+                                       ordered=use_transition_spacing == "ordered", material_fills=material_fills) \
             if use_keyword_transitions else select_transitions(
                 [track.model_dump(mode="json") for track in template.tracks],
                 len(clips) - 1, template.transition_mode, transition_seed)

@@ -187,7 +187,7 @@ def plan(data: dict, max_seconds: float, *, timeline: dict | None = None, transi
                       if not (item.get("language") == "en" and item.get("text_target") in bilingual_targets)]
     if template.get("transition_enabled") is False:
         placements = [item for item in placements if item.get("transition_boundary") is None]
-    use_keywords = data.get("keyword_transitions", False)
+    use_keywords = data.get("keyword_transitions", False) or bool(data.get("material_fills"))
     if (use_keywords or template.get("transition_mode") is not None) and any(item.get("transition_boundary") is not None for item in placements):
         if timeline is None:
             raise ContentError("Remotion 转场缺少最终素材时间线")
@@ -196,7 +196,8 @@ def plan(data: dict, max_seconds: float, *, timeline: dict | None = None, transi
                                        standard=request.composition_mode == "standard", fps=fps,
                                        seed=transition_seed, assets=saved["assets"],
                                        duration=duration if data.get("transition_spacing", False) else None,
-                                       ordered=data.get("transition_spacing") == "ordered") \
+                                       ordered=data.get("transition_spacing") == "ordered",
+                                       material_fills=data.get("material_fills")) \
             if use_keywords else select_transitions(template["tracks"], len(clips) - 1, template["transition_mode"], transition_seed)
         expanded = []
         for placement in placements:
