@@ -34,7 +34,7 @@ form.template-workspace {
   /* 矮窗口优先保留画面；控件和降级提示放不下时仅预览面板滚动。 */
   .template-workspace-canvas .template-preview-stage { height: 100%; overflow-y: auto; }
   .template-workspace-canvas .template-preview-monitor { min-height: min(100%, 128px); flex: 1; container-type: size; }
-  .template-workspace-canvas .template-preview-monitor > .template-preview-canvas:not(:fullscreen, [data-capturing]) {
+  .template-workspace-canvas .template-preview-monitor > .template-preview-canvas:not(:fullscreen) {
     width: min(100cqw, calc(100cqh * var(--preview-ratio)));
     max-width: none !important;
     border-radius: 0;
@@ -154,7 +154,6 @@ form.template-workspace {
 }
 
 /* 截图时只把合成画布放入视口，工具和拖动边框排除在图片之外。 */
-.template-workspace fieldset:disabled:has([data-capturing]) { opacity: 1; }
 .template-preview-canvas[data-capturing] {
   position: fixed; inset: 0; z-index: 100; margin: auto;
   width: min(432px, 90vw, 50dvh); height: min(768px, 160vw, 88.88889dvh); max-width: none !important;
@@ -162,13 +161,15 @@ form.template-workspace {
 }
 .template-preview-canvas[data-capturing] :is(button, [role="button"], [role="slider"], [role="status"]) { visibility: hidden; }
 
-/* 主页补图只初始化一块独立画布。字体、媒体和字效加载时保持主页可见；系统采样时仅画布参与合成。 */
+/* 保存和主页补图使用独立画布。字体、媒体和字效加载时不遮挡页面，系统采样时仅画布参与合成。 */
 .home-cover-capture { position: fixed; inset: 0; z-index: -1; pointer-events: none; }
 .home-cover-capture:has([data-snapshot]) { z-index: 40; }
-.home-cover-capture [data-snapshot] { pointer-events: auto; }
+.home-cover-capture:not([data-offscreen]) [data-snapshot] { pointer-events: auto; }
 /* 支持整页快照的平台在视口右侧采样，主页和焦点始终留在原位。 */
-html:has(.home-cover-capture[data-offscreen]) { overflow: hidden; }
+html:has(.home-cover-capture[data-offscreen] [data-snapshot]) { overflow: hidden; }
 .home-cover-capture[data-offscreen]:has([data-snapshot]) { position: absolute; inset: 0 auto auto 100vw; width: 432px; height: 768px; }
+/* Chromium 会从整页快照中剔除完全离屏的跨源 iframe。仅取图时让字效与视口右缘相交 1px。 */
+.home-cover-capture[data-offscreen]:has([data-snapshot] iframe[data-cover-at]) { left: calc(100vw - 1px); }
 /* 定位和采样使用同一尺寸，移动到视口外时保留字效已确认的布局。 */
 .home-cover-capture[data-offscreen] [data-capturing] { width: 432px; height: 768px; }
 .home-cover-capture[data-offscreen] [data-snapshot] { position: absolute; inset: 0; }

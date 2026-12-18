@@ -1,8 +1,26 @@
-/** bun tests/backfill-template.browser.mjs：从主页首批补图到 PNG 上传；模拟桌面快照和慢绘制 SDK，不连接业务服务。 */
+/** bun tests/backfill-template.browser.mjs：验证主页补图与编辑器保存；模拟桌面快照和慢绘制 SDK，不连接业务服务。 */
 import assert from "node:assert/strict";
+import { create, fromBinary, toBinary } from "@bufbuild/protobuf";
 import { chromium } from "playwright-core";
 import { createServer } from "vite";
+import { ListSpritesResponseSchema, SpriteKind } from "../src/generated/imv/sprite/v1/sprite_pb.ts";
+import { SaveTemplateRequestSchema } from "../src/generated/imv/template/v1/template_pb.ts";
 import { jsonListResponse, jsonTemplateResponse, savedTemplate } from "./fixtures.ts";
+
+/** 读取实际上传的封面，检查上、中、下三处的图层颜色，避免只验证播放器回执。 */
+async function coverColors(page, png) {
+  return page.evaluate(async bytes => {
+    const frame = await createImageBitmap(new Blob([new Uint8Array(bytes)], {type:"image/png"}));
+    const ctx = new OffscreenCanvas(frame.width, frame.height).getContext("2d");
+    ctx.drawImage(frame, 0, 0);
+    return [1 / 6, 1 / 2, 5 / 6].map(y => [...ctx.getImageData(frame.width / 2, frame.height * y, 1, 1).data]);
+  }, [...png]);
+}
+
+/** 解析真实表单上传，返回封面和刷新标志。 */
+async function coverForm(request) {
+  return new Response(request.postDataBuffer(), { headers: { "Content-Type": request.headers()["content-type"] } }).formData();
+}
 
 // 颜色标记视频帧号、标题和字幕，只有发出定位回执后一段时间才能截到三者。
 const sdk = `window.AliyunTimelinePlayer = class {
@@ -22,23 +40,34 @@ const sdk = `window.AliyunTimelinePlayer = class {
       this.emit("render");
     };
   }
-  async setTimeline() { setTimeout(() => this.emit("canplay"), 30); }
+  async setTimeline(timeline) {
+    // 测试模板的 IMS 标题在最上层，AI 接管字幕时，SDK 只收到一条文字轨。
+    const texts = timeline.VideoTracks.filter(row => row.Type === "Subtitle");
+    this.title = texts.at(-1).VideoTrackClips[0].Content;
+    this.hasSubtitle = texts.length > 1;
+    setTimeout(() => this.emit("canplay"), 30);
+  }
   pause() {} destroy() {}
   get currentTime() { return this.time || 0; }
   set currentTime(t) {
     this.time = t === 1 && parent.wrongSeek ? 31 / 30 : t; this.emit("playerSeeked");
     this.canvas.style.background = "rgb(" + Math.round(this.time * 30) + ",0,0)";
-    if (t !== 1 || parent.holdText) return;
-    const {width, height} = parent.document.querySelector(".template-preview-frame").getBoundingClientRect();
+    if (t !== 1) return;
+    const {width, height} = frameElement.closest(".template-preview-frame").getBoundingClientRect();
     parent.seekSize = [width, height];
-    setTimeout(() => {
+    const paint = () => {
       const ctx = this.canvas.getContext("2d"), mark = document.createElement("canvas");
       mark.width = 60; mark.height = 30;
       const brush = mark.getContext("2d");
       ctx.clearRect(0,0,60,90);
-      brush.fillStyle = "lime"; brush.fillRect(0,0,60,30); ctx.drawImage(mark,0,0);
-      brush.fillStyle = "blue"; brush.fillRect(0,0,60,30); ctx.drawImage(mark,0,60);
-    },350);
+      brush.fillStyle = this.title === "保存的标题" ? "cyan" : "lime";
+      brush.fillRect(0,0,60,30); ctx.drawImage(mark,0,0);
+      if (this.hasSubtitle) {
+        brush.fillStyle = "blue"; brush.fillRect(0,0,60,30); ctx.drawImage(mark,0,60);
+      }
+    };
+    if (parent.holdText) parent.paintTitle = paint;
+    else setTimeout(paint,350);
   }
 }`;
 const server = await createServer({ define: { "import.meta.env.VITE_API_URL": "window.location.origin" }, server: { host: "127.0.0.1", port: 0 } });
@@ -57,7 +86,7 @@ try {
     captures++;
     assert.equal(Boolean(documentSize), platform !== "Macintosh");
     assert.deepEqual(await page.evaluate(() => {
-      const {width, height} = document.querySelector(".template-preview-frame").getBoundingClientRect();
+      const {width, height} = document.querySelector("[data-snapshot] .template-preview-frame").getBoundingClientRect();
       return [width, height];
     }), await page.evaluate(() => window.seekSize));
     if (moveDuringSnapshot) await page.evaluate(async () => {
@@ -87,7 +116,9 @@ try {
       window.dispatchEvent(new Event(value ? "focus" : "blur"));
     };
     if (os === "Linux") window.testFocus(false);
+    if (query.has("editor")) window.holdText = true;
     window.__TAURI_INTERNALS__ = { invoke: async (cmd, args) => {
+      if (cmd === "preview_video_list") return [null, null, null];
       if (cmd === "preview_media_base") return location.origin;
       if (cmd === "preview_snapshot") return Uint8Array.from(atob(await window.snapshot(args.documentSize ?? null)), ch => ch.charCodeAt(0)).buffer;
     } };
@@ -100,24 +131,26 @@ try {
   await page.route(item, async route => { reads++; await route.fulfill({ json: await jsonTemplateResponse(template, "get").json() }); });
   await page.route(item + "/cover", route => route.fulfill({ body: cover, contentType: "image/png" }));
   await page.route(item + "/cover/" + template.template_id, async route => {
-    const request = route.request();
-    const data = await new Response(request.postDataBuffer(), { headers: { "Content-Type": request.headers()["content-type"] } }).formData();
+    const data = await coverForm(route.request());
     assert.equal(data.get("refresh"), "true");
     cover = Buffer.from(await data.get("file").arrayBuffer());
     template.cover = { source: "builtin", revision: "published", publishedRevision: "published", url: item + "/cover" };
     await route.fulfill({ json: { url: template.cover.url, source: "builtin", revision: "published", published_revision: "published" } });
   });
-  // 挂载产品主页，避免外壳的更新检查等无关桌面命令。
+  // 直接挂载主页或编辑器，避免外壳的更新检查等无关桌面命令。
   const html = `<!doctype html><div id="root"></div><script type="module">
     import React from "react";
     import { createRoot } from "react-dom/client";
     import { Tooltip } from "radix-ui";
     import { Toaster } from "sonner";
     import { TemplateHome } from "/src/features/templates/TemplateHome.tsx";
+    import { TemplateWorkspace } from "/src/features/templates/TemplateWorkspace.tsx";
     import "/src/styles/globals.css";
     import "/src/features/templates/template-workspace.css";
     createRoot(document.getElementById("root")).render(React.createElement(
-      Tooltip.Provider, null, React.createElement(Toaster), React.createElement(TemplateHome)
+      Tooltip.Provider, null, React.createElement(Toaster), location.search.includes("editor")
+        ? React.createElement(TemplateWorkspace, {selection:{templateId:"${template.template_id}"}})
+        : React.createElement(TemplateHome)
     ));
   </script>`;
   await page.route(base + "/backfill.html*", async route => route.fulfill({contentType: "text/html", body: await server.transformIndexHtml("/backfill.html", html)}));
@@ -144,13 +177,7 @@ try {
       assert.equal(captures, 1);
       assert.equal(reads, 1);
     }
-    const colors = await page.evaluate(async bytes => {
-      const frame = await createImageBitmap(new Blob([new Uint8Array(bytes)], {type:"image/png"}));
-      const ctx = new OffscreenCanvas(frame.width, frame.height).getContext("2d");
-      ctx.drawImage(frame, 0, 0);
-      return [1 / 6, 1 / 2, 5 / 6].map(y => [...ctx.getImageData(frame.width / 2, frame.height * y, 1, 1).data]);
-    }, [...cover]);
-    assert.deepEqual(colors, [[0, 255, 0, 255], [30, 0, 0, 255], [0, 0, 255, 255]]);
+    assert.deepEqual(await coverColors(page, cover), [[0, 255, 0, 255], [30, 0, 0, 255], [0, 0, 255, 255]]);
     console.log("PASS:", platform, "快照参数与裁剪，PNG 含第 30 帧、标题及字幕；再次打开复用");
   }
   // 31 帧与 30 帧在界面都显示为 1.0 秒。即使回执前恢复到 30 帧，刚截到的 PNG 也不能发布。
@@ -181,6 +208,75 @@ try {
   assert.equal(await page.getByRole("button", { name: "共享当前标签页以补截封面" }).count(), 0);
   assert.equal(await page.evaluate(() => window.shareRequests), 0);
   console.log("PASS: 浏览器从详情采用其他客户端已发布的封面，无须共享标签页");
+
+  // 保存含 IMS 标题和 AI 字幕的模板，定位后重新聚焦会刷新目录。即使标题位图迟到，编辑器也应立即可用。
+  platform = "Windows";
+  let writes = 0, uploaded;
+  const sprite = { spriteId: "caption", name: "字幕", kind: SpriteKind.TEXT, canvas: { width: 1080, height: 1920, fps: 30, previewFrames: 90 } };
+  const transition = { ...sprite, spriteId: "wipe", name: "转场", kind: SpriteKind.TRANSITION_OVERLAY };
+  template.clips = [
+    { id: "clip", sprite_id: sprite.spriteId, text_target: "subtitle", start: 0, duration: 30, parameters: {}, transform: {} },
+    // 老模板的转场时长由目录补齐，聚焦后时长不变时不应重建时间线。
+    { id: "legacy", sprite_id: transition.spriteId, transition_boundary: 1, start: 0, duration: null, parameters: {}, transform: {} },
+  ];
+  await page.route(base + "/api/sprites", route => {
+    return route.fulfill({ contentType: "application/x-protobuf", body: Buffer.from(toBinary(ListSpritesResponseSchema, create(ListSpritesResponseSchema, { sprites: [sprite, transition] }))) });
+  });
+  await page.route(base + "/api/sprites/stream", route => route.fulfill({ status: 204 }));
+  await page.route(base + "/api/sprites/caption/preview**", route => route.fulfill({ contentType: "text/html", body: `
+    <div style="position:absolute;inset:45% 25%;background:magenta"></div><script>
+    const channel = location.hash.slice(1);
+    addEventListener("message", ({data}) => {
+      if (data.type === "imv-preview-update") parent.postMessage({type:"imv-preview-rendered", channel, requestId:data.requestId}, "*");
+      if (data.captureId && data.time === 1) parent.postMessage({type:"imv-preview-frame-rendered", channel, captureId:data.captureId}, "*");
+    });
+    parent.postMessage({type:"imv-preview-ready", channel, host:true, sync:true, captureSeek:true}, "*");
+  </script>` }));
+  await page.route(base + "/template", async route => {
+    assert.equal(route.request().method(), "POST");
+    writes++;
+    const saved = fromBinary(SaveTemplateRequestSchema, route.request().postDataBuffer());
+    template.tracks[0].editor.title = saved.tracks.tracks.find(track => track.target === "title").editor.title;
+    assert.equal(template.tracks[0].editor.title, "保存的标题");
+    template.cover = { ...template.cover, revision: "editor" };
+    await route.fulfill({ json: await jsonTemplateResponse(template, "save").json() });
+  });
+  await page.route(item + "/cover/editor", async route => {
+    assert.equal(route.request().method(), "PUT");
+    const data = await coverForm(route.request());
+    uploaded = Buffer.from(await data.get("file").arrayBuffer());
+    await route.fulfill({ json: { revision: "editor", url: item + "/cover" } });
+  });
+  await page.goto(base + "/backfill.html?os=Windows&editor");
+  await page.waitForSelector("form [data-cover-ready=true]");
+  await page.getByRole("tab", { name: "外观与效果" }).click();
+  const title = page.getByLabel("示例文字", { exact: true });
+  await title.fill("保存的标题");
+  await page.getByRole("button", { name: "保存模板" }).click();
+  await page.waitForFunction(() => !!window.paintTitle);
+  const progress = page.getByLabel("预览进度", {exact: true});
+  assert.equal(await title.isEnabled(), true, "封面绘制不能锁住编辑器");
+  await page.getByText("封面更新中…").waitFor();
+  await progress.press("ArrowRight");
+  await page.waitForSelector("form [data-cover-time='0.1']");
+  const refreshed = page.waitForResponse(base + "/api/sprites");
+  await page.evaluate(() => window.testFocus(true));
+  await (await refreshed).finished();
+  await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await page.waitForSelector("[data-capturing] [data-cover-seek-painted]");
+  assert.equal(await progress.inputValue(), "0.1", "刷新字幕目录不应重置播放位置");
+  assert.equal(await page.locator("form [data-capturing]").count(), 0);
+  assert.equal(uploaded, undefined);
+  await title.fill("后续草稿");
+  const published = page.waitForResponse(item + "/cover/editor", { timeout: 5000 });
+  await page.evaluate(() => window.paintTitle());
+  await published;
+  await page.getByText("封面更新中…").waitFor({state: "detached"});
+  assert.equal(await title.inputValue(), "后续草稿");
+  assert.equal(writes, 1);
+  assert.deepEqual(await coverColors(page, uploaded), [[0, 255, 255, 255], [255, 0, 255, 255], [30, 0, 0, 255]], "PNG 应包含已保存的标题、AI 字幕和第 30 帧");
+  assert.equal(await page.locator(".home-cover-capture").count(), 0);
+  console.log("PASS: 重新聚焦和继续编辑不打断第 30 帧取图，封面回执不覆盖新草稿");
 } finally {
   await browser?.close();
   await server.close();

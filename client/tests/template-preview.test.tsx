@@ -586,10 +586,13 @@ test("预览卡在载入时间线时刷新会重建播放器", async () => {
 });
 
 // 回归：生成转场画面或 SDK 载入时间线失败时预览只显示错误，播放按钮、进度条与时间轴全部停用，只能重试。
-// 失败同样只停用 IMS 部分：切换基础视频并在说明里给出原因。
+// 失败时切换基础视频并说明原因，封面不能继续等已经停用的 IMS。
 test("SDK 载入时间线失败时切换基础视频并说明原因", async () => {
-  const { player } = await mountWithSdk(newDraft());
+  const captureRef = createRef<CaptureCover>();
+  const { player } = await mountWithSdk(newDraft(), { captureRef });
+  const capture = captureRef.current!();
   await act(async () => player.failTimeline(new Error("时间线不合法")));
+  await expect(capture).rejects.toThrow("时间线不合法");
   expect(screen.getByText(fallbackNote("应用时间线失败：时间线不合法"))).toBeTruthy();
   expect(screen.getByLabelText("基础视频预览")).toBeTruthy();
 });
