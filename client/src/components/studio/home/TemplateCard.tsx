@@ -38,13 +38,14 @@ interface CardProps {
   template: TemplateSummary;
   editing: boolean;
   dirty: boolean;
+  updatingCover?: boolean;
   onOpen: () => void;
   onDelete: () => void;
   onCopyId: () => void;
 }
 
 /** 点击网格封面打开模板；无效模板仅允许删除。 */
-export function TemplateCard({ template, editing, dirty, onOpen, onDelete, onCopyId }: CardProps) {
+export function TemplateCard({ template, editing, dirty, updatingCover, onOpen, onDelete, onCopyId }: CardProps) {
   const invalid = Boolean(template.validation_error);
   const needsCover = !invalid && (!template.cover?.url || template.cover.revision !== template.cover.publishedRevision);
   return <article className="group relative [container-type:inline-size]">
@@ -52,7 +53,7 @@ export function TemplateCard({ template, editing, dirty, onOpen, onDelete, onCop
       className={cn("block w-full overflow-hidden rounded-[24px] border border-line-strong text-left shadow-lift focus-visible:outline-offset-4", editing && "ring-1 ring-brand ring-offset-4 ring-offset-canvas")}>
       {invalid ? <span className="flex aspect-[9/16] flex-col items-center justify-center gap-3 bg-raised px-5 text-center text-warning"><Icon name="danger-triangle" className="size-6" /><span className="font-serif text-xl">{template.name}</span><span className="text-xs">{template.validation_error}</span></span> : <TemplateCover template={template} deferred />}
     </button>
-    {needsCover && <span className="pointer-events-none absolute inset-x-2 bottom-2 rounded-md bg-raised/95 p-1.5 text-center text-xs">封面更新失败</span>}
+    {needsCover && <span className="pointer-events-none absolute inset-x-2 bottom-2 rounded-md bg-raised/95 p-1.5 text-center text-xs">{updatingCover ? "封面更新中…" : "封面更新失败"}</span>}
     {editing && <span className="pointer-events-none absolute left-3 top-3 flex items-center gap-1.5 rounded-full bg-black/60 px-2 py-1 text-[10px] text-white">{dirty && <PulseDot className="text-warning" />}{dirty ? "未保存" : "编辑中"}</span>}
     <div className={cn("absolute right-2 top-2 flex flex-col gap-1 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100", !invalid && "opacity-0")}>
       {!invalid && <IconButton label="复制模板 ID" variant="glass" onClick={onCopyId}><Icon name="copy" /></IconButton>}

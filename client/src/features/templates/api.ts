@@ -155,8 +155,8 @@ class MissingCoverObject extends Error {}
 export class CoverRevisionConflict extends Error {}
 
 /** 在现有模板路由发送请求，并将 HTTP 错误转换为编辑器可显示的消息。 */
-async function cloudRequest(path: string, method: "GET" | "POST" | "DELETE" | "PUT", signal: AbortSignal, body?: Uint8Array | FormData): Promise<Response> {
-  const response = await fetch(`${apiBase()}${path}`, {
+async function cloudRequest(path: string, method: "GET" | "POST" | "DELETE" | "PUT", signal: AbortSignal, body?: Uint8Array | FormData, address = apiBase()): Promise<Response> {
+  const response = await fetch(`${address}${path}`, {
     method,
     headers: {
       Accept: "application/json",
@@ -301,10 +301,11 @@ export async function saveTemplate(draft: Draft, id?: string, baselineHadMask = 
 
 /** 删除单个模板；成功后由调用方更新列表。 */
 export function deleteTemplate(id: string): Promise<void> {
+  const address = apiBase();
   return cloud(async (requestSignal) => {
-    await cloudRequest(`/template/${encodeURIComponent(id)}`, "DELETE", requestSignal);
-    coverBlobs.delete(apiBase() + "/" + id);
-    publishedCovers.delete(apiBase() + "/" + id);
+    await cloudRequest(`/template/${encodeURIComponent(id)}`, "DELETE", requestSignal, undefined, address);
+    coverBlobs.delete(address + "/" + id);
+    publishedCovers.delete(address + "/" + id);
   });
 }
 
@@ -396,35 +397,45 @@ export async function syncLoadedCovers(items: TemplateSummary[]) {
   return missing;
 }
 
-/** 上传失败只暂存该修订的截图；同一模板只保留最新一次，应用重启后由真实预览重新截取。 */
-const coverBlobs = new Map<string, { revision: string; blob: Blob; refresh: boolean }>();
+/** 取帧前按服务和模板登记任务，只有仍持有该条目的任务可写入待重传 PNG。 */
+const coverBlobs = new Map<string, { revision: string; blob?: Blob; refresh: boolean }>();
 
 /** 优先重传同版本截图。目标修订过期后丢弃其截图，临时故障继续保留供重试。 */
 export async function publishCover(id: string, revision: string, capture: (() => Promise<Blob>) | undefined, refresh = false, signal?: AbortSignal) {
   return diagnosticTask("前端模板", `更新封面 ${id}`, async (trace) => {
-    const key = apiBase() + "/" + id;
+    const address = apiBase();
+    const key = address + "/" + id;
+    signal?.throwIfAborted();
     let item = coverBlobs.get(key);
-    if (item?.revision !== revision) {
-      if (item) coverBlobs.delete(key);
+    if (item?.revision !== revision || !item.blob) {
       if (!capture) throw new Error("待重传的封面已变化，请刷新重试");
-      trace.step("开始截取预览画面");
-      const captured = await trace.run(capture);
-      trace.step("预览截图已取得");
-      signal?.throwIfAborted();
-      item = { revision, blob: captured, refresh };
+      item = { revision, refresh };
+      coverBlobs.set(key, item);
+      try {
+        trace.step("开始截取预览画面");
+        const captured = await trace.run(capture);
+        trace.step("预览截图已取得");
+        signal?.throwIfAborted();
+        if (coverBlobs.get(key) !== item) throw new CoverRevisionConflict("封面任务已更新");
+        if (address !== apiBase()) throw new Error("服务地址已切换，请在原服务重试");
+        item.blob = captured;
+      } catch (error) {
+        if (coverBlobs.get(key) === item) coverBlobs.delete(key);
+        throw error;
+      }
     }
     if (refresh) item.refresh = true;
-    signal?.throwIfAborted();
-    coverBlobs.set(key, item);
     const body = new FormData();
     body.set("file", item.blob, "cover.png");
     if (item.refresh) body.set("refresh", "true");
     trace.step("上传封面到当前模板修订");
-    const response = await trace.run(() => cloud((signal) => cloudRequest(`/template/${id}/cover/${revision}`, "PUT", signal, body), signal)).catch(error => {
+    const result = await trace.run(() => cloud(async signal => {
+      const response = await cloudRequest(`/template/${id}/cover/${revision}`, "PUT", signal, body, address);
+      return await response.json() as { url: string; revision: string; source?: string };
+    }, signal, "封面上传超时，请重试。")).catch(error => {
       if (error instanceof CoverRevisionConflict && coverBlobs.get(key) === item) coverBlobs.delete(key);
       throw error;
     });
-    const result = await response.json() as { url: string; revision: string; source?: string };
     if (item.refresh && result.revision === revision) throw new Error("请更新本地服务后再刷新封面");
     if (coverBlobs.get(key) === item) coverBlobs.delete(key);
     return result;
@@ -433,5 +444,6 @@ export async function publishCover(id: string, revision: string, capture: (() =>
 
 /** 可在主页直接重传的内存图片；其余重试须回到对应模板的预览。 */
 export function hasCoverBlob(id: string, revision: string) {
-  return coverBlobs.get(apiBase() + "/" + id)?.revision === revision;
+  const item = coverBlobs.get(apiBase() + "/" + id);
+  return item?.revision === revision && !!item.blob;
 }

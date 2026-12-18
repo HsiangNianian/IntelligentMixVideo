@@ -30,14 +30,13 @@ import { MasterVideoInput } from "./MasterVideoInput";
 import { debugLog, describe, diagnosticsEnabled, MEDIA_ERRORS, watchWindow } from "@/lib/diagnostics";
 import { watchPlayback } from "./playbackStats";
 
-/** 编辑状态由父组件持有；目录只在 SDK 初始化成功后回传。 */
+/** 取帧只由独立预览调用，成功后返回裁好的封面 PNG。 */
 export type CaptureCover = (stream?: MediaStream) => Promise<Blob>;
 
 interface Props {
   /** 编辑器把轨道放在预览和参数下方，独立预览未指定挂载点时保持内联。 */
   timelineHost?: HTMLElement | null;
   captureRef?: Ref<CaptureCover>;
-  coverAssetsReady?: boolean;
   draft: Draft;
   media?: PreviewMedia;
   resolved?: ResolvedTimeline;
@@ -64,7 +63,7 @@ function TimelineMark() {
 }
 
 /** 有效修改全量更新时间线并回到开头；无效输入保留预览，快速修改只应用最新有效草稿。 */
-export function TemplatePreview({ timelineHost, captureRef, coverAssetsReady = true, draft: editingDraft, media, resolved, mediaError, onRetryMedia, onMediaChange, videoInputKey, onCatalog, selectedId, selectionTargets, onSelect, sprites = [], onSpriteMove, videoOrder = defaultVideoOrder, avatarSource = 0, previewCenter = defaultPreviewCenter }: Props) {
+export function TemplatePreview({ timelineHost, captureRef, draft: editingDraft, media, resolved, mediaError, onRetryMedia, onMediaChange, videoInputKey, onCatalog, selectedId, selectionTargets, onSelect, sprites = [], onSpriteMove, videoOrder = defaultVideoOrder, avatarSource = 0, previewCenter = defaultPreviewCenter }: Props) {
   // 双语片段在验证草稿和应用 SDK 时间线时都替换中英文字，保留数字人预览的取景坐标。
   const bilingualClips = useMemo(() => new Set(sprites.filter((clip) => clip.bilingual).map((clip) => clip.id)), [sprites]);
   // 沿用时间轴构建的校验结果；有效草稿只缓存给预览，父组件保存的仍是当前编辑值。
@@ -711,23 +710,16 @@ export function TemplatePreview({ timelineHost, captureRef, coverAssetsReady = t
 
   useEffect(() => () => clock.pause(), [clock]);
 
-  // 等当前草稿应用完成、IMS 确认定位且活动字效已经画好，才允许裁取合成视图。
+  // 独立画布只取一次，等 IMS 确认定位且活动字效已经画好才裁取，完成后由调用方卸载。
   useImperativeHandle(captureRef, () => async (stream) => {
     const element = stage.current;
     const frame = element?.querySelector<HTMLElement>(".template-preview-frame");
     if (!element || !frame || !media || !resolved || duration <= 1) throw new Error("预览无法定位到 1 秒");
-    const prior = clockTime.current;
-    const resume = playingNow.current;
-    const previous: { player?: PlaybackHandle } = {};
     element.dataset.capturing = "";
     try {
-      // 立即提交尚在 250ms 防抖窗口内的改动，再等新时间线可播放。
-      apply.current?.();
-      await new Promise<void>(done => requestAnimationFrame(() => done()));
       return await captureCoverFrame(frame, seconds => {
         const player = ims.current;
         if (!player) throw new Error("预览播放器不可用");
-        previous.player = player;
         player.seek(seconds);
       }, async () => {
         const before = confirmedFrame.current;
@@ -741,13 +733,11 @@ export function TemplatePreview({ timelineHost, captureRef, coverAssetsReady = t
     } finally {
       delete element.dataset.snapshot;
       delete element.dataset.capturing;
-      if (previous.player && previous.player === ims.current) {
-        if (resume) previous.player.play(prior); else previous.player.seek(prior);
-      }
     }
   });
-  const canvas = <div ref={stage} data-cover-mask-error={maskImages.error || undefined}
-        data-cover-ready={coverAssetsReady && ready && !failed && !seeking && !previewError && !mediaError && !mediaFailures.length && maskImages.ready}
+  const coverError = maskImages.error || previewError || mediaError || mediaFailures[0] || (basicFallback ? fallbackReason : undefined);
+  const canvas = <div ref={stage} data-cover-error={coverError}
+        data-cover-ready={ready && !failed && !seeking && !coverError && maskImages.ready}
         data-cover-time={time} data-cover-layers={sprites.filter(clip => clip.start <= 1 && clip.end > 1).length} className="template-preview-canvas relative mx-auto w-full overflow-hidden rounded-lg bg-black" style={{ aspectRatio: `${PREVIEW_CANVAS.width} / ${PREVIEW_CANVAS.height}`, maxWidth: `${48 * PREVIEW_CANVAS.width / PREVIEW_CANVAS.height}dvh`, "--preview-ratio": PREVIEW_CANVAS.width / PREVIEW_CANVAS.height } as CSSProperties} aria-label="模板视频预览">
         {/* 播放器与叠加层共用一个按画布比例排布的画面框：全屏时画布撑满屏幕，画面框仍按视频比例居中，字效与选择框随画面缩放而不是按整个屏幕排布。 */}
         <div className="template-preview-frame absolute inset-0 overflow-hidden" onDoubleClick={interactive ? toggleFullscreen : undefined}>
