@@ -89,7 +89,7 @@ def event_group(event: str, stage: str, details: dict) -> str:
         group = "matching"
     elif event == "task_finished" and details.get("error"):
         group = details["error"].get("stage", stage)
-        if group == "assembling" and details["error"].get("code", "").startswith("remotion_"):
+        if group == "assembling" and details["error"].get("code", "").startswith(("remotion_", "overlay_")):
             group = "remotion_render"
     return group
 
@@ -112,6 +112,7 @@ GROUPS = {
     "matching": "matching", "match_submit": "matching", "match_query": "matching",
     "assembling": "timeline", "material_probe": "timeline", "duration_trim": "timeline", "split_screen": "timeline", "avatar_opening": "timeline",
     "remotion_render": "remotion", "remotion_plan": "remotion", "remotion_text_fit": "remotion", "remotion_video": "remotion", "remotion_upload": "remotion",
+    "client_overlay": "remotion", "client_overlay_download": "remotion", "client_overlay_remux": "remotion",
     "ims_storage": "ims", "submitting": "ims", "ims_submit": "ims", "rendering": "ims", "ims_query": "ims", "playback": "ims",
     "zos_upload": "zos", "zos_download": "zos", "zos_cover": "zos", "zos_publish": "zos",
 }

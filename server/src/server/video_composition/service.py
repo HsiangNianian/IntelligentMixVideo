@@ -21,7 +21,7 @@ from ..segmentation import segment, translate
 from ..segmentation.segmentation import _is_english
 from ..segmentation.settings import Settings as SegmentationSettings
 from ..template.store import get_template
-from . import ims, media, playground, public_http, remotion, store, subtitle_capacity, zos
+from . import client_overlay, ims, media, playground, public_http, remotion, store, subtitle_capacity, zos
 from .errors import CompositionError, remaining
 from .execution_log import close_logs, exception_details, log_dispatch_error, recover_logs
 from .matching import Matching, payload, validated_matches
@@ -54,7 +54,7 @@ def preflight(request: CompositionRequest, config: ClientSettings | None = None)
     if request.composition_mode == "standard":
         if "materials" in request.model_fields_set and settings.match_base_url is None:
             raise ValueError("缺少素材匹配配置")
-    if (request.composition_mode in ("standard", "segmented") or any(item.type == "video" for item in request.materials)) and shutil.which("ffprobe") is None:
+    if (request.composition_mode in ("standard", "segmented") or request.overlay_url is not None or any(item.type == "video" for item in request.materials)) and shutil.which("ffprobe") is None:
         raise RuntimeError("缺少 FFprobe，无法读取视频时长")
     if request.composition_mode != "materials_silent":
         if request.text or (request.title and request.title.strip()):
@@ -702,7 +702,8 @@ class Job:
         # 明确恢复时复用的结果，不伪装为重新执行了一次媒体操作。
         for key, step in (("avatar_duration_ms", "duration_trim"),
                           ("material_durations", "material_probe"), ("frame_mask_url", "frame_mask_upload"),
-                          ("avatar_opening", "avatar_opening"), ("split_assets", "split_screen"), ("remotion_result", "remotion_render")):
+                          ("avatar_opening", "avatar_opening"), ("split_assets", "split_screen"),
+                          ("remotion_result", "client_overlay" if request.overlay_url else "remotion_render")):
             if key in data:
                 await self.runtime.log(self.record, "step_reused", step=step, output={"reason": "复用任务已保存的结果", "result": data[key]})
         # 原始 ASR、切片和匹配回执保留在执行日志；只裁合成快照，不重跑内容准备。
@@ -819,11 +820,21 @@ class Job:
             raise
         await self.runtime.log(self.record, "timeline_built", step="assembling", output={"timeline": timeline, "warnings": warnings})
         if "remotion_result" not in data:
-            result = await self.runtime.step(self.record, "remotion_render",
-                lambda: remotion.render(self.record["task_id"], data, self.settings.composition_http_timeout_seconds, timeline=timeline,
-                                        log=partial(self.runtime.log, self.record)),
-                {"duration_ms": data["duration_ms"], "output": data["output"], "request": data["request"],
-                 "placements": data.get("remotion", {}).get("placements", []), "segmentation": data.get("segmentation"), "timeline": timeline})
+            if request.overlay_url:
+                result = await self.runtime.step(
+                    self.record, "client_overlay",
+                    lambda: client_overlay.prepare(
+                        self.record["task_id"], data, self.settings.composition_http_timeout_seconds,
+                        log=partial(self.runtime.log, self.record),
+                    ),
+                    {"overlay_url": request.overlay_url, "duration_ms": data["duration_ms"], "output": data["output"]},
+                )
+            else:
+                result = await self.runtime.step(self.record, "remotion_render",
+                    lambda: remotion.render(self.record["task_id"], data, self.settings.composition_http_timeout_seconds, timeline=timeline,
+                                            log=partial(self.runtime.log, self.record)),
+                    {"duration_ms": data["duration_ms"], "output": data["output"], "request": data["request"],
+                     "placements": data.get("remotion", {}).get("placements", []), "segmentation": data.get("segmentation"), "timeline": timeline})
             await self.save("assembling", remotion_result=result)
             data = self.record["data"]
         remotion.append_track(timeline, data["remotion_result"], data["output"])

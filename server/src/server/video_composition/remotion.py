@@ -118,14 +118,16 @@ def active_placements(data: dict) -> list[dict]:
 
 
 async def require_environment(data: dict) -> None:
-    """快照里有会实际渲染的摆放时，在付费 ASR／切片前确认隔离渲染环境；没有可显示内容时不要求。"""
+    """快照里有会实际渲染的摆放时，在付费 ASR／切片前确认隔离渲染环境；客户端已提供透明叠加或无可见内容时不要求。"""
+    request = CompositionRequest.from_snapshot(data["request"])
+    if request.overlay_url:
+        return
     saved = data.get("remotion") or {}
     placements = active_placements(data)
     if data.get("template", {}).get("transition_enabled") is False:
         placements = [item for item in placements if item.get("transition_boundary") is None]
     if not placements:
         return
-    request = CompositionRequest.from_snapshot(data["request"])
     try:
         targets = {placement_target(placement, ParseDict(saved["assets"][placement["sprite_id"]], pb.PublishedSprite()))
                    for placement in placements}
