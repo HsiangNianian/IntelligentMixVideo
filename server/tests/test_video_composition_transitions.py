@@ -54,6 +54,28 @@ def applied_transitions(timeline):
             for effect in clip["Effects"] if effect["Type"] == "DLTransition"]
 
 
+def test_segmented_loop_does_not_consume_a_transition(transition_case):
+    """五秒处从源零点续播，不消耗转场候选。IMS 和 Remotion 仍依次放在两侧的真实切镜上。"""
+    case = transition_case
+    case["request"]["compositionMode"] = "segmented"
+    case["request"]["materials"][2] = case["request"]["materials"][1].copy()
+    case["narration"] = [{"url": "https://media.test/voice.wav", "duration_ms": 10000}]
+    case["material_fills"] = [{"index": 2, "mode": "loop"}]
+    case["segments"][0]["keyword"] = ""
+    sprite = published_sprite(kind=pb.SPRITE_KIND_TRANSITION_OVERLAY)
+    track = remotion_track("loop-transition", sprite_id=sprite.sprite_id, transition_boundary=2, duration=0.6)
+    case["template"]["tracks"] = [track if t.get("transition_boundary") == 2 else t for t in case["template"]["tracks"]]
+    case["remotion_assets"] = {sprite.sprite_id: MessageToDict(sprite, preserving_proto_field_name=True)}
+    data = {key: case[key] for key in ("request", "template", "duration_ms", "material_fills")}
+    data.update(keyword_transitions=True, output={k: case[k] for k in ("width", "height", "fps")},
+                segmentation={"segments": case["segments"]},
+                remotion={"placements": [{**track, "editor": {}}], "assets": case["remotion_assets"]})
+    built, _ = build_timeline(**case)
+    overlay = remotion.plan(data, 120, timeline=built)
+    assert [time for time, _, _ in applied_transitions(built)] == [2]
+    assert [item["start_frame"] for item in overlay.instances] == [231]  # 8 秒切点前 0.3 秒入场。
+
+
 @pytest.mark.parametrize("anchors,expected", [([4], [2, 5]), ([5], [2, 8]), ([0], [2]),
                                              ([9], [8]), ([4, 4.5], [2, 5]), ([], [2, 5, 8])])
 def test_keyword_nearest_cuts_and_whole_video_fallback(transition_case, anchors, expected):

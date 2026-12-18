@@ -11,13 +11,16 @@ from .text_events import subtitle_events
 
 def keyword_transitions(template: dict, clips: list[dict], segments: list[Segment], matches: list[dict], *,
                         standard: bool, fps: int, seed: str, assets: dict,
-                        duration: float | None = None, ordered: bool = False) -> list[tuple[dict, int]]:
+                        duration: float | None = None, ordered: bool = False,
+                        material_fills: list[dict] | None = None) -> list[tuple[dict, int]]:
     """有总秒数时按动态间隔选点；ordered 按时间筛选，旧任务按种子洗牌，缺省保留旧关键词规则。"""
     candidates = sorted((track for track in template["tracks"] if track.get("transition_boundary") is not None),
                         key=lambda track: track["transition_boundary"])
     if not template.get("transition_enabled", True) or not candidates:
         return []
-    boundaries = list(range(1, len(clips)))
+    # 循环只是同一素材的续播，IMS 和 Remotion 均不在回到源零点时插入转场。
+    loops = {fill["index"] for fill in material_fills or [] if fill["mode"] == "loop"}
+    boundaries = [i for i in range(1, len(clips)) if i not in loops]
     anchors = [start for _, keyword, start, _ in subtitle_events(segments) if keyword]
     pinned = set()
     if anchors:

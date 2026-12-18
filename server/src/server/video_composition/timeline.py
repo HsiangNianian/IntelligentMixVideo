@@ -87,7 +87,7 @@ def build_timeline(
     request: dict, template: dict, segments: list[dict], matches: list[dict],
     duration_ms: int | float, *, width: int, height: int, fps: int,
     material_durations: list[float] | None = None, title_keyword: str = "", transition_seed: str = "",
-    narration: list[dict] | None = None,
+    narration: list[dict] | None = None, material_fills: list[dict] | None = None,
     title_en: str | None = None, title_keyword_en: str = "",
     frame_mask_url: str | None = None,
     split_assets: dict | None = None, avatar_opening: dict | None = None,
@@ -211,6 +211,22 @@ def build_timeline(
         if cursor < duration:
             raise ValueError("素材时长不足以覆盖成片")
 
+    # 分段补时不延长源出点。循环片段已在计划中展开，各自从源零点播放。
+    frozen_boundaries = set()
+    if grouped:
+        for fill in material_fills or []:
+            if fill["mode"] == "loop":
+                continue
+            clip = clips[fill["index"]]
+            clip["Out"] = fill["source_duration"]
+            length = round(clip["TimelineOut"] - clip["TimelineIn"], 6)
+            if fill["mode"] == "slow":
+                clip["Speed"] = clip["Out"] / length
+            else:
+                clip["Effects"].append({"Type": "FreezeFrame", "Duration": round(length - clip["Out"], 6)})
+                # IMS 定格不能与原生转场混用，排除该镜头两侧。Remotion 叠加仍独立渲染。
+                frozen_boundaries.update((fill["index"], fill["index"] + 1))
+
     warnings = []
     def text(role: str, content: str, start: float, end: float,
              config: EffectTemplateEditor, effects: dict) -> dict:
@@ -307,7 +323,7 @@ def build_timeline(
         selected = keyword_transitions(template.model_dump(mode="json"), clips, source, matches,
                                        standard=standard, fps=fps, seed=transition_seed, assets=remotion_assets or {},
                                        duration=duration if use_transition_spacing else None,
-                                       ordered=use_transition_spacing == "ordered") \
+                                       ordered=use_transition_spacing == "ordered", material_fills=material_fills) \
             if use_keyword_transitions else select_transitions(
                 [track.model_dump(mode="json") for track in template.tracks],
                 len(clips) - 1, template.transition_mode, transition_seed)
@@ -338,7 +354,7 @@ def build_timeline(
         track_parameters = parameters_for(track.editor)
         applied = resolved.tracks[track.id]
         if track.target == "transition":
-            if applied.end > applied.start:
+            if applied.end > applied.start and track.transition_boundary not in frozen_boundaries:
                 clips[track.transition_boundary - 1]["Effects"].append({
                     "Type": "DLTransition", **track_parameters["transition"], "Duration": round(applied.end - applied.start, 10),
                 })

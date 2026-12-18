@@ -591,7 +591,8 @@ class Job:
                     grouped["groups"], self.settings.composition_http_timeout_seconds, data["output"]["fps"],
                 ), {"groups": grouped["groups"]})
                 await self.save("template", request={**data["request"], "materials": plan["materials"]},
-                                material_durations=plan["material_durations"], narration=plan["narration"])
+                                material_durations=plan["material_durations"], narration=plan["narration"],
+                                material_fills=plan["material_fills"])
             durations = [item["duration_ms"] for item in self.record["data"]["narration"]]
             duration_ms = sum(durations)
             timing = {"shot_durations_ms": durations}
@@ -770,6 +771,7 @@ class Job:
             inputs["material_durations"] = data["material_durations"]
         if request.composition_mode == "segmented":
             inputs["narration"] = data["narration"]
+            inputs["material_fills"] = data.get("material_fills", [])
         layout = data["template"].get("split_screen") or {}
         avatar_effects = data["template"].get("avatar_effects") or {}
         needs_circle = layout.get("enabled") and layout.get("layout") == "circle" and bool(
