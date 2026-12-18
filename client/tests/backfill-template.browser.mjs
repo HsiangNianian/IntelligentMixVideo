@@ -210,7 +210,6 @@ try {
   console.log("PASS: 浏览器从详情采用其他客户端已发布的封面，无须共享标签页");
 
   // 保存含 IMS 标题和 AI 字幕的模板，定位后重新聚焦会刷新目录。即使标题位图迟到，编辑器也应立即可用。
-  platform = "Windows";
   let writes = 0, uploaded;
   const sprite = { spriteId: "caption", name: "字幕", kind: SpriteKind.TEXT, canvas: { width: 1080, height: 1920, fps: 30, previewFrames: 90 } };
   const transition = { ...sprite, spriteId: "wipe", name: "转场", kind: SpriteKind.TRANSITION_OVERLAY };
@@ -247,13 +246,22 @@ try {
     uploaded = Buffer.from(await data.get("file").arrayBuffer());
     await route.fulfill({ json: { revision: "editor", url: item + "/cover" } });
   });
-  await page.goto(base + "/backfill.html?os=Windows&editor");
-  await page.waitForSelector("form [data-cover-ready=true]");
-  await page.getByRole("tab", { name: "外观与效果" }).click();
   const title = page.getByLabel("示例文字", { exact: true });
-  await title.fill("保存的标题");
-  await page.getByRole("button", { name: "保存模板" }).click();
-  await page.waitForFunction(() => !!window.paintTitle);
+  /** 每种快照模式从同一修订开始，暂停在独立预览等待标题绘制的阶段。 */
+  async function saveForCover(system) {
+    platform = system;
+    writes = 0;
+    uploaded = undefined;
+    template.cover = { ...template.cover, revision: "peer" };
+    template.tracks[0].editor.title = "旧标题";
+    await page.goto(base + "/backfill.html?os=" + platform + "&editor");
+    await page.waitForSelector("form [data-cover-ready=true]");
+    await page.getByRole("tab", { name: "外观与效果" }).click();
+    await title.fill("保存的标题");
+    await page.getByRole("button", { name: "保存模板" }).click();
+    await page.waitForFunction(() => !!window.paintTitle);
+  }
+  await saveForCover("Windows");
   const progress = page.getByLabel("预览进度", {exact: true});
   assert.equal(await title.isEnabled(), true, "封面绘制不能锁住编辑器");
   await page.getByText("封面更新中…").waitFor();
@@ -268,15 +276,37 @@ try {
   assert.equal(await page.locator("form [data-capturing]").count(), 0);
   assert.equal(uploaded, undefined);
   await title.fill("后续草稿");
+  // 整页快照仍能在全屏期间截取视口外的画布。
+  await page.locator("form .template-preview-fullscreen").click();
+  await page.waitForFunction(() => !!document.fullscreenElement);
   const published = page.waitForResponse(item + "/cover/editor", { timeout: 5000 });
   await page.evaluate(() => window.paintTitle());
   await published;
+  await page.evaluate(() => document.exitFullscreen());
   await page.getByText("封面更新中…").waitFor({state: "detached"});
   assert.equal(await title.inputValue(), "后续草稿");
   assert.equal(writes, 1);
   assert.deepEqual(await coverColors(page, uploaded), [[0, 255, 255, 255], [255, 0, 255, 255], [30, 0, 0, 255]], "PNG 应包含已保存的标题、AI 字幕和第 30 帧");
   assert.equal(await page.locator(".home-cover-capture").count(), 0);
   console.log("PASS: 重新聚焦和继续编辑不打断第 30 帧取图，封面回执不覆盖新草稿");
+
+  // 视口快照会被全屏播放器遮挡。退出后应自动用保存时的画面恢复，不能发布遮挡图或要求手动重试。
+  await saveForCover("Macintosh");
+  await title.fill("后续草稿");
+  const before = captures;
+  await page.locator("form .template-preview-fullscreen").click();
+  await page.waitForFunction(() => !!document.fullscreenElement);
+  await page.evaluate(() => { window.holdText = false; window.paintTitle(); });
+  await page.locator(".home-cover-capture .template-preview-frame").waitFor({ state: "detached", timeout: 5000 });
+  assert.equal(captures, before);
+  assert.equal(await page.getByText("封面更新中…").count(), 1);
+  await page.evaluate(() => document.exitFullscreen());
+  await page.getByText("封面更新中…").waitFor({ state: "detached", timeout: 10000 });
+  assert.equal(writes, 1);
+  assert.equal(await title.inputValue(), "后续草稿");
+  assert.ok(uploaded);
+  assert.deepEqual(await coverColors(page, uploaded), [[0, 255, 255, 255], [255, 0, 255, 255], [30, 0, 0, 255]]);
+  console.log("PASS: 退出全屏后自动恢复视口取帧，保留保存版本与后续草稿");
 } finally {
   await browser?.close();
   await server.close();
