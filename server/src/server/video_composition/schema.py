@@ -5,21 +5,13 @@ from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from pydantic import (
-    AfterValidator, BaseModel, ConfigDict, Field, HttpUrl, TypeAdapter, ValidationInfo, model_validator,
+    BaseModel, ConfigDict, Field, TypeAdapter, ValidationInfo, model_validator,
 )
 from pydantic.alias_generators import to_camel
 from pydantic.json_schema import SkipJsonSchema
 
+from .public_http import MediaURL, PublicURL, media_url
 
-def media_url(value: str) -> str:
-    """接受无用户信息的 HTTP(S) 直链，保留调用方原始 URL。"""
-    parsed = TypeAdapter(HttpUrl).validate_python(value)
-    if value != value.strip() or any(c.isspace() for c in value) or parsed.username is not None or parsed.password is not None or parsed.fragment is not None:
-        raise ValueError("媒体必须为不含空白、用户信息或片段的 HTTP(S) 直链")
-    return value
-
-
-MediaURL = Annotated[str, AfterValidator(media_url)]
 PositiveSeconds = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 Status = Literal["queued", "processing", "succeeded", "failed"]
 Stage = Literal[
@@ -71,11 +63,13 @@ class ProcessRules(APIModel):
 class CompositionRequest(APIModel):
     """合成输入含可选终态通知地址；原声音量、水印、卡片和其他控制字段暂不生效。"""
 
+    request_id: UUID | None = None
     text: str | None = Field(default=None, max_length=20000)
     copy_text: str | None = Field(default=None, alias="copy", max_length=20000, exclude=True)
     composition_mode: SkipJsonSchema[Literal["standard", "materials_voice", "materials_silent", "segmented"]] = "materials_silent"
     video_url: MediaURL | None = None
     audio_url: MediaURL | None = None
+    overlay_url: PublicURL | None = None
     style_id: UUID
     title: str | None = None
     materials: list[Material] = Field(default_factory=list, description="standard 省略为纯数字人、显式数组匹配；纯素材要求非空数组并按序使用")
@@ -94,8 +88,8 @@ class CompositionRequest(APIModel):
         """新请求先按文案来源判定模式再合并正文；调用方不能指定内部模式。"""
         if isinstance(value, dict):
             value = value.copy()
-            # 在 URL 校验和旧快照模式判定前，将空视频地址视为未提供。
-            for key in ("videoUrl", "video_url"):
+            # 在 URL 校验和旧快照模式判定前，将空视频或叠加地址视为未提供。
+            for key in ("videoUrl", "video_url", "overlayUrl", "overlay_url"):
                 if value.get(key) == "":
                     value[key] = None
             text, copy = (None if isinstance(item, str) and not item.strip() else item

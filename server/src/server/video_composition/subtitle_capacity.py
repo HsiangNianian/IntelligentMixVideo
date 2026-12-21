@@ -107,8 +107,9 @@ async def calculate(task_id: str, data: dict, *, diagnostics: dict | None = None
         if remotion.placement_target(placement, sprite) == "subtitle":
             placements.append((placement, sprite))
     replaced = any(placement.get("text_target") for placement, _ in placements)
+    client_overlay = bool(data.get("request", {}).get("overlayUrl"))
     capacities = [] if replaced else [ims_capacity(editor, data["output"]["width"]) for editor in editors]
-    if placements:
+    if placements and not client_overlay:
         capacities.extend(await remotion_capacities(task_id, data, placements))
     if capacities and min(capacities) < 1:
         raise CompositionError("subtitle_capacity_too_small", "当前字幕样式一行放不下一个全角字，请调整字号或位置", "template")
@@ -116,6 +117,7 @@ async def calculate(task_id: str, data: dict, *, diagnostics: dict | None = None
     if diagnostics is not None:
         diagnostics.update(capacities=capacities, max_segment_chars=limit, ims_replaced=replaced,
                            sprite_ids=[placement["sprite_id"] for placement, _ in placements],
-                           reason="最小单行全角容量减二，至少一字；无字幕对象时使用八字")
+                           reason="客户端已提供 overlayUrl，跳过服务端 Remotion 字幕尺寸测量" if client_overlay
+                           else "最小单行全角容量减二，至少一字；无字幕对象时使用八字")
     logger.info("Subtitle capacity task_id=%s full_width_chars=%s max_segment_chars=%s", task_id, capacities, limit)
     return limit

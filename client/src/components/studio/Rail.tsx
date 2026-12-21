@@ -4,7 +4,7 @@ import { Icon, type IconName } from "./icons";
 import { PulseDot, Tooltip } from "./ui";
 import { ThemeToggle } from "@/components/ThemeToggle";
 
-export type Page = "home" | "editor" | "effects" | "fonts" | "playground";
+export type Page = "home" | "editor" | "effects" | "fonts" | "playground" | "overlay";
 
 /** 导航项与正式客户端的工作区一一对应。 */
 const items: { page: Page; label: string; icon: IconName }[] = [
@@ -13,6 +13,7 @@ const items: { page: Page; label: string; icon: IconName }[] = [
   { page: "effects", label: "AI 字效", icon: "stars" },
   { page: "fonts", label: "字体库", icon: "text-square" },
   { page: "playground", label: "操练场", icon: "layers-minimalistic" },
+  { page: "overlay", label: "端侧叠加", icon: "video-frame-play-vertical" },
 ];
 
 interface RailProps {
