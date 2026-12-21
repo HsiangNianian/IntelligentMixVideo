@@ -169,7 +169,8 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
   // IMS 对象与 Remotion 片段共用一个选中状态，右栏只显示其中一种设置。
   // 文字被 Remotion 字效接管后，选中该文字对象就是选中字效：右栏、时间轴与预览都以字效为准，IMS 面板不再混用。
   const effectiveTarget = draft?.clips.find((clip) => boundText(draft.tracks, clip)?.id === target)?.id ?? target;
-  const selectedClip = draft?.clips.find((clip) => clip.id === effectiveTarget && clip.transition_boundary !== undefined) ?? timedClips?.find((clip) => clip.id === effectiveTarget);
+  // 面板编辑原始规则，避免百分比起点或到片尾被本次预览的秒数替代。
+  const selectedClip = draft?.clips.find((clip) => clip.id === effectiveTarget && (clip.transition_boundary !== undefined || clip.fixed_text !== undefined)) ?? timedClips?.find((clip) => clip.id === effectiveTarget);
   const clipText = selectedClip && draft ? boundText(draft.tracks, selectedClip) : undefined;
   const selectedText = clipText ?? selectedTrack;
   const bilingualTarget = selectedText?.target === "title" || selectedText?.target === "subtitle" ? selectedText.target : undefined;
@@ -338,6 +339,22 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
       if (addingAsset) setAssetError(message);
       else setError(message);
     }
+  }
+
+  /** 气泡的固定文案属于这次摆放，标题和字幕的预览文案仍由对应语言的文字对象持有。 */
+  function editClipText(value: string, translated = false) {
+    if (!draft || !selectedClip) return;
+    editTrack(() => {
+      if (selectedClip.fixed_text !== undefined) {
+        const key = translated ? "fixed_text_en" : "fixed_text";
+        return { ...draft, clips: draft.clips.map((clip) => clip.id === selectedClip.id ? { ...clip, [key]: value } : clip) };
+      }
+      const text = translated ? english : clipText;
+      if (!text || (text.target !== "title" && text.target !== "subtitle")) throw new Error("请先选择对应的文字对象");
+      const edit = trackDraft(draft, text);
+      return updateTrack(draft, text.id, { ...edit, editor: { ...edit.editor, [text.target]: value,
+        ...(text.target === "title" ? { titleKeyword: "" } : {}) } });
+    });
   }
 
   /** 移除按钮与快捷键只删除本次摆放。绑定字效优先使用片段 ID，保留标题和字幕本身。 */
@@ -611,8 +628,8 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                   if (isTextTarget(added.target)) { setTextTarget(added.target); lastTextTrack.current = added.id; }
                   return result.draft;
                 }, true)} /></div>
-                <div hidden={assetSource !== "ai"}><SpriteCatalog catalog={spriteCatalog} placed={new Set(draft.clips.map((clip) => clip.sprite_id))} onAdd={(asset) => editTrack(() => {
-                  const next = addClip(draft, asset, spriteCatalog.assets ?? [], textTarget, draft.tracks.find((track) => track.id === lastTextTrack.current)?.language);
+                <div hidden={assetSource !== "ai"}><SpriteCatalog catalog={spriteCatalog} placed={new Set(draft.clips.map((clip) => clip.sprite_id))} onAdd={(asset, role) => editTrack(() => {
+                  const next = addClip(draft, asset, spriteCatalog.assets ?? [], role ?? textTarget, draft.tracks.find((track) => track.id === lastTextTrack.current)?.language);
                   setTarget(next.clips.at(-1)!.id);
                   return next;
                 }, true)} /></div>
@@ -649,21 +666,10 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                 {target === "avatar-mask" && draft.avatar_effects?.openingEnabled && <AvatarEffectsEditor value={draft.avatar_effects} onChange={(avatar_effects) => editTrack(() => ({ ...draft, avatar_effects }))} onClose={() => setTarget(null)}
                   onRemove={() => removeObject("avatar-mask")}>{avatarPreviewControls}</AvatarEffectsEditor>}
                 {selectedClip && <SpriteClipInspector key={selectedClip.id} clip={selectedClip} tab={spriteTab} onTabChange={setSpriteTab} asset={spriteCatalog.assets?.find((item) => item.id === selectedClip.sprite_id)} duration={preview.timeline?.duration}
-                  appearanceControls={bilingualControls} textTrack={clipText} textTracks={visibleDraft!.tracks} textResolved={clipText && preview.timeline?.tracks[clipText.id]} onOpenRemotion={onOpenRemotion}
-                  onSample={(value) => clipText && editTrack(() => {
-                    const role = clipText.target as "title" | "subtitle";
-                    const edit = trackDraft(draft, clipText);
-                    return updateTrack(draft, clipText.id, { ...edit, editor: { ...edit.editor, [role]: value, ...(role === "title" ? { titleKeyword: "" } : {}) } });
-                  })}
-                  onEnglishSample={(value) => clipText && editTrack(() => {
-                    // 双语字效下栏的英文示例写进同一用途的英文文字对象，合成时同样由切片译文替换。
-                    const role = clipText.target as "title" | "subtitle";
-                    const english = draft.tracks.find((track) => track.target === role && track.language === "en");
-                    if (!english) throw new Error("还没有英文文字对象，请先开启中英双语");
-                    const edit = trackDraft(draft, english);
-                    return updateTrack(draft, english.id, { ...edit, editor: { ...edit.editor, [role]: value, ...(role === "title" ? { titleKeyword: "" } : {}) } });
-                  })}
-                  onTextTiming={(timing) => clipText && editTrack(() => setTrackTiming(draft, clipText.id, timing))}
+                  appearanceControls={bilingualControls} textTrack={clipText} textTracks={visibleDraft!.tracks} textResolved={preview.timeline?.tracks[clipText?.id ?? selectedClip.id]} onOpenRemotion={onOpenRemotion}
+                  onSample={editClipText}
+                  onEnglishSample={(value) => editClipText(value, true)}
+                  onTextTiming={(timing) => editTrack(() => setTrackTiming(draft, clipText?.id ?? selectedClip.id, timing))}
                   onParameter={(key, value) => editTrack(() => setClipParameter(draft, selectedClip.id, key, value))}
                   onTransform={(patch) => editTrack(() => setClipTransform(draft, selectedClip.id, patch))}
                   onStart={(start) => editTrack(() => moveClip(draft, selectedClip.id, start))}

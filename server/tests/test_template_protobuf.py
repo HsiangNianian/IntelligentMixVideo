@@ -490,8 +490,9 @@ def test_remotion_tracks_must_share_one_canvas(client: TestClient, template_payl
     (1, {"text_target": "title", "editor": {"remotion": {"parameters": [{"key": "text", "stringValue": "旧文字"}]}}}, "不能覆盖 text"),
     (1, {"text_target": "subtitle", "editor": {"remotion": {"parameters": [{"key": "keywords", "stringListValue": {"values": ["新品"]}}]}}},
      "不能覆盖 keywords"),
+    (2, {"editor": {"remotion": {"fixedText": "新品"}}}, "不是字效"),
 ], ids=["text-unbound", "filter-on-text", "legacy-decoration", "legacy-text-override", "legacy-keywords-override", "legacy-title-on-filter",
-         "legacy-subtitle-on-effect", "transition-unbound", "effect-on-boundary", "bound-text-override", "bound-keywords-override"])
+         "legacy-subtitle-on-effect", "transition-unbound", "effect-on-boundary", "bound-text-override", "bound-keywords-override", "fixed-on-filter"])
 def test_remotion_slot_must_match_sprite_kind(client: TestClient, template_payload: dict, kind: int, slot: dict, reason: str) -> None:
     """片段按 Sprite 分类占用模板对象：字效作用于文字且不覆盖文字与关键词、转场占用交界处，其他分类两者都不占用；不符时 422 且不写库。"""
     seed_sprite(kind=kind)
@@ -636,8 +637,8 @@ def test_only_remotion_tracks_carry_remotion_overrides(client: TestClient, templ
     assert response.status_code == 422 and "只有 Remotion 片段可以设置参数覆盖与宿主变换" in response.text
 
 
-def seed_bilingual_sprite(sprite_id: str = SPRITE_ID) -> str:
-    """双语字效（双语字幕）的发布记录：在标准字效参数上另加英文文字 `textEn`。需先启用 template_db。"""
+def seed_text_sprite(sprite_id: str = SPRITE_ID, *, bilingual: bool = False) -> str:
+    """发布带正文和关键词映射的字效，双语版本额外声明 textEn。"""
     from datetime import UTC, datetime
 
     from google.protobuf.json_format import MessageToDict
@@ -647,16 +648,62 @@ def seed_bilingual_sprite(sprite_id: str = SPRITE_ID) -> str:
     from .conftest import published_sprite
 
     sprite = published_sprite(sprite_id)
-    schema = json.loads(sprite.config_schema_json)
-    schema["properties"]["textEn"] = {"type": "string", "minLength": 1, "maxLength": 100}
-    sprite.config_schema_json = json.dumps(schema)
-    defaults = json.loads(sprite.default_config_json)
-    sprite.default_config_json = json.dumps({**defaults, "textEn": "English sample"}, ensure_ascii=False)
-    sprite.parameters.add(key="textEn", label="英文文字", access=pb_sprite.OPERATOR_ACCESS_VISIBLE_EDITABLE,
-                          default_value=pb_sprite.ScalarValue(string_value="English sample"), min_length=1, max_length=100)
-    sprite_store.insert(sprite_id=sprite_id, source_version_id=str(uuid4()), kind=1, text_prop="", keywords_prop="",
+    sprite.text_prop, sprite.keywords_prop = "text", "keywords"
+    if bilingual:
+        schema = json.loads(sprite.config_schema_json)
+        schema["properties"]["textEn"] = {"type": "string", "minLength": 1, "maxLength": 100}
+        sprite.config_schema_json = json.dumps(schema)
+        defaults = json.loads(sprite.default_config_json)
+        sprite.default_config_json = json.dumps({**defaults, "textEn": "English sample"}, ensure_ascii=False)
+        sprite.parameters.add(key="textEn", label="英文文字", access=pb_sprite.OPERATOR_ACCESS_VISIBLE_EDITABLE,
+                              default_value=pb_sprite.ScalarValue(string_value="English sample"), min_length=1, max_length=100)
+    sprite_store.insert(sprite_id=sprite_id, source_version_id=str(uuid4()), kind=1, text_prop="text", keywords_prop="keywords",
                         published_at=datetime.now(UTC), data=MessageToDict(sprite, preserving_proto_field_name=True))
     return sprite_id
+
+
+def test_fixed_text_placements_roundtrip(client, template_payload):
+    """同一字效可同时绑定标题和多次作为气泡字使用，固定英文不要求模板开启翻译。"""
+    seed_text_sprite()
+    bilingual = seed_text_sprite(str(uuid4()), bilingual=True)
+    tracks = [*template_payload["tracks"], template_track("bubble"), remotion_track("title-effect", text_target="title"),
+              remotion_track("first", start=1.5, duration=2, editor={"remotion": {"fixedText": "限时！"}}),
+              remotion_track("second", start_mode="percent", start=80, editor={"remotion": {"fixedText": "马上抢"}}),
+              remotion_track("both", sprite_id=bilingual, editor={"remotion": {"fixedText": "新品", "fixedTextEn": "New!"}})]
+    created = _post(client, {**template_payload, "tracks": tracks})
+    assert created.status_code == 201, created.text
+    record = ParseDict(created.json(), pb.SaveTemplateResponse()).template
+    first, second, both = record.tracks.tracks[-3:]
+    assert (first.editor.remotion.fixed_text, first.start, first.duration) == ("限时！", 1.5, 2)
+    assert (second.editor.remotion.fixed_text, second.start_mode, second.start) == ("马上抢", "percent", 80)
+    assert not second.HasField("duration") and not second.HasField("text_target")
+    assert both.editor.remotion.fixed_text_en == "New!"
+    detail = client.get(f"/template/{record.template_id}")
+    assert detail.status_code == 200 and ParseDict(detail.json(), pb.GetTemplateResponse()).template == record
+    # 已有记录更新失败时原值保持不变。
+    tracks[-1]["editor"]["remotion"].pop("fixedTextEn")
+    rejected = _post(client, {**template_payload, "template_id": record.template_id, "tracks": tracks})
+    assert rejected.status_code == 422 and "固定英文" in rejected.text
+    assert ParseDict(client.get(f"/template/{record.template_id}").json(), pb.GetTemplateResponse()).template == record
+
+
+@pytest.mark.parametrize(("fields", "timing", "reason"), [
+    ({"fixedText": "  "}, {}, "固定文字不能为空"),
+    ({"fixedText": "字" * 41}, {}, "不符合资产参数契约"),
+    ({"fixedText": "一\n二"}, {}, "行数"),
+    ({"fixedText": "抢购", "businessTarget": "subtitle"}, {}, "其他合成用途"),
+    ({"fixedText": "抢购"}, {"text_target": "title"}, "不能绑定"),
+    ({"fixedText": "抢购"}, {"transition_boundary": 1}, "不能绑定"),
+    ({"fixedText": "抢购"}, {"start_mode": "percent", "start": 100}, "百分比"),
+    ({"fixedText": "抢购", "parameters": [{"key": "text", "stringValue": "覆盖"}]}, {}, "不能覆盖 text"),
+])
+def test_invalid_fixed_text_does_not_write(client, template_payload, fields, timing, reason):
+    """越界时间、非法固定文字和重复指定内容来源都拒绝保存。"""
+    seed_text_sprite()
+    clip = remotion_track(editor={"remotion": fields}, **timing)
+    response = _post(client, {**template_payload, "tracks": [*template_payload["tracks"], clip]})
+    assert response.status_code == 422 and reason in response.text
+    assert client.get("/template").json()["templates"] == []
 
 
 def english_subtitle(enabled: bool = True) -> dict:
@@ -666,7 +713,7 @@ def english_subtitle(enabled: bool = True) -> dict:
 
 def test_a_bilingual_sprite_shows_both_languages_of_the_chinese_object(client: TestClient, template_payload: dict) -> None:
     """双语字效（双语字幕）绑定中文对象、并已开启英文字幕时可以保存；普通字效仍可分别绑定中英文对象，两种字效都要有。"""
-    seed_bilingual_sprite()
+    seed_text_sprite(bilingual=True)
     tracks = [template_track("title"), template_track("subtitle"), english_subtitle(), remotion_track("bilingual", text_target="subtitle")]
     created = _post(client, {**template_payload, "effect_ids": [], "tracks": tracks})
     assert created.status_code == 201, created.text
@@ -692,7 +739,7 @@ def test_a_bilingual_sprite_needs_its_english_object(
     client: TestClient, template_payload: dict, tracks: list[dict], reason: str,
 ) -> None:
     """双语字效的下栏是英文译文：缺少英文对象、英文对象停用、另有英文字效时保存即 422 并说明原因，且不写库。"""
-    seed_bilingual_sprite()
+    seed_text_sprite(bilingual=True)
     response = _post(client, {**template_payload, "effect_ids": [], "tracks": tracks})
     assert response.status_code == 422 and reason in response.text
     assert ParseDict(client.get("/template").json(), pb.ListTemplatesResponse()).templates == []
@@ -702,7 +749,7 @@ def test_a_bilingual_sprite_only_binds_chinese_objects_and_never_its_english_lin
     client: TestClient, template_payload: dict,
 ) -> None:
     """双语字效只能作用于中文对象，也不能由模板覆盖它自己按切片注入的英文文字。"""
-    seed_bilingual_sprite()
+    seed_text_sprite(bilingual=True)
     rejected = _post(client, {**template_payload, "effect_ids": [], "tracks": [
         template_track("title"), template_track("subtitle"), english_subtitle(),
         remotion_track("bilingual", text_target="subtitle", language="en")]})

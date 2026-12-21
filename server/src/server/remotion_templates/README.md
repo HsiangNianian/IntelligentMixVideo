@@ -678,7 +678,7 @@ streams through `sprite_events`, in-process like the work streams), and a named 
 event carries no catalog, it only tells the template editor to read `GET /api/sprites` again. A record that cannot be parsed or fails its hash check is
 logged and left out, so one damaged row never hides the library; reading it by ID still reports the
 failure. Where a Sprite is placed is not stored here: a placement is a `remotion` track of the cloud template
-(`sprite_id`, a seconds start, an optional duration and `editor.remotion` with parameter overrides and a host
+(`sprite_id`, a start in seconds or a percentage for fixed text, an optional duration and `editor.remotion` with parameter overrides and a host
 transform), saved with the template in one request; the save resolves every placement with `placement.resolve`
 (the override must name an editable parameter, keep its type, stay inside its bounds, enum, lengths and list size,
 and the merged configuration must still satisfy the published schema; filters and transitions only take opacity;
@@ -768,7 +768,7 @@ into one transparent VP9 alpha WebM, uploads it to ZOS (`imv/overlay_render/{tas
 returns/notifies the public URL. Body (camelCase): `placements` (at most 100, bottom layer first, each
 `{spriteId, start, duration?, editor?}`: `start` is a finite number of seconds from 0 and `duration` a number above 0, both
 strict like the top-level `duration`; `editor` is the track's editor forwarded as is and may only hold `remotion`
-overrides and a host transform, resolved by `placement.py` against the published parameter contract (422 at
+overrides, fixed text and a host transform, resolved by `placement.py` against the published parameter contract (422 at
 acceptance when outside it; without it the Sprite renders its published defaults); the bus reads them from the
 template's `remotion` tracks, so a template is looked up once and this module never reads the IMS template library), optional `audioUrl`, `duration` (seconds),
 `callbackUrl`. `GET /api/v1/overlay-renders/{taskId}` returns `{taskId, status, result:{videoUrl}, error}`
@@ -784,6 +784,10 @@ message (also the callback's `errorMessage`); the renderer's output and other ro
   Longer than `IMV_OVERLAY_MAX_SECONDS` (default 300 seconds / 5 minutes) is a 422 at acceptance when the length is already known (`duration`
   or the clips' end); an `audioUrl` is only probed while rendering, so an over-long one fails the task with
   `duration_too_long`.
+- **Fixed text** uses `editor.remotion.fixedText` and, for bilingual effects, matching lines in `fixedTextEn`.
+  Resolve percentage starts to seconds before calling this endpoint. Supply the output length via `audioUrl` or
+  `duration` to place a bubble through the end. Each bubble plays for its visible frame range, clipped to the output
+  length, with all lines shown together and sample keywords cleared.
 - **Subtitle capacity**: before ASR, video composition uses the same isolated browser measurement to find how many
   full-width sample characters fit each line at the frozen placement's requested size and position. It measures
   plain and keyword variants within the published text contract, including actual fonts, spacing, tier sizes,
@@ -852,7 +856,7 @@ message (also the callback's `errorMessage`); the renderer's output and other ro
   `placements` (`no_placements`) or a `spriteId` that is not published (`sprite_missing`) is a 422.
 - **Layout**: every asset must share width/height/fps. Clips are stacked in request order on one canvas (the first
   is the bottom layer), each inside the shared host layer (`remotion/host-layer.tsx`) that pivots around the
-  Sprite's content box; each plays for its `duration` (or its own `preview_frames / fps`), which its Sprite reads as `durationInFrames`;
+  Sprite's content box. Apart from fixed text, each plays for its `duration` (or its own `preview_frames / fps`), which its Sprite reads as `durationInFrames`;
   the composed Sprite lays its instances out against that length (`compose.mjs`), so a longer clip keeps them
   running to its end instead of leaving the canvas blank after the preview length. Each keeps that full length when the total cuts it (so its internal animation ranges are
   unchanged), and is dropped when it starts later. Seconds become frames with half a frame rounding up, like the

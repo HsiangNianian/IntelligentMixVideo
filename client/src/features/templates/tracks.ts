@@ -1,5 +1,5 @@
 /** 对象时间规则、实例编辑与视频应用计算；计算结果不修改模板配置。 */
-import { defaultEditor, englishEditor, textKey, type Draft, type EffectDraft, type Editor, type EffectAsset, type EffectTrack, type PreviewMedia } from "./model";
+import { defaultEditor, englishEditor, textKey, type Draft, type EffectDraft, type Editor, type EffectAsset, type EffectTrack, type PreviewMedia, type RemotionClip } from "./model";
 import { appliedTargets, applyAsset, effectTargets, isTextTarget, targetEffectKeys, type EffectTarget } from "./effects";
 import { previewVideos } from "./media";
 import { compactTransitions, nextTransitionBoundary, setTransitionDuration } from "./transitions";
@@ -15,6 +15,14 @@ export interface ResolvedTrack {
   end: number;
   editor: Editor;
   notice: string;
+}
+
+/** 只为共用气泡时间表单和帧计算构造视图，不创建 IMS 轨道或效果。 */
+export function fixedTextTrack(clip: RemotionClip): EffectTrack {
+  return {
+    id: clip.id, target: "bubble", start_mode: clip.start_mode ?? "seconds", start: clip.start, duration: clip.duration,
+    editor: { ...defaultEditor, title: "", subtitle: "", bubbleText: clip.fixed_text ?? "" },
+  };
 }
 
 /** 保存规则时检查数值和转场限制，允许位置超过当前预览视频。 */
@@ -189,6 +197,12 @@ export function resolveTemplate(draft: Pick<Draft, "tracks"> & Partial<Pick<Draf
     tracks[track.id] = resolved;
     if (resolved.notice) notices.push(`${trackLabel(track, draft.tracks)}：${resolved.notice}`);
   }
+  for (const clip of draft.clips ?? []) {
+    if (clip.fixed_text === undefined) continue;
+    const resolved = resolveTrack(fixedTextTrack(clip), duration, fps);
+    tracks[clip.id] = resolved;
+    if (resolved.notice) notices.push(`AI 气泡字「${clip.fixed_text}」：${resolved.notice}`);
+  }
   return { duration, clips, tracks, transitions, notices };
 }
 
@@ -292,6 +306,12 @@ export function addTrack(draft: Draft, asset: EffectAsset, target: EffectTarget,
 
 /** 参数表单保存规则，不依赖预览视频长度。 */
 export function setTrackTiming(draft: Draft, id: string, timing: Pick<EffectTrack, "start_mode" | "start" | "duration">): Draft {
+  const fixed = draft.clips.find((clip) => clip.id === id && clip.fixed_text !== undefined);
+  if (fixed) {
+    const next = { ...fixed, ...timing };
+    validateTrack(fixedTextTrack(next));
+    return { ...draft, clips: draft.clips.map((clip) => clip === fixed ? next : clip) };
+  }
   const current = draft.tracks.find((track) => track.id === id);
   if (!current) throw new Error("特效轨道不存在");
   if (current.language === "en") throw new Error("英文时间跟随中文对象，请调整中文时间");

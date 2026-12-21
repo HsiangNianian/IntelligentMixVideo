@@ -106,6 +106,10 @@ function toTemplate(record: TemplateRecord): Template {
         for (const key of BOUND_TEXT_PARAMETERS) delete parameters[key];
       return {
         id: track.id, sprite_id: track.spriteId, start: track.start, duration: track.duration ?? null, parameters, transform,
+        ...(remotion?.fixedText !== undefined ? {
+          fixed_text: remotion.fixedText, fixed_text_en: remotion.fixedTextEn,
+          start_mode: track.startMode === "percent" ? "percent" : "seconds",
+        } : {}),
         ...(purpose ? { business_target: purpose as RemotionClip["business_target"] } : {}),
         ...(textTarget === "title" || textTarget === "subtitle" ? { text_target: textTarget } : {}),
         ...(track.language !== undefined ? { language: track.language as RemotionClip["language"] } : {}),
@@ -218,7 +222,7 @@ export function getTemplate(id: string, signal?: AbortSignal): Promise<Template>
   }, signal);
 }
 
-/** 一次摆放的 editor：按需保存参数覆盖、宿主变换与旧用途；新槽位不重复写入旧用途。 */
+/** 固定正文即使等于资产默认值也要随摆放保存，覆盖发布资产不能更改气泡文案。 */
 function clipEditor(clip: RemotionClip) {
   const parameters = Object.entries(clip.parameters).map(([key, value]) => ({
     key,
@@ -229,7 +233,9 @@ function clipEditor(clip: RemotionClip) {
   }));
   const transform = Object.keys(clip.transform).length ? clip.transform : undefined;
   const businessTarget = clip.business_target ? clip.text_target ?? clip.business_target : undefined;
-  return parameters.length || transform || businessTarget ? { remotion: { parameters, transform, businessTarget } } : {};
+  return parameters.length || transform || businessTarget || clip.fixed_text !== undefined ? {
+    remotion: { parameters, transform, businessTarget, fixedText: clip.fixed_text, fixedTextEn: clip.fixed_text_en },
+  } : {};
 }
 
 /**
@@ -277,11 +283,11 @@ export async function saveTemplate(draft: Draft, id?: string, baselineHadMask = 
           transitionBoundary: track.transition_boundary,
           editor: track.editor,
         })),
-        // 片段的 editor 只带这次摆放的参数覆盖与宿主变换；没有修改时必须是空消息而不是缺省。
+        // 片段只写这次摆放的配置；没有修改时 editor 必须是空消息而不是缺省。
         ...draft.clips.map((clip) => ({
           id: clip.id,
           target: "remotion",
-          startMode: "seconds",
+          startMode: clip.start_mode ?? "seconds",
           start: clip.start,
           duration: clip.duration ?? undefined,
           editor: clipEditor(clip),

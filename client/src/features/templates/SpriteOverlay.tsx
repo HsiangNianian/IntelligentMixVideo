@@ -282,7 +282,7 @@ export function SpriteOverlay({ ref, clips, stageAspect, initialTime, selectedId
         />
       ))}
       {selected && onMove && <PositionHandle clip={selected} stageAspect={stageAspect} onMove={onMove} />}
-      {onSelect && clips.filter((clip) => clip.textTrackId && clip.canvas?.movable && clip.id !== selectedId && initialTime >= clip.start && initialTime < clip.end).map((clip) =>
+      {onSelect && clips.filter((clip) => (clip.textTrackId || clip.slot === "bubble") && clip.canvas?.movable && clip.id !== selectedId && initialTime >= clip.start && initialTime < clip.end).map((clip) =>
         <PositionHandle key={clip.id} clip={clip} stageAspect={stageAspect} onSelect={onSelect} />)}
       {unsupported.length > 0 && <p role="status" className="absolute left-2 top-2 rounded bg-black/60 px-2 py-1 text-[11px] text-white">部分 AI 资产由旧版本生成，无法预览；请重新保存到资产。</p>}
       {fixed.length > 0 && <p role="status" className="absolute bottom-2 left-2 rounded bg-black/60 px-2 py-1 text-[11px] text-white">部分 AI 资产的预览不显示参数调整，请重新保存到资产；保存模板后的渲染不受影响。</p>}

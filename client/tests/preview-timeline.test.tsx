@@ -108,6 +108,23 @@ test("AI 资产按所占对象并入时间轴行", () => {
     .toEqual(["顶部标题", "底部字幕", "镜头转场", "画面特效", "视频滤镜", "AI 资产", "视频"]);
 });
 
+// 场景：同一字效重复添加时按文案区分，普通气泡保留自己的时间条与选中目标。
+test("AI 气泡字在时间轴上独立显示固定文案", () => {
+  const catalog = readCatalog();
+  const { draft, id } = addTrack(newDraft(), catalog.find((item) => item.category === "bubble")!, "bubble");
+  const clip = { spriteId: "s1", name: "霓虹标题", slot: "bubble" as const, aspect: 9 / 16, length: 2 };
+  const rows = mergeSpriteRows(buildPreviewRows(buildTimeline(draft, catalog)), [
+    { ...clip, id: "a", start: 1, end: 3, values: { text: "今日特惠" } },
+    { ...clip, id: "b", start: 5, end: 7, values: { text: "仅限今天" } },
+  ]);
+  const bubbles = rows.filter((row) => row.actions[0]?.effectId === "bubble");
+  expect(bubbles.map((row) => row.actions)).toMatchObject([
+    [{ targetId: id }],
+    [{ targetId: "a", effectName: "今日特惠", start: 1, end: 3 }],
+    [{ targetId: "b", effectName: "仅限今天", start: 5, end: 7 }],
+  ]);
+});
+
 // 场景：全部转场共用一行，滤镜按时间重叠情况分行；标题行使用字效 ID，点击时间轴可以选中字效。
 test("Remotion 片段与同类 IMS 对象共用一行，字效接管的文字行选中字效", () => {
   const draft = newDraft();

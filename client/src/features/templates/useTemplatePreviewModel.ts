@@ -1,7 +1,7 @@
 /** 编辑器和主页补图共享同一份预览时间线、文字绑定及 AI 叠加参数。 */
 import { useMemo, useState } from "react";
 import type { SpriteAsset } from "@/features/sprites/model";
-import { BILINGUAL_PROP, contentLines, transformFields } from "@/features/sprites/parameters";
+import { BILINGUAL_PROP, contentLines, fixedTextValues, transformFields } from "@/features/sprites/parameters";
 import { activeDraft, boundText, singleRowText, type Draft, type PreviewMedia } from "./model";
 import { previewOpeningDuration } from "./avatarPreview";
 import { validateSplitScreen } from "./splitScreen";
@@ -54,7 +54,10 @@ export function useTemplatePreviewModel(draft: Draft | null, media: PreviewMedia
       slot: clipSlot(clip, asset),
       textTrackId: text?.id,
       boundary: clip.transition_boundary,
-      values: text && clip.text_target ? {
+      // 固定文案不随切片替换。清除发布示例的关键词，多行同时出现。
+      values: clip.fixed_text !== undefined ? {
+        ...clip.parameters, ...fixedTextValues(clip.fixed_text, clip.fixed_text_en, asset?.lines),
+      } : text && clip.text_target ? {
         ...clip.parameters,
         text: text.language === "en" ? singleRowText(text.editor[clip.text_target]) : text.editor[clip.text_target],
         keywords: [exampleKeyword(text.editor, clip.text_target, text.language)].filter(Boolean),

@@ -90,9 +90,18 @@ export const EFFECT_PARAMETER = /^effect[1-9][0-9]*(?:Target|Seconds|Delay|Stagg
  */
 export const BILINGUAL_PROP = "textEn";
 
-/** 内容组数：双语每组有原文和译文两行；普通字效按其声明的行数填写。 */
+/** 模板预览和端侧导出都使用本次摆放的固定文字，清空示例关键词并同步显示各行。 */
+export function fixedTextValues(text: string, english: string | undefined, lines = 1) {
+  return {
+    text, keywords: [],
+    ...(english !== undefined ? { [BILINGUAL_PROP]: english } : {}),
+    ...(lines > 1 ? { lineStartFrames: Array(lines).fill(0) } : {}),
+  };
+}
+
+/** 双语每组含原文和译文；旧目录未声明行数时 Protobuf 返回 0，按单行填写。 */
 export function contentLines(asset: { lines?: number; bilingual?: boolean } | undefined): number {
-  const lines = asset?.lines ?? 1;
+  const lines = asset?.lines || 1;
   return asset?.bilingual ? Math.max(1, Math.floor(lines / 2)) : lines;
 }
 

@@ -15,9 +15,10 @@ from copy import deepcopy
 from generated.imv.sprite.v1 import sprite_pb2 as pb
 
 from ..template.schema import RemotionTrackEditor, RemotionTransform
-from .categories import FONT_PARAMETERS, KEYWORD_SIZE_MIN, transform_fields, transform_ranges
+from ..video_composition.remotion_content import resolve_config
+from .categories import BILINGUAL_PROP, FONT_PARAMETERS, KEYWORD_SIZE_MIN, bilingual, content_line_count, transform_fields, transform_ranges
 from .fonts import open_font_schema, require_family
-from .sprites import KIND_NAMES, box_json, operator_parameters, sampled
+from .sprites import KEYWORDS_PROP, KIND_NAMES, TEXT_PROP, box_json, operator_parameters, sampled
 from .tools.schema import validate_parameters
 
 
@@ -50,8 +51,26 @@ def _checked(declared: pb.SpriteParameter, value, *, allowed: bool = True):
     return value
 
 
-def resolve(sprite: pb.PublishedSprite, editor: RemotionTrackEditor | None) -> tuple[dict, dict]:
-    """把一次摆放的覆盖合并到发布默认配置，并给出宿主层的内容区域与变换；不合契约时抛出中文 ValueError。"""
+def _fixed_config(sprite: pb.PublishedSprite, editor: RemotionTrackEditor, config: dict, schema: dict, frames: int) -> dict:
+    """在模板保存和叠加渲染时按同一发布契约注入气泡文案，禁止资产示例或参数覆盖替代固定文字。"""
+    if sprite.kind != pb.SPRITE_KIND_TEXT:
+        raise ValueError("该资产不是字效，不能设置气泡字")
+    if bound := sorted({item.key for item in editor.parameters} & {TEXT_PROP, KEYWORDS_PROP, BILINGUAL_PROP}):
+        raise ValueError(f"AI 气泡字不能覆盖 {'、'.join(bound)}")
+    lines = editor.fixed_text.split("\n")
+    if len(lines) > content_line_count(schema):
+        raise ValueError("固定文字超过字效支持的行数")
+    if bilingual(schema) != (editor.fixed_text_en is not None):
+        raise ValueError("双语气泡字需填写固定英文，普通气泡字只接受一份正文")
+    if editor.fixed_text_en is not None:
+        translations = editor.fixed_text_en.split("\n")
+        if [bool(line.strip()) for line in lines] != [bool(line.strip()) for line in translations]:
+            raise ValueError("双语气泡字的中英文需逐行配对")
+    return resolve_config(sprite, editor.fixed_text, [], frames, config=config, english=editor.fixed_text_en)
+
+
+def resolve(sprite: pb.PublishedSprite, editor: RemotionTrackEditor | None, *, frames: int | None = None) -> tuple[dict, dict]:
+    """合并参数、固定文案和宿主变换；未知实际帧数时用发布时长校验，违反契约时抛出 ValueError。"""
     config = json.loads(sprite.default_config_json or "{}")
     schema = json.loads(sprite.config_schema_json or "{}")
     editor = editor or RemotionTrackEditor()
@@ -88,6 +107,8 @@ def resolve(sprite: pb.PublishedSprite, editor: RemotionTrackEditor | None) -> t
             validate_parameters(open_font_schema(schema), config)
         except Exception as exc:
             raise ValueError(f"参数覆盖不符合发布契约：{str(exc)[:200]}") from None
+    if editor.fixed_text is not None:
+        config = _fixed_config(sprite, editor, config, schema, frames or sprite.canvas.preview_frames)
     transform = (editor.transform or RemotionTransform()).model_dump(exclude_none=True)
     # Historical publications without a kind move like a visual effect.
     allowed = transform_fields(KIND_NAMES.get(sprite.kind))

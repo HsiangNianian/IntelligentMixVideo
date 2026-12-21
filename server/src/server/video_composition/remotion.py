@@ -79,7 +79,7 @@ async def snapshot(template) -> dict:
             asset_id = str(track.sprite_id)
             if asset_id not in publications:
                 publications[asset_id] = MessageToDict(sprites.get(asset_id), preserving_proto_field_name=True)
-            placements.append({"id": track.id, "sprite_id": asset_id, "start": track.start,
+            placements.append({"id": track.id, "sprite_id": asset_id, "start": track.start, "start_mode": track.start_mode,
                                "duration": track.duration, "text_target": track.text_target, "language": track.language,
                                "transition_boundary": track.transition_boundary,
                                "editor": track.editor.remotion.model_dump(mode="json", exclude_none=True) if track.editor.remotion else {}})
@@ -91,19 +91,21 @@ async def snapshot(template) -> dict:
 
 
 def placement_target(placement: dict, sprite: pb.PublishedSprite) -> str:
-    """快照摆放的业务用途：新槽位优先，其次旧用途；视觉资产默认透明装饰，类型不符明确失败。"""
+    """按固定文字、对象槽位或旧用途识别摆放；视觉资产默认透明装饰，类型不符明确失败。"""
     # 旧任务固定的私有快照仍可恢复，新任务只写模板轨道参数。
     editor = RemotionTrackEditor.model_validate(placement.get("editor", {}))
     legacy = {"SPRITE_TARGET_TITLE": "title", "SPRITE_TARGET_SUBTITLE": "subtitle",
               "SPRITE_TARGET_FILTER": "decoration", "SPRITE_TARGET_VIDEO_EFFECT": "decoration"}
     target = placement.get("text_target") or editor.business_target or legacy.get(placement.get("target"))
+    if editor.fixed_text is not None:
+        target = "fixed"
     if target is None and sprite.kind in {pb.SPRITE_KIND_FILTER_OVERLAY, pb.SPRITE_KIND_VIDEO_OVERLAY,
                                          pb.SPRITE_KIND_TRANSITION_OVERLAY}:
         target = "decoration"
     if target is None:
-        raise ContentError("请先为 Remotion 资产选择标题、字幕或透明装饰用途")
-    if (sprite.kind == pb.SPRITE_KIND_TEXT) != (target in {"title", "subtitle"}):
-        raise ContentError("字效请选择标题或字幕，视觉资产请选择透明装饰")
+        raise ContentError("请先为 Remotion 资产选择标题、字幕、AI 气泡字或透明装饰用途")
+    if (sprite.kind == pb.SPRITE_KIND_TEXT) != (target in {"title", "subtitle", "fixed"}):
+        raise ContentError("字效请选择标题、字幕或 AI 气泡字，视觉资产请选择透明装饰")
     return target
 
 
@@ -135,7 +137,7 @@ async def require_environment(data: dict) -> None:
         raise CompositionError("remotion_asset_not_adapted", str(exc), "template") from exc
     title = bool(request.title and request.title.strip())
     subtitle = bool(request.text) and request.composition_mode != "materials_silent"
-    if not ("decoration" in targets or ("title" in targets and title) or ("subtitle" in targets and subtitle)):
+    if not (targets & {"decoration", "fixed"} or ("title" in targets and title) or ("subtitle" in targets and subtitle)):
         return
     try:
         problem = environment_problem((await sprite_runtime()).settings)
@@ -222,11 +224,19 @@ def plan(data: dict, max_seconds: float, *, timeline: dict | None = None, transi
             config, host = resolve_placement(sprite, editor)
         except ValueError as exc:
             raise ContentError(str(exc)) from exc
-        dynamic = target in {"title", "subtitle"}
-        fixed_clock = dynamic and not dynamic_duration(json.loads(sprite.config_schema_json))
+        # 固定文字也使用字效时钟、排版预检与内容注入，显示长度与气泡区间一致。
+        schema = json.loads(sprite.config_schema_json)
+        is_text = sprite.kind == pb.SPRITE_KIND_TEXT
+        fixed_clock = is_text and not dynamic_duration(schema)
         start = placement.get("start", 0)
         length_seconds = placement.get("duration") or sprite.canvas.preview_frames / sprite.canvas.fps
-        if text_target:
+        if target == "fixed":
+            track = EffectTrack(id=placement["id"], target="remotion", sprite_id=placement["sprite_id"],
+                                start_mode=placement["start_mode"], start=start, duration=placement.get("duration"),
+                                editor={"remotion": editor})
+            applied = resolve_track(track, duration, fps)
+            start, length_seconds = applied.start, applied.end - applied.start
+        elif text_target:
             # 新槽位跟随文字对象的实际区间；IMS 动画不参与 Remotion 字效的时长校验。
             text_track = next((track for track in data.get("template", {}).get("tracks", [])
                                if track.get("target") == text_target and track.get("language", "zh") == language), None)
@@ -252,10 +262,9 @@ def plan(data: dict, max_seconds: float, *, timeline: dict | None = None, transi
                 if length_seconds < 0.1:
                     continue
             start = max(0, clips[boundary - 1]["TimelineOut"] - length_seconds / 2)
-        schema = json.loads(sprite.config_schema_json)
-        lines = line_count(schema) if sprite.kind == pb.SPRITE_KIND_TEXT else 1
+        lines = line_count(schema) if is_text else 1
         # 双语字效（双语字幕）自己显示中英两种语言：一个实例里上栏中文、下栏同一句的英文，不按行分组也不要求单行。
-        bilingual_text = dynamic and is_bilingual(schema)
+        bilingual_text = is_text and is_bilingual(schema)
         # 英文标题和字幕固定单行：双栏字效作用到英文时只用它的上栏（内容只有一行，下栏没有文字不显示），
         # 中英双语因此不会出现中文两栏加英文两栏的四行；译文过长时排版预检缩到能单行显示的最大字号。
         single_row = language == "en" and target in {"title", "subtitle"}
@@ -269,7 +278,11 @@ def plan(data: dict, max_seconds: float, *, timeline: dict | None = None, transi
             grow = "down" if language == "en" else "up" if english_subtitle else None
         # 每项内容是 (各行文字, 各行关键词, 各行出现的秒数, 开始, 结束, 英文, 英文关键词)；单行只有一行，
         # 双语字效的英文是下栏。
-        if target == "subtitle":
+        if target == "fixed":
+            # 每次摆放只生成一个实例；所有行同步出现，不继承标题、切片或发布示例的关键词。
+            texts = editor.fixed_text.split("\n")
+            contents = [(texts, [], [start] * len(texts), start, start + length_seconds, editor.fixed_text_en or "", "")]
+        elif target == "subtitle":
             # 多行字效把同一句里最多 rows 个连续切片合成一组：逐行出现，整组在最后一个切片结束时清空；英文固定单行，不分组。
             text_schema = schema.get("properties", {}).get(sprite.text_prop or "text", {})
             language_events = subtitle_events(segments, language) if spoken else []
@@ -330,7 +343,7 @@ def plan(data: dict, max_seconds: float, *, timeline: dict | None = None, transi
                 contents = [(texts, [keyword], [start] * len(texts), start, start + length_seconds, "", "")]
         else:
             if sprite.kind == pb.SPRITE_KIND_TEXT or roles(schema)["text"]:
-                raise ContentError("文字资产必须选择标题或字幕，不能作为装饰渲染示例文案")
+                raise ContentError("文字资产必须选择标题、字幕或 AI 气泡字，不能作为装饰渲染示例文案")
             contents = [([""], [""], [start], start, start + length_seconds, "", "")]
         for texts, keywords, starts, start, end, english, _english_keyword in contents:
             start, end = max(0, start), min(duration, end)
@@ -346,7 +359,7 @@ def plan(data: dict, max_seconds: float, *, timeline: dict | None = None, transi
             preview = sprite.canvas.preview_frames
             values = resolve_config(sprite, text, keywords, preview if fixed_clock else count,
                                     placement.get("text_prop", ""), placement.get("keywords_prop", ""), config=config,
-                                    line_starts=offsets, english=english if bilingual_text else None) if dynamic else config
+                                    line_starts=offsets, english=english if bilingual_text else None) if is_text else config
             code = sprite.tsx_code
             if fixed_clock:
                 if sprite.sprite_id not in timed_sources:
@@ -355,12 +368,12 @@ def plan(data: dict, max_seconds: float, *, timeline: dict | None = None, transi
                     except RetimingError as exc:
                         raise ContentError(str(exc)) from exc
                 code = timed_sources[sprite.sprite_id]
-            # 装饰保留完整动画区间，由成片总长裁尾；动态正文使用实际可见区间。
-            length = count if dynamic else max(1, to_frames(min(length_seconds, max_seconds), fps))
+            # 装饰保留完整动画区间，由成片总长裁尾。字效按实际可见区间播放。
+            length = count if is_text else max(1, to_frames(min(length_seconds, max_seconds), fps))
             # 资产与实际正文供渲染前的排版预检：正文可能写入多个参数路径，这里给出唯一的显示文字。
             # 多行字效在最后一行出现后才完整，排版预检只测量这之后的帧。
-            instance = {"sprite_id": placement["sprite_id"], **({"text": text} if dynamic else {}),
-                              **({"reveal_frame": offsets[-1]} if dynamic and rows > 1 else {}),
+            instance = {"sprite_id": placement["sprite_id"], **({"text": text} if is_text else {}),
+                              **({"reveal_frame": offsets[-1]} if is_text and rows > 1 else {}),
                               **({"one_line": True} if one_line else {}),
                               **({"grow": grow} if grow else {}),
                               "code": code, "config": values, "host": host, "start_frame": first,
