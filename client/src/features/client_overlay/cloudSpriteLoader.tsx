@@ -1,11 +1,11 @@
 /** 对接云端 /template 与 /api/sprites/{id}/preview，在无同源权限的 sandbox iframe 中隔离执行预览包，仅回传纯像素 ImageBitmap 供端侧透明渲染。 */
 import { useEffect, useMemo, useRef } from "react";
+import { createPortal } from "react-dom";
 import {
   AbsoluteFill,
-  continueRender,
-  delayRender,
-  getRemotionEnvironment,
   useCurrentFrame,
+  useDelayRender,
+  useRemotionEnvironment,
   useVideoConfig,
 } from "remotion";
 
@@ -25,13 +25,17 @@ export interface RawTrackParam {
   numberListValue?: { values?: number[] } | number[];
 }
 
-interface RawRemotionTrack {
+export interface RawTemplateTrack {
   id: string;
   target: string;
+  language?: string;
+  enabled?: boolean;
+  startMode?: string;
   start?: number;
   duration?: number | null;
   spriteId?: string;
   textTarget?: string;
+  transitionBoundary?: number | null;
   editor?: {
     remotion?: {
       businessTarget?: string;
@@ -59,9 +63,11 @@ export interface LoadedCloudTrack {
   id: string;
   spriteId: string;
   textTarget: string;
+  language: string;
   textProp?: string;
   keywordsProp?: string;
   startSeconds: number;
+  startPercent?: number | null;
   durationSeconds: number | null;
   width: number;
   height: number;
@@ -94,6 +100,15 @@ export interface RequestedTextOverrides {
   subtitle?: string;
 }
 
+export interface ActiveRemotionTrackPlan {
+  track: RawTemplateTrack;
+  textTarget: string;
+  language: string;
+  startSeconds: number;
+  startPercent: number | null;
+  durationSeconds: number | null;
+}
+
 /** 沙箱隔离策略：禁用同源、网络访问与表单提交，仅允许内联脚本与 data/blob 媒体和字体。 */
 export const SANDBOX_CSP =
   "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; media-src data: blob:; font-src data: blob:; connect-src 'none'; base-uri 'none'; form-action 'none';";
@@ -108,6 +123,70 @@ function safeJsonForScript(value: unknown): string {
     .replace(/>/g, "\\u003e")
     .replace(/\u2028/g, "\\u2028")
     .replace(/\u2029/g, "\\u2029");
+}
+
+/** 按服务端 remotion.py 规则筛选有效 Remotion 轨道，过滤禁用轨、关闭的英文轨与转场轨，并继承绑定文字对象的时序。 */
+export function selectActiveRemotionTracks(template: {
+  transitionEnabled?: boolean;
+  tracks?: RawTemplateTrack[];
+}): ActiveRemotionTrackPlan[] {
+  const allTracks = template.tracks ?? [];
+  const enabledEnglishTargets = new Set(
+    allTracks
+      .filter(
+        (item) =>
+          (item.target === "title" || item.target === "subtitle") &&
+          item.language === "en" &&
+          item.enabled !== false,
+      )
+      .map((item) => item.target),
+  );
+
+  const plans: ActiveRemotionTrackPlan[] = [];
+  for (const track of allTracks) {
+    if (track.target !== "remotion" || !track.spriteId) continue;
+    if (track.enabled === false) continue;
+    // 转场需要真实镜头切点；关闭转场或端侧纯叠加阶段不渲染未定位的转场轨。
+    if (track.transitionBoundary !== undefined && track.transitionBoundary !== null) {
+      if (template.transitionEnabled === false) continue;
+      continue;
+    }
+    const language = track.language ?? "zh";
+    const textTarget = track.textTarget ?? track.editor?.remotion?.businessTarget ?? "remotion";
+    if (language === "en" && !enabledEnglishTargets.has(textTarget)) continue;
+
+    let startSeconds = typeof track.start === "number" ? track.start : 0;
+    let startPercent: number | null = track.startMode === "percent" && typeof track.start === "number" ? track.start : null;
+    let durationSeconds = typeof track.duration === "number" ? track.duration : null;
+
+    // 新文字槽位（textTarget=title/subtitle）沿用被替代文字对象的实际起止区间，与服务端 remotion.py 保持一致。
+    if (track.textTarget === "title" || track.textTarget === "subtitle") {
+      const boundText = allTracks.find(
+        (item) => item.target === track.textTarget && (item.language ?? "zh") === language,
+      );
+      if (boundText) {
+        if (boundText.enabled === false) continue;
+        if (boundText.startMode === "percent" && typeof boundText.start === "number") {
+          startPercent = boundText.start;
+          startSeconds = 0;
+        } else if (typeof boundText.start === "number") {
+          startPercent = null;
+          startSeconds = boundText.start;
+        }
+        durationSeconds = typeof boundText.duration === "number" ? boundText.duration : null;
+      }
+    }
+
+    plans.push({
+      track,
+      textTarget,
+      language,
+      startSeconds,
+      startPercent,
+      durationSeconds,
+    });
+  }
+  return plans;
 }
 
 /** 合并云端模板的轨道覆盖参数到 Sprite 默认配置，完整支持标量与 stringListValue/numberListValue 数组覆盖。 */
@@ -207,12 +286,12 @@ export function applyRequestedText(
   return { ...track, values: nextValues };
 }
 
-/** 将外层合成帧号按真实秒数换算到单个 Sprite 自身的帧率与可见区间，循环模式仅在轨道有效区间内循环。 */
+/** 将外层合成帧号按真实秒数换算到单个 Sprite 自身的帧率与可见区间，支持秒与百分比起点。 */
 export function resolveTrackFrame(params: {
   frame: number;
   compositionFps: number;
   compositionDurationInFrames: number;
-  track: Pick<LoadedCloudTrack, "startSeconds" | "durationSeconds" | "fps" | "nativeDurationInFrames">;
+  track: Pick<LoadedCloudTrack, "startSeconds" | "startPercent" | "durationSeconds" | "fps" | "nativeDurationInFrames">;
   loopToFill: boolean;
 }): {
   visible: boolean;
@@ -225,7 +304,10 @@ export function resolveTrackFrame(params: {
   const compTime = params.frame / compFps;
   const compDuration = params.compositionDurationInFrames / compFps;
 
-  const start = Math.max(0, params.track.startSeconds);
+  const start =
+    typeof params.track.startPercent === "number" && Number.isFinite(params.track.startPercent)
+      ? Math.max(0, (compDuration * params.track.startPercent) / 100)
+      : Math.max(0, params.track.startSeconds);
   const end =
     params.track.durationSeconds !== null && params.track.durationSeconds > 0
       ? Math.min(compDuration, start + params.track.durationSeconds)
@@ -359,31 +441,6 @@ async function fetchInlinedFonts(
   return results;
 }
 
-/** 读取 Sprite 发布元数据中的 textProp/keywordsProp，缺失或旧服务端时静默回退默认字段名。 */
-async function fetchSpriteTextProps(
-  baseUrl: string,
-  spriteId: string,
-): Promise<{ textProp?: string; keywordsProp?: string }> {
-  try {
-    const res = await fetch(`${baseUrl}/api/sprites/${encodeURIComponent(spriteId)}`);
-    if (!res.ok) return {};
-    const data = (await res.json()) as {
-      textProp?: string;
-      text_prop?: string;
-      keywordsProp?: string;
-      keywords_prop?: string;
-      sprite?: { textProp?: string; text_prop?: string; keywordsProp?: string; keywords_prop?: string };
-    };
-    const src = data.sprite ?? data;
-    return {
-      textProp: src.textProp || src.text_prop || undefined,
-      keywordsProp: src.keywordsProp || src.keywords_prop || undefined,
-    };
-  } catch {
-    return {};
-  }
-}
-
 /** 构造在无同源权限 `<iframe sandbox="allow-scripts">` 中运行的隔离文档：执行预览包并按指令回传纯像素 ImageBitmap。 */
 export function buildTrackSandboxHtml(
   track: LoadedCloudTrack,
@@ -434,6 +491,9 @@ export function buildTrackSandboxHtml(
     "  let mountedFrames = cfg.loopToFill ? cfg.nativeDurationInFrames : Math.max(cfg.nativeDurationInFrames, cfg.durationInFrames);",
     "  let root = null;",
     "  let runtime = null;",
+    '  const scratchCanvas = document.createElement("canvas");',
+    "  scratchCanvas.width = cfg.width; scratchCanvas.height = cfg.height;",
+    '  const scratchCtx = scratchCanvas.getContext("2d");',
     "  function post(payload, transfer) { window.parent.postMessage({ ...payload, channel }, '*', transfer || []); }",
     "  function renderPlayer(targetFrames, initialFrame) {",
     "    mountedFrames = targetFrames;",
@@ -462,15 +522,13 @@ export function buildTrackSandboxHtml(
     "    const img = new Image();",
     '    img.src = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(svg);',
     "    await img.decode();",
-    '    const canvas = document.createElement("canvas");',
-    "    canvas.width = cfg.width; canvas.height = cfg.height;",
-    '    const ctx = canvas.getContext("2d");',
-    "    ctx.clearRect(0, 0, cfg.width, cfg.height);",
-    "    ctx.drawImage(img, 0, 0, cfg.width, cfg.height);",
-    "    return await createImageBitmap(canvas);",
+    "    scratchCtx.clearRect(0, 0, cfg.width, cfg.height);",
+    "    scratchCtx.drawImage(img, 0, 0, cfg.width, cfg.height);",
+    "    return await createImageBitmap(scratchCanvas);",
     "  }",
-    "  function waitPaint() {",
-    "    return new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));",
+    "  // 使用双 macrotask 等待 React DOM 提交，避免隐藏跨源 iframe 内 requestAnimationFrame 被浏览器节流到 1 Hz。",
+    "  function waitDomCommit() {",
+    "    return new Promise((resolve) => setTimeout(() => setTimeout(resolve, 0), 0));",
     "  }",
     "  async function init() {",
     "    try {",
@@ -483,7 +541,7 @@ export function buildTrackSandboxHtml(
     `      runtime = (${escapedBundle});`,
     '      root = runtime.createRoot(document.getElementById("root"));',
     "      renderPlayer(mountedFrames, 0);",
-    "      await waitPaint();",
+    "      await waitDomCommit();",
     '      post({ type: "imv-sandbox-ready" });',
     "    } catch (err) {",
     '      post({ type: "imv-sandbox-error", error: String(err) });',
@@ -502,7 +560,7 @@ export function buildTrackSandboxHtml(
     "          playerHandle.pause();",
     "          playerHandle.seekTo(frame);",
     "        }",
-    "        await waitPaint();",
+    "        await waitDomCommit();",
     "        const bitmap = await rasterizeRoot();",
     '        post({ type: "imv-sandbox-frame", requestId, bitmap }, [bitmap]);',
     "      } catch (err) {",
@@ -524,7 +582,7 @@ export async function fetchCloudTemplateList(baseUrl: string): Promise<CloudTemp
   return Array.isArray(data.templates) ? data.templates : [];
 }
 
-/** 拉取指定云端模板详情并解析其中所有 target=remotion 轨道对应的预览包数据（不在宿主执行脚本）。 */
+/** 拉取指定云端模板详情并按服务端规则筛选有效 Remotion 轨道对应的预览包数据（不在宿主执行脚本）。 */
 export async function loadCloudTemplateBundle(
   baseUrl: string,
   templateId: string,
@@ -533,25 +591,27 @@ export async function loadCloudTemplateBundle(
   const detailRes = await fetch(`${baseUrl}/template/${encodeURIComponent(templateId)}`);
   if (!detailRes.ok) throw new Error(`拉取模板详情失败（HTTP ${detailRes.status}）`);
   const detailJson = (await detailRes.json()) as {
-    template?: { name?: string; tracks?: { tracks?: RawRemotionTrack[] } };
+    template?: {
+      name?: string;
+      transitionEnabled?: boolean;
+      tracks?: { tracks?: RawTemplateTrack[] };
+    };
   };
   const tpl = detailJson.template;
-  const remotionTracks = (tpl?.tracks?.tracks ?? []).filter(
-    (item) => item.target === "remotion" && item.spriteId,
-  );
-  if (remotionTracks.length === 0) {
-    throw new Error("该云端模板不包含 Remotion（target=remotion）轨道");
+  const activePlans = selectActiveRemotionTracks({
+    transitionEnabled: tpl?.transitionEnabled,
+    tracks: tpl?.tracks?.tracks ?? [],
+  });
+  if (activePlans.length === 0) {
+    throw new Error("该云端模板不包含可端侧渲染的 Remotion 轨道");
   }
 
   const loadedTracks: LoadedCloudTrack[] = [];
-  for (const track of remotionTracks) {
+  for (const plan of activePlans) {
+    const { track, textTarget, language, startSeconds, startPercent, durationSeconds } = plan;
     const spriteId = track.spriteId!;
-    const textTarget = track.textTarget ?? track.editor?.remotion?.businessTarget ?? "remotion";
-    log(`拉取 Remotion Sprite: ${spriteId} (${textTarget})`);
-    const [previewRes, spriteProps] = await Promise.all([
-      fetch(`${baseUrl}/api/sprites/${encodeURIComponent(spriteId)}/preview`),
-      fetchSpriteTextProps(baseUrl, spriteId),
-    ]);
+    log(`拉取 Remotion Sprite: ${spriteId} (${textTarget}/${language})`);
+    const previewRes = await fetch(`${baseUrl}/api/sprites/${encodeURIComponent(spriteId)}/preview`);
     if (!previewRes.ok) throw new Error(`拉取 Sprite ${spriteId} 预览失败（HTTP ${previewRes.status}）`);
     const parsed = parsePreviewBundle(await previewRes.text());
     const mergedValues = mergeValues(parsed.config, track.editor?.remotion?.parameters ?? []);
@@ -560,10 +620,13 @@ export async function loadCloudTemplateBundle(
       id: track.id,
       spriteId,
       textTarget,
-      textProp: spriteProps.textProp,
-      keywordsProp: spriteProps.keywordsProp,
-      startSeconds: typeof track.start === "number" ? track.start : 0,
-      durationSeconds: typeof track.duration === "number" ? track.duration : null,
+      language,
+      // 服务端发布契约固定文本字效使用 text / keywords 字段（旧版兼容 0_text，由 applyRequestedText 兜底）。
+      textProp: textTarget === "title" || textTarget === "subtitle" ? "text" : undefined,
+      keywordsProp: textTarget === "title" || textTarget === "subtitle" ? "keywords" : undefined,
+      startSeconds,
+      startPercent,
+      durationSeconds,
       width: parsed.composition.width,
       height: parsed.composition.height,
       fps: parsed.composition.fps,
@@ -587,11 +650,12 @@ export async function loadCloudTemplateBundle(
   };
 }
 
-/** 单个云端 Sprite 隔离图层：预览包在无同源权限的 sandbox iframe 中运行，宿主仅接收并绘制纯像素 ImageBitmap。 */
+/** 单个云端 Sprite 隔离图层：通过 Portal 在 document.body 挂载无同源 sandbox iframe（规避 web-renderer 的 visibility:hidden 节流），使用上下文 Hook 同步逐帧像素。 */
 function CloudSpriteLayer({ track, loopToFill }: { track: LoadedCloudTrack; loopToFill: boolean }) {
   const frame = useCurrentFrame();
   const { fps, durationInFrames } = useVideoConfig();
-  const { isRendering } = getRemotionEnvironment();
+  const { isRendering } = useRemotionEnvironment();
+  const { delayRender, continueRender, cancelRender } = useDelayRender();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const requestSeqRef = useRef(0);
@@ -694,7 +758,7 @@ function CloudSpriteLayer({ track, loopToFill }: { track: LoadedCloudTrack; loop
         }
         if (cancelled) return;
         const targetWindow = iframeRef.current?.contentWindow;
-        if (!targetWindow) return;
+        if (!targetWindow) throw new Error("沙箱 iframe 未就绪");
 
         const bitmap = await new Promise<ImageBitmap>((resolve, reject) => {
           timer = window.setTimeout(() => {
@@ -731,10 +795,14 @@ function CloudSpriteLayer({ track, loopToFill }: { track: LoadedCloudTrack; loop
           ctx.drawImage(bitmap, 0, 0, track.width, track.height);
         }
         bitmap.close();
-      } catch {
-        // 单帧失败时不阻塞渲染锁，避免整个合成任务挂死。
-      } finally {
         finishRender();
+      } catch (error) {
+        if (cancelled) return;
+        if (isRendering && !settled) {
+          // 导出阶段沙箱超时或绘制异常必须中止导出并报错，绝不静默输出空白透明帧。
+          settled = true;
+          cancelRender(error instanceof Error ? error : new Error(String(error)));
+        }
       }
     }
 
@@ -750,29 +818,48 @@ function CloudSpriteLayer({ track, loopToFill }: { track: LoadedCloudTrack; loop
       pendingRef.current.delete(requestId);
       finishRender();
     };
-  }, [frame, localFrame, visible, isRendering, channel, targetInnerFrames, track.id, track.width, track.height]);
+  }, [
+    frame,
+    localFrame,
+    visible,
+    isRendering,
+    channel,
+    targetInnerFrames,
+    track.id,
+    track.width,
+    track.height,
+    delayRender,
+    continueRender,
+    cancelRender,
+  ]);
+
+  // 通过 Portal 将沙箱 iframe 挂载在 document.body 下并显式 visibility:visible，避免被 web-renderer 的 visibility:hidden 容器节流。
+  const sandboxIframe = (
+    <iframe
+      ref={iframeRef}
+      title={`隔离预览沙箱：${track.spriteId}`}
+      sandbox="allow-scripts"
+      srcDoc={sandboxHtml}
+      aria-hidden="true"
+      tabIndex={-1}
+      style={{
+        position: "fixed",
+        left: 0,
+        top: 0,
+        width: track.width,
+        height: track.height,
+        border: 0,
+        opacity: 0,
+        visibility: "visible",
+        zIndex: -1,
+        pointerEvents: "none",
+      }}
+    />
+  );
 
   return (
     <>
-      <iframe
-        ref={iframeRef}
-        title={`隔离预览沙箱：${track.spriteId}`}
-        sandbox="allow-scripts"
-        srcDoc={sandboxHtml}
-        aria-hidden="true"
-        tabIndex={-1}
-        style={{
-          position: "fixed",
-          left: 0,
-          top: 0,
-          width: track.width,
-          height: track.height,
-          border: 0,
-          opacity: 0,
-          zIndex: -1,
-          pointerEvents: "none",
-        }}
-      />
+      {typeof document !== "undefined" ? createPortal(sandboxIframe, document.body) : sandboxIframe}
       <canvas
         ref={canvasRef}
         width={track.width}

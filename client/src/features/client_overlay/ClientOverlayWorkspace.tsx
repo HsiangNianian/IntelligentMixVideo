@@ -34,6 +34,7 @@ import {
   buildWebRenderOptions,
   type OutputFormatPreset,
 } from "./overlayConfig";
+import { loadOverlayState, saveOverlayState } from "./overlayState";
 
 interface RenderSummary {
   url: string;
@@ -45,6 +46,7 @@ interface RenderSummary {
   mimeType: string;
   filename: string;
   transparent: boolean;
+  signature: string;
 }
 
 /** 透明底纹样式：用于区分真实透明通道与黑色画面。 */
@@ -107,15 +109,17 @@ export function ClientOverlayWorkspace() {
   const [overlaySubtitle, setOverlaySubtitle] = useState("");
   const [submittingIms, setSubmittingIms] = useState(false);
   const [imsError, setImsError] = useState("");
-  const [imsTask, setImsTask] = useState<CompositionTask | null>(null);
+  const [imsTask, setImsTask] = useState<CompositionTask | null>(() => loadOverlayState(serviceBase).activeTask);
 
   const outputUrlRef = useRef("");
   const abortRef = useRef<AbortController | null>(null);
   const pollTimerRef = useRef<number | null>(null);
   const templateLoadSeqRef = useRef(0);
   const capabilitySeqRef = useRef(0);
-  const pendingRequestIdRef = useRef<string | null>(null);
-  const activeTaskIdRef = useRef<string | null>(null);
+  const restoredState = useMemo(() => loadOverlayState(serviceBase), [serviceBase]);
+  const pendingRequestIdRef = useRef<string | null>(restoredState.pendingRequestId);
+  const pendingSignatureRef = useRef<string | null>(restoredState.pendingSignature);
+  const activeTaskIdRef = useRef<string | null>(restoredState.activeTask?.taskId ?? null);
   const pollSeqRef = useRef(0);
 
   const outputFormat = useMemo(
@@ -132,6 +136,29 @@ export function ClientOverlayWorkspace() {
   const compositionHeight = templateMatchesSelection && useCloudResolution ? loadedTemplate.height : resolution.height;
   const fps = templateMatchesSelection ? loadedTemplate.fps : 30;
   const durationInFrames = Math.max(1, Math.round(seconds * fps));
+
+  /** 当前渲染输入指纹：用于判断已导出产物是否仍匹配当前模板、文案与画布设置。 */
+  const renderSignature = useMemo(
+    () =>
+      JSON.stringify([
+        selectedTemplateId,
+        compositionTitle.trim(),
+        overlaySubtitle.trim(),
+        compositionWidth,
+        compositionHeight,
+        seconds,
+        formatId,
+        bitrateBps,
+        loopToFill,
+      ]),
+    [selectedTemplateId, compositionTitle, overlaySubtitle, compositionWidth, compositionHeight, seconds, formatId, bitrateBps, loopToFill],
+  );
+  /** 当前提交输入指纹：与待确认幂等 requestId 绑定，防止重载后换参数仍复用旧键。 */
+  const submissionSignature = useMemo(
+    () => JSON.stringify([selectedTemplateId, overlayUrl.trim(), materialUrl.trim(), materialType, seconds, compositionTitle.trim()]),
+    [selectedTemplateId, overlayUrl, materialUrl, materialType, seconds, compositionTitle],
+  );
+  const summaryStale = summary !== null && summary.signature !== renderSignature;
 
   // 将用户输入的标题与字幕实时替换到对应 textTarget 的 Sprite 参数副本中，确保预览与导出内容一致。
   const effectiveTracks = useMemo(
@@ -176,13 +203,14 @@ export function ClientOverlayWorkspace() {
     }
   }
 
-  /** 切换模板时立即中止未完成渲染并清空旧模板，按请求序号忽略过期响应。 */
+  /** 切换模板时立即中止未完成渲染、清空旧模板与旧叠加地址，按请求序号忽略过期响应。 */
   async function handleSelectTemplate(templateId: string) {
     abortRef.current?.abort();
     const seq = ++templateLoadSeqRef.current;
     setSelectedTemplateId(templateId);
     setLoadedTemplate(null);
     setSummary(null);
+    setOverlayUrl("");
     setRenderError("");
     setCloudError("");
     if (!templateId) {
@@ -240,6 +268,7 @@ export function ClientOverlayWorkspace() {
   async function handleRender() {
     if (rendering || !templateMatchesSelection || !loadedTemplate) return;
     const renderTemplateId = loadedTemplate.templateId;
+    const capturedSignature = renderSignature;
     setRendering(true);
     setRenderError("");
     setProgress(null);
@@ -299,6 +328,7 @@ export function ClientOverlayWorkspace() {
         mimeType: outputFormat.mimeType,
         filename,
         transparent: outputFormat.transparent,
+        signature: capturedSignature,
       });
       appendLog(
         `端侧合成完成: ${(blob.size / 1024).toFixed(1)} KB, 耗时 ${(elapsedMs / 1000).toFixed(2)}s (${(durationInFrames / (elapsedMs / 1000)).toFixed(1)} fps)`,
@@ -326,6 +356,11 @@ export function ClientOverlayWorkspace() {
       setImsTask((prev) => {
         const merged = mergeTaskStatus(prev, next);
         finalStatus = merged.status;
+        saveOverlayState(serviceBase, {
+          pendingRequestId: pendingRequestIdRef.current,
+          pendingSignature: pendingSignatureRef.current,
+          activeTask: merged,
+        });
         return merged;
       });
       appendLog(`IMS 任务 ${next.taskId.slice(0, 8)} 状态: ${finalStatus} / ${next.stage}`);
@@ -338,13 +373,21 @@ export function ClientOverlayWorkspace() {
     }
   }
 
-  /** 提交携带稳定幂等键 requestId 与 overlayUrl 的云端 IMS 任务；创建成功后立即记录 taskId 并持续跟踪。 */
+  /** 提交携带稳定幂等键 requestId 与 overlayUrl 的云端 IMS 任务；创建前先持久化 requestId，创建成功后立即持久化 taskId 并持续跟踪。 */
   async function handleSubmitIms() {
     setImsError("");
     setSubmittingIms(true);
     try {
-      const requestId = pendingRequestIdRef.current ?? crypto.randomUUID();
+      const canReusePending =
+        pendingRequestIdRef.current !== null && pendingSignatureRef.current === submissionSignature;
+      const requestId = canReusePending ? pendingRequestIdRef.current! : crypto.randomUUID();
       pendingRequestIdRef.current = requestId;
+      pendingSignatureRef.current = submissionSignature;
+      saveOverlayState(serviceBase, {
+        pendingRequestId: requestId,
+        pendingSignature: submissionSignature,
+        activeTask: imsTask,
+      });
       const payload = buildOverlayCompositionPayload({
         requestId,
         styleId: selectedTemplateId,
@@ -355,11 +398,12 @@ export function ClientOverlayWorkspace() {
         title: compositionTitle,
       });
       const taskId = await createComposition(payload, serviceBase);
-      // 受理成功后立即清除本次幂等键并持久化 taskId，即使首次 GET 失败也不丢失任务跟踪。
+      // 受理成功后立即清除本次幂等键并持久化 taskId，即使首次 GET 失败或页面重载也不丢失任务跟踪。
       pendingRequestIdRef.current = null;
+      pendingSignatureRef.current = null;
       activeTaskIdRef.current = taskId;
       const now = new Date().toISOString();
-      setImsTask({
+      const queuedTask: CompositionTask = {
         taskId,
         status: "queued",
         stage: "queued",
@@ -367,6 +411,12 @@ export function ClientOverlayWorkspace() {
         error: null,
         createdAt: now,
         updatedAt: now,
+      };
+      setImsTask(queuedTask);
+      saveOverlayState(serviceBase, {
+        pendingRequestId: null,
+        pendingSignature: null,
+        activeTask: queuedTask,
       });
       appendLog(`已提交端云协同 IMS 任务: ${taskId}`);
       await refreshImsTask(taskId);
@@ -379,10 +429,27 @@ export function ClientOverlayWorkspace() {
     }
   }
 
-  // 提交输入变化时生成新的幂等尝试边界，避免修改参数后复用到旧 requestId。
+  // 服务地址变化时按新服务恢复持久化的幂等键与活跃任务。
   useEffect(() => {
-    pendingRequestIdRef.current = null;
-  }, [selectedTemplateId, overlayUrl, materialUrl, materialType, seconds, compositionTitle, serviceBase]);
+    const saved = loadOverlayState(serviceBase);
+    pendingRequestIdRef.current = saved.pendingRequestId;
+    pendingSignatureRef.current = saved.pendingSignature;
+    activeTaskIdRef.current = saved.activeTask?.taskId ?? null;
+    setImsTask(saved.activeTask);
+  }, [serviceBase]);
+
+  // 提交输入相对已保存签名变化时清除旧的待确认幂等键，避免改参后复用旧 requestId。
+  useEffect(() => {
+    if (pendingSignatureRef.current && pendingSignatureRef.current !== submissionSignature) {
+      pendingRequestIdRef.current = null;
+      pendingSignatureRef.current = null;
+      saveOverlayState(serviceBase, {
+        pendingRequestId: null,
+        pendingSignature: null,
+        activeTask: imsTask,
+      });
+    }
+  }, [submissionSignature, serviceBase, imsTask]);
 
   useEffect(() => {
     void loadTemplates();
@@ -701,10 +768,17 @@ export function ClientOverlayWorkspace() {
             )}
           </div>
           {summary ? (
-            <p className="text-xs text-fg-muted">
-              {(summary.sizeBytes / 1024).toFixed(1)} KB · 耗时 {(summary.elapsedMs / 1000).toFixed(2)}s ·{" "}
-              {(summary.frames / (summary.elapsedMs / 1000)).toFixed(1)} fps · 目标码率 {(summary.bitrateBps / 1_000_000).toFixed(1)} Mbps
-            </p>
+            <div className="space-y-1 text-xs">
+              <p className="text-fg-muted">
+                {(summary.sizeBytes / 1024).toFixed(1)} KB · 耗时 {(summary.elapsedMs / 1000).toFixed(2)}s ·{" "}
+                {(summary.frames / (summary.elapsedMs / 1000)).toFixed(1)} fps · 目标码率 {(summary.bitrateBps / 1_000_000).toFixed(1)} Mbps
+              </p>
+              {summaryStale ? (
+                <p className="text-amber-500">
+                  模板文案或渲染参数已变更，上方导出文件已过期；请重新点击「开始端侧渲染」并上传新文件后再提交。
+                </p>
+              ) : null}
+            </div>
           ) : null}
         </div>
       </section>

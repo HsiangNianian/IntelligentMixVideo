@@ -16,8 +16,10 @@ import {
   mergeValues,
   parsePreviewBundle,
   resolveTrackFrame,
+  selectActiveRemotionTracks,
   type LoadedCloudTrack,
 } from "@/features/client_overlay/cloudSpriteLoader";
+import { loadOverlayState, saveOverlayState } from "@/features/client_overlay/overlayState";
 import { ClientOverlayWorkspace, mergeTaskStatus } from "@/features/client_overlay/ClientOverlayWorkspace";
 import { createComposition } from "@/features/video_composition/api";
 import HomePage from "@/pages/HomePage";
@@ -198,6 +200,7 @@ test("applyRequestedText 注入请求标题与字幕而不修改原始模板值"
     id: "t-title",
     spriteId: "sp-1",
     textTarget: "title",
+    language: "zh",
     textProp: "layer.text",
     keywordsProp: "layer.keywords",
     startSeconds: 0,
@@ -213,15 +216,17 @@ test("applyRequestedText 注入请求标题与字幕而不修改原始模板值"
     fonts: [],
   };
 
-  const substituted = applyRequestedText(baseTrack, { title: "真实业务标题", subtitle: "真实字幕" });
-  expect((substituted.values.layer as Record<string, unknown>).text).toBe("真实业务标题");
-  expect((substituted.values.layer as Record<string, unknown>).keywords).toEqual([]);
+  const substituted: LoadedCloudTrack = { ...baseTrack, language: "zh" };
+  const result = applyRequestedText(substituted, { title: "真实业务标题", subtitle: "真实字幕" });
+  expect((result.values.layer as Record<string, unknown>).text).toBe("真实业务标题");
+  expect((result.values.layer as Record<string, unknown>).keywords).toEqual([]);
   // 原对象保持不变。
   expect((baseTrack.values.layer as Record<string, unknown>).text).toBe("模板示例标题");
   expect((baseTrack.values.layer as Record<string, unknown>).keywords).toEqual(["示例"]);
 
   const subtitleTrack: LoadedCloudTrack = {
     ...baseTrack,
+    language: "zh",
     id: "t-sub",
     textTarget: "subtitle",
     textProp: "text",
@@ -345,4 +350,90 @@ test("幂等重试复用 requestId 且首次状态查询失败不丢失 taskId",
   // 再次查询后恢复到 succeeded 成片结果。
   fireEvent.click(screen.getByRole("button", { name: "查询进度" }));
   await waitFor(() => expect(screen.getByText("https://oss.example.com/final.mp4")).toBeTruthy());
+});
+
+// 场景：selectActiveRemotionTracks 对齐服务端规则，继承绑定文字对象起止时间并过滤禁用/英文关闭/转场轨；且加载时不请求 405 的 GET /api/sprites/{id}。
+test("selectActiveRemotionTracks 继承绑定文字时序且不请求不存在的 Sprite 详情路由", async () => {
+  const plans = selectActiveRemotionTracks({
+    transitionEnabled: true,
+    tracks: [
+      { id: "title-zh", target: "title", language: "zh", enabled: true, startMode: "seconds", start: 2, duration: 4 },
+      { id: "sub-en", target: "subtitle", language: "en", enabled: false, startMode: "seconds", start: 0, duration: 5 },
+      { id: "rm-title", target: "remotion", spriteId: "sp-title", textTarget: "title", language: "zh", start: 0, duration: 10 },
+      { id: "rm-sub-en", target: "remotion", spriteId: "sp-sub-en", textTarget: "subtitle", language: "en", start: 0, duration: 5 },
+      { id: "rm-trans", target: "remotion", spriteId: "sp-trans", transitionBoundary: 1, start: 0, duration: 1 },
+      { id: "rm-disabled", target: "remotion", spriteId: "sp-off", enabled: false, start: 0, duration: 5 },
+    ],
+  });
+  expect(plans).toHaveLength(1);
+  expect(plans[0].track.id).toBe("rm-title");
+  expect(plans[0].startSeconds).toBe(2);
+  expect(plans[0].durationSeconds).toBe(4);
+
+  const requestedUrls: string[] = [];
+  fetchMock.mockImplementation((async (url) => {
+    const href = String(url);
+    requestedUrls.push(href);
+    if (href.endsWith("/template/tpl-2")) {
+      return Response.json({
+        template: {
+          name: "规则测试模板",
+          tracks: {
+            tracks: [
+              { id: "title-zh", target: "title", language: "zh", enabled: true, startMode: "percent", start: 20, duration: 3 },
+              { id: "rm-title", target: "remotion", spriteId: "sp-99", textTarget: "title", language: "zh", start: 0, duration: 10 },
+            ],
+          },
+        },
+      });
+    }
+    if (href.endsWith("/api/sprites/sp-99/preview")) {
+      return new Response(
+        '<!doctype html><html><body><div id="root"></div><script type="application/json" id="imv-preview-host">{"config":{"text":"默认标题"}}</script><script>/* imv-preview-protocol 3 */ (()=>{var init={composition:{width:1080,height:1920,fps:30,duration_in_frames:90}};function App(){return (0,j.jsx)(P,{ref:r,component:C,inputProps:{}});}function m(){(0,d.createRoot)(document.getElementById("root")).render((0,j.jsx)(App,{}));}m();})();</script></body></html>',
+        { status: 200, headers: { "content-type": "text/html" } },
+      );
+    }
+    throw new Error(`不应请求此接口: ${href}`);
+  }) as typeof fetch);
+
+  const bundle = await loadCloudTemplateBundle("https://api.example.com", "tpl-2", () => {});
+  expect(requestedUrls.some((u) => /\/api\/sprites\/sp-99$/.test(u))).toBe(false);
+  expect(bundle.tracks[0].startPercent).toBe(20);
+  expect(bundle.tracks[0].durationSeconds).toBe(3);
+
+  // 百分比起点 20% 对应 10 秒成片的第 2 秒：第 1.5 秒不可见，第 2.5 秒可见。
+  expect(
+    resolveTrackFrame({ frame: 45, compositionFps: 30, compositionDurationInFrames: 300, track: bundle.tracks[0], loopToFill: false }).visible,
+  ).toBe(false);
+  expect(
+    resolveTrackFrame({ frame: 75, compositionFps: 30, compositionDurationInFrames: 300, track: bundle.tracks[0], loopToFill: false }).visible,
+  ).toBe(true);
+});
+
+// 场景：弱网重载后能从 localStorage 恢复待确认幂等键与活跃任务；损坏记录安全回退。
+test("overlayState 按服务地址持久化并恢复幂等键与活跃任务", () => {
+  const base = "https://api.persist.test";
+  saveOverlayState(base, {
+    pendingRequestId: "req-uuid-1",
+    pendingSignature: '["tpl","url"]',
+    activeTask: {
+      taskId: "task-uuid-1",
+      status: "processing",
+      stage: "rendering",
+      result: null,
+      error: null,
+      createdAt: "2026-12-21T00:00:00Z",
+      updatedAt: "2026-12-21T00:00:10Z",
+    },
+  });
+  const restored = loadOverlayState(base);
+  expect(restored.pendingRequestId).toBe("req-uuid-1");
+  expect(restored.activeTask?.taskId).toBe("task-uuid-1");
+
+  localStorage.setItem("imv.client_overlay.v1:https://broken.test", "{invalid");
+  expect(loadOverlayState("https://broken.test")).toEqual({
+    pendingRequestId: null,
+    pendingSignature: null,
+    activeTask: null,
+  });
 });
