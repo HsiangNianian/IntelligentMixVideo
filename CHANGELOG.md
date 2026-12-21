@@ -3,6 +3,26 @@
 本项目的版本变更由发布工作流根据 Conventional Commits 自动生成。
 推送正式版本 tag 后，成功发布的版本记录会自动写入此文件。
 
+## [v0.9.25] - 2026-12-18
+### New Features
+- [`2769649`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/2769649301d57dbc87a821b4b7ad40d03a8b1047) - **composition**: add a segmented endpoint for ME and TC mixes *(PR [#357](https://github.com/HsiangNianian/IntelligentMixVideo/pull/357) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+
+### Bug Fixes
+- [`713684c`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/713684caea84401307e7a649cf7c97d5929c8e37) - **templates**: keep the editor responsive while saving covers *(PR [#356](https://github.com/HsiangNianian/IntelligentMixVideo/pull/356) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`a953ca0`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/a953ca0cd21e2309316095b9175cf725f8765cd8) - **client**: let users exit fullscreen in the template preview *(PR [#358](https://github.com/HsiangNianian/IntelligentMixVideo/pull/358) by [@zjq-yl](https://github.com/zjq-yl))*
+
+### Tests
+- [`0973923`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/097392325a115ac62ef8571a583f8b80ce555ca1) - **templates**: check narrow panel order in one layout frame *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+
+### Documentation Changes
+- [`98b1e92`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/98b1e9273687fa22789cb903abcfbaa2934e7501) - update CHANGELOG.md for v0.9.24 [skip ci] *(commit by [@github-actions[bot]](https://github.com/apps/github-actions))*
+- [`82d8831`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/82d88317342ded03bec95660a3248d4f53f65bd5) - **tutorial**: explain background covers and fullscreen in v0.9.25 *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+
+### Chores
+- [`c43803b`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/c43803bf80d4bca84e8b3ac56368627274af3cc1) - **release**: sync main into dev before v0.9.25 *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`860c0ef`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/860c0ef0de453f2587496a7c74c2e6dbbc021d6e) - **release**: prepare v0.9.25 *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`5d5249d`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/5d5249df1d8f1b9729166cf714d81dc89c254047) - **release**: promote dev to main for v0.9.25 *(PR [#359](https://github.com/HsiangNianian/IntelligentMixVideo/pull/359) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+
 ## [v0.9.24] - 2026-12-17
 ### New Features
 - [`e84d10b`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/e84d10b93014bcd1e3662ed0700302824074b0e2) - **client**: add selection deletion and undo/redo to the template editor *(PR [#350](https://github.com/HsiangNianian/IntelligentMixVideo/pull/350) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
@@ -2085,3 +2105,5 @@ feat(client): 在模板工作区页头添加时钟 *(commit by [@HsiangNianian](
 [v0.9.23]: https://github.com/HsiangNianian/IntelligentMixVideo/compare/v0.9.22...v0.9.23
 
 [v0.9.24]: https://github.com/HsiangNianian/IntelligentMixVideo/compare/v0.9.23...v0.9.24
+
+[v0.9.25]: https://github.com/HsiangNianian/IntelligentMixVideo/compare/v0.9.24...v0.9.25
