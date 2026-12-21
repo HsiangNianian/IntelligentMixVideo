@@ -5,7 +5,7 @@ from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 
 from .settings import ZosSettings
 from .zos import upload_public
@@ -35,9 +35,16 @@ def upload_mask(mask: dict, width: int, height: int, task_id: str, settings: Zos
             for y, size, bar in rects:
                 if image_id := bar.get("imageId"):
                     with Image.open(BytesIO(read_image(image_id))) as source:
-                        # 上传时已统一裁成 9:16；整图拉伸到栏，透明区域不叠原颜色。
-                        fill = source.resize((width, size), Image.Resampling.LANCZOS)
-                        image.alpha_composite(fill, (0, y))
+                        # 调整栏高或成片比例后仍等比显示。旧快照没有 imageFit，沿用原布局。
+                        if bar.get("imageFit") == "cover":
+                            fill = ImageOps.fit(source, (width, size), Image.Resampling.LANCZOS)
+                        elif bar.get("imageFit") == "contain":
+                            scale = min(width / source.width, size / source.height)
+                            dims = tuple(max(1, floor(side * scale + 0.5)) for side in source.size)
+                            fill = source.resize(dims, Image.Resampling.LANCZOS)
+                        else:
+                            fill = source.resize((width, size), Image.Resampling.LANCZOS)
+                        image.alpha_composite(fill, ((width - fill.width) // 2, y + (size - fill.height) // 2))
                     continue
                 gradient = bar.get("gradient")
                 if not gradient or not gradient["enabled"]:

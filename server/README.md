@@ -29,7 +29,7 @@ uv run --locked server
 
 默认监听 `0.0.0.0:20070`（所有 IPv4 接口），本机交互文档为 `http://127.0.0.1:20070/docs`。
 远程访问使用 `http://<服务器 IP 或域名>:20070`，服务器防火墙或云安全组需允许对应端口；客户端 `VITE_API_URL` 配置为实际服务地址。
-仓库根目录可执行 `uv run --locked --project server server`。首次模板请求会自动创建缺失的 `templates` 表，已有库会补加可空 JSON 列 `cover`（首次升级需有 ALTER 权限）。曾使用独立封面表的库会将已有封面信息复制到这一列；Remotion 已发布 Sprite 的 `remotion_sprites` 表在首次访问资产目录、发布，或保存含 Remotion 片段的模板时创建；字效工作区的其余 `remotion_*` 表（作品、任务、版本、事件、设备、叠加渲染任务、Presets 等）在第一个 Remotion 请求时创建，要求 MySQL 8.0 及以上，且只部署一个后端实例。
+仓库根目录可执行 `uv run --locked --project server server`。首次模板请求会自动创建缺失的 `templates` 表，已有库会补加缺失的可空 JSON 列 `cover` 和 `frame_mask_fits`（首次升级需有 ALTER 权限）。曾使用独立封面表的库会将已有封面信息复制到 `cover`；Remotion 已发布 Sprite 的 `remotion_sprites` 表在首次访问资产目录、发布，或保存含 Remotion 片段的模板时创建；字效工作区的其余 `remotion_*` 表（作品、任务、版本、事件、设备、叠加渲染任务、Presets 等）在第一个 Remotion 请求时创建，要求 MySQL 8.0 及以上，且只部署一个后端实例。
 应用启动后数据库暂时不可用时，模板接口返回 503，恢复后可重试；首页和用户示例接口本身不查询数据库。
 
 `uv run server` 与 `uv run python -m server` 均读取固定的 `server/.env` 中的 `PORT`，进程环境变量优先。未设置时默认 `20070`；端口须为 1～65535 的整数，空值、非整数或越界值会阻止启动。修改后重启服务。停止服务时最多等待 10 秒收尾，仍未结束的连接（如作品 SSE）随后被断开，旧进程退出后不再运行字效任务队列与清理，新进程可直接接管。
@@ -59,7 +59,8 @@ PORT=8010 uv run --locked server
 | DELETE | `/template/{template_id}` | 删除模板，成功返回 204 |
 | GET | `/template/preview-mask` | 几何圆角蒙版 MP4，供 SDK 实时预览；不访问用户媒体或数据库 |
 | GET | `/template/preview-circle-mask` | 头部圆形与羽化蒙版 MP4，仅接收预览几何，不分析人脸 |
-| POST | `/template/frame-mask-images` | multipart `file` 上传静态蒙版图片，成功返回 201 与 `{ "imageId": "内容哈希" }` |
+| POST | `/template/frame-mask-images/crop` | multipart `file` 和 `crop` 必填。成功返回 201、`imageId` 和 `cropped: true`。旧服务端返回 404 或 405 时不要重试旧地址 |
+| POST | `/template/frame-mask-images` | 兼容旧客户端。仅传 `file` 时居中裁成 9:16，返回 201 与 `imageId`。过渡版本附带 `crop` 时按选区处理并返回 `cropped: true` |
 | GET | `/template/frame-mask-images/{image_id}` | 按 64 位小写十六进制引用读取 PNG，不可变缓存。PNG 响应始终带 `Vary: Origin`，包括未提供 `Origin` 或来源未获允许的请求。非法引用 422、缺失 404、存储故障 503 |
 
 客户端首次在主页读取模板列表后，用内置样片在本机补齐有效旧模板的封面。发布版本仍为模板 ID 的初版内置封面也修正一次。编辑器新建模板、修改画面或换视频并保存时，使用当前素材重新取帧。两条流程均在预览第 1 秒的标题、字幕、蒙版与字效绘制完成后上传 PNG。失败可在主页刷新重试。
@@ -99,7 +100,9 @@ GET 先读取已提交的对象 ID 和修订，再释放数据库连接，凭服
 
 每栏可选 `image_id`（JSON `imageId`）：非空值优先于颜色和渐变，省略时保留旧客户端未知的已有图片，显式空串清除该栏图片。新客户端保存时显式传值或空串，避免误恢复已清除图片。关闭栏及高度为零仍保存引用；模板保存检查提交的非空引用可读，缺图不写入。
 
-上传只支持静态 PNG、JPEG、WebP，固定限制 10 MiB、2000 万像素，存储请求超时 20 秒；限制定义在 `template/images.py` 的代码常量中，不读取环境变量。文件字节超限返回 413，非法格式、动图、损坏或像素超限返回 422，存储故障返回 503。真实解码后纠正 EXIF 方向、居中裁成 9:16，保留裁剪区原像素及 Alpha，移除元数据，不缩到参考图的 2048 上限。预览与合成把这张 PNG 整图拉伸到单栏宽高，初次上传也允许纵向压扁，透明区域不垫颜色；停用或零像素栏不读取，启用图片缺失必须报错，不能静默输出缺图成片。
+上传只支持静态 PNG、JPEG、WebP，固定限制 10 MiB、2000 万像素，存储请求超时 20 秒。限制定义在 `template/images.py`。表单字段 `crop` 是 JSON 字符串，例如 `{"x":20,"y":100,"width":1080,"height":353}`。坐标从纠正 EXIF 方向后的原图左上角开始，四项均为整数。服务端仅保存选区原像素及 Alpha，去除元数据。保留整图时传入从 (0, 0) 开始的完整宽高。字节超限返回 413，格式、像素数量或选区非法返回 422，存储故障返回 503。
+
+每栏的 `image_fit`（JSON `imageFit`）决定预览和合成如何适配当前栏高。`cover` 将选区等比居中铺满，`contain` 完整显示并保留透明边。显示方式与每栏图片引用一起存入 `templates.frame_mask_fits`，旧服务端仍能读取 `configuration` 并按原布局显示。旧图缺少此字段时保留原来的拉伸布局。旧客户端重存同一图片时保留显示方式，换图或清除不继承。停用或零像素栏不读取，启用图片缺失时合成报错。[手动裁剪](../client/src/features/templates/README.md#上下蒙版图片)需同时升级客户端和服务端。
 
 蒙版图片复用服务端 ZOS 配置（需完整配置且支持公开读取），以规范化 PNG 的 SHA-256 为引用，路径 `imv/template-mask/<imageId>.png`；GET 仅代理该固定目录并校验内容哈希，不接受外部 URL。相同引用的内容不变，替换生成新引用，模板编辑不改变已冻结任务。上传只返回资源，不自动保存模板；放弃草稿、切换模式、替换或删除模板都不立即删图片。首版不做自动回收，以保留已保存模板、撤销编辑与任务恢复所需资源；不新增数据库表或独立图片素材库。
 

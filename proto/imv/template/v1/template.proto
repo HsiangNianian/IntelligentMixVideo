@@ -260,6 +260,8 @@ message FrameMaskBar {
   FrameMaskGradient gradient = 4;
   // 图片内容哈希；省略兼容旧客户端，空字符串明确切回颜色填充。
   optional string image_id = 5;
+  // 手动裁剪的选区等比铺满（cover）或完整显示（contain），旧图省略时保留原拉伸效果。
+  optional string image_fit = 6;
 }
 
 // 上下蒙版独立设置，整段显示，不改变主体视频的布局。
