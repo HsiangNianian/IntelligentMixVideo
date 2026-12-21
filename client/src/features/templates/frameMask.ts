@@ -4,8 +4,11 @@ export const FRAME_MASK_OBJECT_ID = "mask:frame";
 
 /** 渐变不改变透明度；range 为完成起始色到结束色过渡所占的栏高百分比。 */
 export interface FrameMaskGradient { enabled: boolean; endColor: string; direction: "up" | "down"; range: number }
+/** 选区使用转正后的原图像素，适配方式用于栏高或成片比例变化后的等比显示。 */
+export interface FrameMaskCrop { x: number; y: number; width: number; height: number }
+export type FrameMaskImageFit = "cover" | "contain";
 /** 单栏贴住画布边缘；非空 imageId 优先，其他情况按 gradient 或 color 绘制。 */
-export interface FrameMaskBar { enabled: boolean; height: number; color: string; gradient?: FrameMaskGradient; imageId?: string }
+export interface FrameMaskBar { enabled: boolean; height: number; color: string; gradient?: FrameMaskGradient; imageId?: string; imageFit?: FrameMaskImageFit }
 /** 上下栏独立设置，停用时保留样式。 */
 export interface FrameMask { top: FrameMaskBar; bottom: FrameMaskBar }
 
@@ -25,6 +28,8 @@ export function validateFrameMask(mask: FrameMask): FrameMask {
     const gradient = bar.gradient;
     if (bar.imageId !== undefined && (typeof bar.imageId !== "string" || !/^(?:[a-f0-9]{64})?$/.test(bar.imageId)))
       throw new Error("蒙版图片引用无效，请重新上传");
+    if (bar.imageFit !== undefined && bar.imageFit !== "cover" && bar.imageFit !== "contain")
+      throw new Error("蒙版图片显示方式无效");
     if (gradient !== undefined && (!gradient || typeof gradient.enabled !== "boolean" || !/^#[0-9a-f]{6}$/i.test(gradient.endColor) || !["up", "down"].includes(gradient.direction) || !Number.isInteger(gradient.range) || gradient.range < 1 || gradient.range > 100))
       throw new Error("蒙版渐变须设置开关、六位十六进制结束色、上下方向和 1～100% 的整数范围");
   }
@@ -32,15 +37,51 @@ export function validateFrameMask(mask: FrameMask): FrameMask {
 }
 
 /** 百分比先四舍五入到成片像素，与 Python 合成保持相同边界。 */
+export function frameMaskBarHeight(percent: number, canvasHeight: number) {
+  return Math.round(canvasHeight * percent / 100);
+}
+
+/** 只有启用且非零的栏参与预览与图片加载。 */
 export function frameMaskRects(mask: FrameMask | undefined, height: number) {
   return (["top", "bottom"] as const).flatMap((edge) => {
     const bar = mask?.[edge];
-    const size = bar?.enabled ? Math.round(height * bar.height / 100) : 0;
-    return size > 0 ? [{ edge, y: edge === "top" ? 0 : height - size, height: size, color: bar!.color, gradient: bar!.gradient, imageId: bar!.imageId }] : [];
+    if (!bar?.enabled) return [];
+    const size = frameMaskBarHeight(bar.height, height);
+    return size > 0 ? [{ edge, y: edge === "top" ? 0 : height - size, height: size,
+      color: bar.color, gradient: bar.gradient, imageId: bar.imageId, imageFit: bar.imageFit }] : [];
   });
 }
 
-/** 生成透明背景 PNG；图片整图拉伸并保留 Alpha，渐变按 sRGB 通道逐行插值并四舍五入。 */
+/** 在原图内取与栏宽高比一致的最大选区，缩放以选区中心为锚点，上传边界取整并限制在图内。 */
+export function maskCrop(width: number, height: number, ratio: number, zoom: number, center: { x: number; y: number }): FrameMaskCrop {
+  const w = Math.max(1, Math.round(Math.min(width, height * ratio) / zoom));
+  const h = Math.max(1, Math.round(Math.min(height, width / ratio) / zoom));
+  return {
+    x: Math.max(0, Math.min(width - w, Math.round(center.x - w / 2))),
+    y: Math.max(0, Math.min(height - h, Math.round(center.y - h / 2))),
+    width: w, height: h,
+  };
+}
+
+/** 裁剪弹窗直接预览原图选区，SDK 和降级预览读取已裁好的 PNG。与 Pillow 保持相同的居中及取整规则。 */
+export function drawMaskImage(context: CanvasRenderingContext2D, image: HTMLImageElement,
+  { width, height, y, imageFit }: { width: number; height: number; y: number; imageFit?: FrameMaskImageFit },
+  source: FrameMaskCrop = { x: 0, y: 0, width: image.naturalWidth, height: image.naturalHeight }) {
+  if (imageFit === "cover") {
+    const scale = Math.max(width / source.width, height / source.height);
+    const w = width / scale, h = height / scale;
+    context.drawImage(image, source.x + (source.width - w) / 2, source.y + (source.height - h) / 2, w, h, 0, y, width, height);
+  } else if (imageFit === "contain") {
+    const scale = Math.min(width / source.width, height / source.height);
+    const w = Math.max(1, Math.round(source.width * scale)), h = Math.max(1, Math.round(source.height * scale));
+    context.drawImage(image, source.x, source.y, source.width, source.height, Math.floor((width - w) / 2), y + Math.floor((height - h) / 2), w, h);
+  } else {
+    // 历史模板和冻结任务没有 imageFit，保留原来的布局。
+    context.drawImage(image, 0, y, width, height);
+  }
+}
+
+/** 生成透明背景 PNG；图片保留 Alpha，渐变按 sRGB 通道逐行插值并四舍五入。 */
 export function frameMaskImage(mask: FrameMask | undefined, width: number, height: number, images: ReadonlyMap<string, HTMLImageElement> = new Map()): string | undefined {
   const rects = frameMaskRects(mask, height);
   if (!rects.length) return undefined;
@@ -53,8 +94,7 @@ export function frameMaskImage(mask: FrameMask | undefined, width: number, heigh
     if (rect.imageId) {
       const image = images.get(rect.imageId);
       if (!image) throw new Error("蒙版图片尚未读取，请重试预览");
-      // 上传时已统一裁成 9:16；整图拉伸到单栏，透明部分不绘制原颜色。
-      context.drawImage(image, 0, rect.y, width, rect.height);
+      drawMaskImage(context, image, { width, height: rect.height, y: rect.y, imageFit: rect.imageFit });
       continue;
     }
     const gradient = rect.gradient;

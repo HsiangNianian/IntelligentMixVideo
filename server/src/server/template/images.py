@@ -1,4 +1,4 @@
-"""模板蒙版静态图片：入口解码并居中裁成 9:16，保留裁剪区原像素与 Alpha，以内容哈希长期保存。"""
+"""模板蒙版静态图片：按纠正方向后的原图像素裁剪，仅将选区以带 Alpha 的 PNG 长期保存。"""
 
 from hashlib import sha256
 from io import BytesIO
@@ -11,6 +11,7 @@ from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import HTTPException
 import httpx
 from PIL import Image, ImageOps, UnidentifiedImageError
+from pydantic import BaseModel, ConfigDict, Field
 
 from ..video_composition.settings import ZosSettings
 from ..video_composition.zos import upload_public
@@ -22,8 +23,18 @@ MAX_IMAGE_PIXELS = 20_000_000
 STORAGE_TIMEOUT_SECONDS = 20
 
 
-def save_image(content: bytes) -> str:
-    """仅接受有界单帧图片；纠正方向、居中裁剪并去除元数据，不缩图、不去除透明度。"""
+class ImageCrop(BaseModel):
+    """以转正后的图片左上角为原点，宽高为需要保留的整数像素数。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    x: int = Field(ge=0)
+    y: int = Field(ge=0)
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
+
+
+def save_image(content: bytes, crop: ImageCrop | None = None) -> str:
+    """验证并转正静态图，拒绝越界选区；未指定选区时保留整图，不缩放、不保存元数据。"""
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
@@ -34,10 +45,11 @@ def save_image(content: bytes) -> str:
                     raise ValueError("图片像素数量超过限制")
                 source.load()
                 normalized = ImageOps.exif_transpose(source).convert("RGBA")
-                width = min(normalized.width, max(1, int(normalized.height * 9 / 16 + 0.5)))
-                height = min(normalized.height, max(1, int(normalized.width * 16 / 9 + 0.5)))
-                left, top = (normalized.width - width) // 2, (normalized.height - height) // 2
-                normalized = normalized.crop((left, top, left + width, top + height))
+                if crop is not None:
+                    right, bottom = crop.x + crop.width, crop.y + crop.height
+                    if right > normalized.width or bottom > normalized.height:
+                        raise ValueError("裁剪区域超出图片范围，请重新选择")
+                    normalized = normalized.crop((crop.x, crop.y, right, bottom))
                 normalized.info.clear()
                 encoded = BytesIO()
                 normalized.save(encoded, format="PNG")

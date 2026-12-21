@@ -369,6 +369,9 @@ class FrameMaskBar(BaseModel):
     # 省略兼容旧客户端，空字符串明确清图；非空引用优先于原颜色与渐变。
     image_id: str | None = Field(default=None, alias="imageId", pattern=r"^(?:[a-f0-9]{64})?$",
                                 exclude_if=lambda value: value is None)
+    # 新图等比铺满或完整显示；缺省时沿用旧版图片的拉伸布局。
+    image_fit: Literal["cover", "contain"] | None = Field(default=None, alias="imageFit",
+                                                        exclude_if=lambda value: value is None)
 
 
 class FrameMask(BaseModel):

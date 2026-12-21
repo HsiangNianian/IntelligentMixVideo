@@ -3,6 +3,7 @@
 from copy import deepcopy
 from hashlib import sha256
 from io import BytesIO
+import json
 from types import SimpleNamespace
 
 from fastapi import HTTPException
@@ -108,30 +109,59 @@ def test_upload_preserves_resolution_and_exif_orientation(image_store):
     exif[315] = "private metadata"
     rotated = images.save_image(picture((30, 50), format="JPEG", exif=exif))
     with Image.open(BytesIO(image_store[rotated])) as image:
-        assert image.size == (17, 30) and not image.getexif()
+        assert image.size == (50, 30) and not image.getexif()
+
+
+def test_upload_crops_after_orientation(client, image_store):
+    """竖向 JPEG 旋转后才有右侧这块横向选区；只发布原分辨率选区，不保留拍摄信息。"""
+    exif = Image.Exif()
+    exif[274] = 6
+    source = picture((30, 100), format="JPEG", exif=exif)
+    response = client.post("/template/frame-mask-images", files={"file": ("portrait.jpg", source)},
+                           data={"crop": json.dumps({"x": 40, "y": 10, "width": 60, "height": 20})})
+    assert response.status_code == 201, response.text
+    assert response.json()["cropped"] is True and len(image_store) == 1
+    with Image.open(BytesIO(image_store[response.json()["imageId"]])) as image:
+        assert image.size == (60, 20) and not image.getexif()
+
+
+@pytest.mark.parametrize("invalid", [{"x": -1}, {"width": 0}, {"height": 11}, {"x": 1.5}, {"y": 1}])
+def test_bad_crop_does_not_publish(client, image_store, invalid):
+    """选区不能越界、为空或包含小数；拒绝前不写入对象存储。"""
+    crop = {"x": 0, "y": 0, "width": 30, "height": 10, **invalid}
+    response = client.post("/template/frame-mask-images", files={"file": ("source.png", picture((30, 10)))},
+                           data={"crop": json.dumps(crop)})
+    assert response.status_code == 422 and not image_store
 
 
 def test_image_reference_roundtrip_clear_and_frozen_copy(client, template_payload, image_store):
     """旧客户端省略保留图片，显式空值清除；停用保留，替换不改冻结快照及旧图片。"""
     first = client.post("/template/frame-mask-images", files={"file": ("one.png", picture())}).json()["imageId"]
     second = client.post("/template/frame-mask-images", files={"file": ("two.png", picture(color=(40, 80, 200, 255)))}).json()["imageId"]
-    mask = {"top": {"enabled": True, "height": 20, "color": "#112233", "imageId": first},
+    mask = {"top": {"enabled": True, "height": 20, "color": "#112233", "imageId": first, "imageFit": "cover"},
             "bottom": {"enabled": False, "height": 0, "color": "#112233", "imageId": second}}
     response = post_template(client, {**template_payload, "frame_mask": mask})
     assert response.status_code == 201, response.text
     record = saved_template(response)
     template_id = record["template_id"]
-    assert detail_template(client.get(f"/template/{template_id}"))["frame_mask"]["top"]["imageId"] == first
+    assert detail_template(client.get(f"/template/{template_id}"))["frame_mask"]["top"] == mask["top"]
     frozen = deepcopy(response.json()["template"]["frameMask"])
     payload = {**template_payload, "template_id": template_id}
     legacy = deepcopy(mask)
+    del legacy["top"]["imageFit"]
     for bar in legacy.values():
         del bar["imageId"]
     preserved = post_template(client, {**payload, "frame_mask": legacy})
     assert preserved.status_code == 200
-    assert preserved.json()["template"]["frameMask"]["top"]["imageId"] == first
+    assert preserved.json()["template"]["frameMask"]["top"] == mask["top"]
+    legacy["top"]["imageId"] = first
+    assert post_template(client, {**payload, "frame_mask": legacy}).json()["template"]["frameMask"]["top"] == mask["top"]
+    mask["top"]["imageFit"] = "stretch"
+    assert post_template(client, {**payload, "frame_mask": mask}).status_code == 422
+    del mask["top"]["imageFit"]
     mask["top"]["imageId"] = second
-    assert post_template(client, {**payload, "frame_mask": mask}).status_code == 200
+    changed = post_template(client, {**payload, "frame_mask": mask})
+    assert changed.status_code == 200 and "imageFit" not in changed.json()["template"]["frameMask"]["top"]
     assert frozen["top"]["imageId"] == first and first in image_store
     mask["top"]["imageId"] = ""
     cleared = post_template(client, {**payload, "frame_mask": mask})
@@ -145,18 +175,20 @@ def test_image_reference_roundtrip_clear_and_frozen_copy(client, template_payloa
     assert detail_template(client.get(f"/template/{template_id}")) == original
 
 
-@pytest.mark.parametrize("size", [(90, 160), (160, 160), (90, 240)])
-def test_image_crop_stretch_alpha_and_inactive(monkeypatch, image_store, size):
-    """不同原图比例居中裁成 9:16、整图压缩到上下栏；透明度不乘两次，停用不读取。"""
-    source = Image.new("RGBA", size, (0, 255, 0, 255))
-    left, top = (size[0] - 90) // 2, (size[1] - 160) // 2
-    source.paste(Image.new("RGBA", (90, 80), (255, 0, 0, 128)), (left, top))
-    source.paste(Image.new("RGBA", (90, 80), (0, 0, 255, 255)), (left, top + 80))
+def test_image_selection_and_fit_after_height_change(client, monkeypatch, image_store):
+    """只存原图右下部的选区。调高后铺满取中间，完整显示留透明边，旧任务仍按原布局。"""
+    source = Image.new("RGBA", (300, 100), "green")
+    source.paste((255, 0, 0, 128), (180, 60, 300, 100))
+    source.paste("blue", (220, 60, 260, 100))
     content = BytesIO()
     source.save(content, format="PNG")
-    image_id = images.save_image(content.getvalue())
+    response = client.post("/template/frame-mask-images", files={"file": ("banner.png", content.getvalue())},
+                           data={"crop": json.dumps({"x": 180, "y": 60, "width": 120, "height": 40})})
+    assert response.status_code == 201, response.text
+    image_id = response.json()["imageId"]
     with Image.open(BytesIO(image_store[image_id])) as cropped:
-        assert cropped.size == (90, 160)
+        assert cropped.size == (120, 40)
+        assert cropped.getpixel((0, 0)) == cropped.getpixel((119, 39)) == (255, 0, 0, 128)
     outputs = []
 
     def upload(files, settings, timeout):
@@ -166,15 +198,18 @@ def test_image_crop_stretch_alpha_and_inactive(monkeypatch, image_store, size):
         return ["https://storage.test/rendered.png"]
 
     monkeypatch.setattr(frame_mask, "upload_public", upload)
-    bar = {"enabled": True, "height": 20, "color": "#ff0000", "imageId": image_id}
-    mask = {"top": bar, "bottom": {**bar, "height": 30}}
-    assert frame_mask.upload_mask(mask, 90, 160, "task", None, 1, "test")
+    bar = {"enabled": True, "height": 40, "color": "#ff0000", "imageId": image_id}
+    mask = {"top": {**bar, "imageFit": "cover"}, "bottom": {**bar, "imageFit": "contain"}}
+    assert frame_mask.upload_mask(mask, 120, 200, "task", None, 1, "test")
     image = outputs[-1]
-    pixel = image.getpixel((45, 10))
-    assert pixel == (255, 0, 0, 128)
-    assert image.getpixel((0, 2)) == image.getpixel((89, 2)) == (255, 0, 0, 128)
-    assert image.getpixel((45, 31)) == (0, 0, 255, 255) and image.getpixel((45, 32))[3] == 0
-    assert image.getpixel((45, 111))[3] == 0 and image.getpixel((45, 112))[3] == 128
+    assert image.getpixel((0, 0)) == image.getpixel((119, 79)) == (255, 0, 0, 128)
+    assert image.getpixel((25, 40)) == (0, 0, 255, 255)
+    assert all(image.getpixel((60, y))[3] == 0 for y in (80, 139, 180, 199))
+    assert image.getpixel((25, 140)) == image.getpixel((119, 179)) == (255, 0, 0, 128)
+    assert image.getpixel((60, 179)) == (0, 0, 255, 255)
+    mask["top"] = bar
+    assert frame_mask.upload_mask(mask, 120, 200, "task", None, 1, "test")
+    assert outputs[-1].getpixel((25, 40)) == (255, 0, 0, 128)
     mask["top"]["imageId"] = "0" * 64
     with pytest.raises(HTTPException):
         frame_mask.upload_mask(mask, 90, 160, "task", None, 1, "test")

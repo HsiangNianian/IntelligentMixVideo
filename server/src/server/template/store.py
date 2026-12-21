@@ -241,8 +241,12 @@ def save_template(data: TemplateSave, cover_source: str | None = None) -> Templa
                         old_bar = existing.configuration.get("frame_mask", {}).get(edge, {})
                         if "gradient" not in getattr(data.frame_mask, edge).model_fields_set and "gradient" in old_bar:
                             configuration["frame_mask"][edge]["gradient"] = old_bar["gradient"]
-                        if "image_id" not in getattr(data.frame_mask, edge).model_fields_set and "imageId" in old_bar:
-                            configuration["frame_mask"][edge]["imageId"] = old_bar["imageId"]
+                        bar = configuration["frame_mask"][edge]
+                        if "imageId" not in bar and "imageId" in old_bar:
+                            bar["imageId"] = old_bar["imageId"]
+                        # 旧客户端重存同一张图时保留适配方式，清除或换图时不继承。
+                        if bar.get("imageId") and bar["imageId"] == old_bar.get("imageId") and "imageFit" in old_bar:
+                            bar.setdefault("imageFit", old_bar["imageFit"])
             if cover_source is not None or (existing and any(
                 existing.configuration.get(key) != value for key, value in configuration.items() if key != "description"
             )):

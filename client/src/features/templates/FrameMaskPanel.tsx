@@ -8,13 +8,15 @@ import { Label } from "@/components/ui/label";
 import { Slider } from "@/components/ui/slider";
 import { Switch } from "@/components/ui/switch";
 import { ToggleGroup, ToggleGroupItem } from "@/components/ui/toggle-group";
-import type { FrameMask, FrameMaskGradient } from "./frameMask";
+import { frameMaskBarHeight, type FrameMask, type FrameMaskCrop, type FrameMaskGradient, type FrameMaskImageFit } from "./frameMask";
+import { PREVIEW_CANVAS } from "./timeline";
+import { FrameMaskImageDialog } from "./FrameMaskImageDialog";
 import { RemoveObjectButton } from "./RemoveObjectButton";
 import { frameMaskImageUrl, uploadFrameMaskImage } from "./api";
 
-/** 与画布的 fetch 使用同一种跨域请求，避免缩略图写入缺少跨域许可的缓存。 */
-function ImageThumbnail({ imageId, label }: { imageId: string; label: string }) {
-  return <img crossOrigin="anonymous" src={frameMaskImageUrl(imageId)} alt={label} className="size-full object-fill" />;
+/** 与预览的 fetch 一样发起跨域请求，避免缩略图先缓存不带跨域响应头的 PNG。 */
+function ImageThumbnail({ imageId, fit, label }: { imageId: string; fit?: FrameMaskImageFit; label: string }) {
+  return <img crossOrigin="anonymous" src={frameMaskImageUrl(imageId)} alt={label} className="size-full" style={{ objectFit: fit ?? "fill" }} />;
 }
 
 /** 蒙版页签只列出实际可用的类型，重复选择保留当前参数。 */
@@ -23,12 +25,12 @@ export function FrameMaskCard({ mask, onSelect }: { mask?: FrameMask; onSelect: 
     <p className="text-xs text-muted-foreground">在原视频上叠加纯色、渐变或图片背景，不改变视频构图。</p>
     <button type="button" aria-label="选择上下蒙版" onClick={onSelect}
       className="w-full rounded-lg border bg-background p-3 text-left transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring">
-      <div className="relative mx-auto mb-3 h-28 w-20 overflow-hidden rounded bg-muted" aria-hidden="true">
+      <div className="relative mx-auto mb-3 aspect-[9/16] h-28 overflow-hidden rounded bg-muted" aria-hidden="true">
         {(["top", "bottom"] as const).map((edge) => {
           const bar = mask?.[edge], gradient = bar?.gradient;
-          return <div key={edge} className={`absolute inset-x-0 ${edge === "top" ? "top-0 h-[18.4%]" : "bottom-0 h-[16.6%]"}`}
-            style={{ background: bar?.imageId ? undefined : gradient?.enabled ? `linear-gradient(to ${gradient.direction === "up" ? "top" : "bottom"}, ${bar!.color} 0%, ${gradient.endColor} ${gradient.range}%)` : bar?.color ?? "#0E2C42" }}>
-            {bar?.imageId && <ImageThumbnail imageId={bar.imageId} label={`${edge === "top" ? "上栏" : "下栏"}图片`} />}
+          return <div key={edge} className={`absolute inset-x-0 ${edge === "top" ? "top-0" : "bottom-0"}`}
+            style={{ height: `${bar?.height ?? (edge === "top" ? 18.4 : 16.6)}%`, background: bar?.imageId ? undefined : gradient?.enabled ? `linear-gradient(to ${gradient.direction === "up" ? "top" : "bottom"}, ${bar!.color} 0%, ${gradient.endColor} ${gradient.range}%)` : bar?.color ?? "#0E2C42" }}>
+            {bar?.imageId && <ImageThumbnail imageId={bar.imageId} fit={bar.imageFit} label={`${edge === "top" ? "上栏" : "下栏"}图片`} />}
           </div>;
         })}
       </div>
@@ -40,7 +42,8 @@ export function FrameMaskCard({ mask, onSelect }: { mask?: FrameMask; onSelect: 
 
 /** 每条栏最多占半屏；实时更新草稿，关闭保留其配置。 */
 export function FrameMaskPanel({ mask, onChange, onRemove, onClose, onUploadingChange }: { mask: FrameMask; onChange: (mask: FrameMask) => void; onRemove: () => void; onClose: () => void; onUploadingChange?: (uploading: boolean) => void }) {
-  const [uploading, setUploading] = useState<"top" | "bottom" | null>(null);
+  const [pending, setPending] = useState<{ edge: keyof FrameMask; file: File } | null>(null);
+  const [uploading, setUploading] = useState(false);
   const [error, setError] = useState("");
   const inputs = useRef<Partial<Record<"top" | "bottom", HTMLInputElement>>>({});
   const upload = useRef<AbortController | null>(null);
@@ -48,21 +51,31 @@ export function FrameMaskPanel({ mask, onChange, onRemove, onClose, onUploadingC
   latest.current = { mask, onChange, onUploadingChange };
   useEffect(() => () => { upload.current?.abort(); latest.current.onUploadingChange?.(false); }, []);
 
-  /** 同时只上传一张；失败不改草稿，成功合并最新栏高，关闭后的迟到结果不再生效。 */
-  async function selectImage(edge: "top" | "bottom", file: File) {
+  /** 取消选区或关闭弹窗时终止请求，原来的颜色、图片和栏高不变。 */
+  function cancelImage() {
+    upload.current?.abort();
+    setPending(null); setError(""); setUploading(false);
+    latest.current.onUploadingChange?.(false);
+  }
+
+  /** 确认选区后才上传；失败保留选区供重试，成功合并最新栏高，关闭后的迟到结果不再生效。 */
+  async function confirmImage(crop: FrameMaskCrop, imageFit: FrameMaskImageFit) {
+    if (!pending || uploading) return;
+    const { edge, file } = pending;
     const controller = new AbortController();
     upload.current?.abort();
     upload.current = controller;
-    setUploading(edge); setError(""); latest.current.onUploadingChange?.(true);
+    setUploading(true); setError(""); latest.current.onUploadingChange?.(true);
     try {
-      const imageId = await uploadFrameMaskImage(file, controller.signal);
+      const imageId = await uploadFrameMaskImage(file, crop, controller.signal);
       if (controller.signal.aborted) return;
       const current = latest.current.mask;
-      latest.current.onChange({ ...current, [edge]: { ...current[edge], imageId } });
+      latest.current.onChange({ ...current, [edge]: { ...current[edge], imageId, imageFit } });
+      setPending(null);
     } catch (reason) {
       if (!controller.signal.aborted) setError(reason instanceof Error ? reason.message : "图片上传失败，请重试");
     } finally {
-      if (!controller.signal.aborted) { setUploading(null); latest.current.onUploadingChange?.(false); }
+      if (!controller.signal.aborted) { setUploading(false); latest.current.onUploadingChange?.(false); }
     }
   }
   return <section aria-label="上下蒙版设置" className="space-y-5 p-4">
@@ -70,21 +83,24 @@ export function FrameMaskPanel({ mask, onChange, onRemove, onClose, onUploadingC
       <h2 className="text-[13px] font-semibold">上下蒙版</h2>
       <Hint label="关闭蒙版设置"><Button type="button" variant="ghost" size="icon-xs" aria-label="关闭蒙版设置" onClick={onClose}><X className="size-3.5" aria-hidden="true" /></Button></Hint>
     </div>
-    {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    {pending && <FrameMaskImageDialog file={pending.file} label={pending.edge === "top" ? "上栏" : "下栏"}
+      barHeight={frameMaskBarHeight(mask[pending.edge].height, PREVIEW_CANVAS.height)}
+      uploading={uploading} error={error} onConfirm={confirmImage} onCancel={cancelImage} />}
     {(["top", "bottom"] as const).map((edge) => {
       const bar = mask[edge];
+      const pixels = frameMaskBarHeight(bar.height, PREVIEW_CANVAS.height);
       const label = edge === "top" ? "上栏" : "下栏";
       const gradient: FrameMaskGradient = bar.gradient ?? { enabled: false, endColor: "#07101F", direction: edge === "top" ? "up" : "down", range: 100 };
       const colorLabel = `${label}${gradient.enabled ? "起始色" : "颜色"}`;
       return <div key={edge} className="space-y-3">
         <div className="flex items-center justify-between"><Label>{label}</Label><Switch aria-label={`启用${label}`} checked={bar.enabled} onCheckedChange={(enabled) => onChange({ ...mask, [edge]: { ...bar, enabled } })} /></div>
         <input type="file" accept=".png,.jpg,.jpeg,.webp" className="hidden" aria-label={`上传${label}图片`}
-          ref={(input) => { if (input) inputs.current[edge] = input; }} disabled={uploading !== null}
-          onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) void selectImage(edge, file); }} />
-        <ToggleGroup type="single" variant="outline" size="sm" disabled={uploading !== null} aria-label={`${label}填充方式`} value={bar.imageId ? "image" : gradient.enabled ? "gradient" : "solid"}
+          ref={(input) => { if (input) inputs.current[edge] = input; }} disabled={!!pending}
+          onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) setPending({ edge, file }); }} />
+        <ToggleGroup type="single" variant="outline" size="sm" disabled={!!pending} aria-label={`${label}填充方式`} value={bar.imageId ? "image" : gradient.enabled ? "gradient" : "solid"}
           onValueChange={(value) => {
             if (value === "image") { inputs.current[edge]?.click(); return; }
-            if (value) onChange({ ...mask, [edge]: { ...bar, imageId: "", gradient: { ...gradient, enabled: value === "gradient" } } });
+            if (value) onChange({ ...mask, [edge]: { ...bar, imageId: "", imageFit: undefined, gradient: { ...gradient, enabled: value === "gradient" } } });
           }}>
           <ToggleGroupItem value="solid" aria-label={`${label}纯色`}>纯色</ToggleGroupItem>
           <ToggleGroupItem value="gradient" aria-label={`${label}渐变`}>渐变</ToggleGroupItem>
@@ -103,11 +119,12 @@ export function FrameMaskPanel({ mask, onChange, onRemove, onClose, onUploadingC
               }} />
           </div>
         </div>
-        {uploading === edge && <p role="status" className="text-xs text-muted-foreground">正在上传{label}图片，成功后替换…</p>}
         {bar.imageId && <div className="space-y-2">
-          <div className="h-20 overflow-hidden rounded border"><ImageThumbnail imageId={bar.imageId} label={`${label}图片缩略图`} /></div>
-          <Button type="button" variant="outline" size="sm" disabled={uploading !== null} onClick={() => inputs.current[edge]?.click()}>更换{label}图片</Button>
-          <p className="text-xs text-muted-foreground">图片先居中适配 9:16，再拉伸至栏高；透明区域透出视频。</p>
+          <div className="mx-auto max-h-32 overflow-hidden rounded border" style={{ aspectRatio: pixels ? PREVIEW_CANVAS.width / pixels : 3 }}>
+            <ImageThumbnail imageId={bar.imageId} fit={pixels ? bar.imageFit : "contain"} label={`${label}图片缩略图`} />
+          </div>
+          <Button type="button" variant="outline" size="sm" disabled={!!pending} onClick={() => inputs.current[edge]?.click()}>更换{label}图片</Button>
+          <p className="text-xs text-muted-foreground">{bar.imageFit === "cover" ? "选区等比铺满，调整栏高后边缘可能被裁切。" : bar.imageFit === "contain" ? "整图等比显示，留白处透出视频。" : "旧图沿用原布局，重新选择原图可手动裁剪。"}</p>
         </div>}
         {!bar.imageId && <div className="flex items-center gap-3"><Label>{colorLabel}</Label><Input aria-label={colorLabel} type="color" value={bar.color}
           onChange={(event) => onChange({ ...mask, [edge]: { ...bar, color: event.target.value } })} className="h-8 w-12 p-1" /><span className="text-xs text-muted-foreground">{bar.color.toUpperCase()}</span></div>}

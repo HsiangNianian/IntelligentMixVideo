@@ -14,16 +14,26 @@ assert.equal(video.status, 0, video.error?.message || video.stderr);
 const { geometry: cases, gradient: gradientCases } = JSON.parse(readFileSync("../server/tests/frame_mask_cases.json", "utf8"));
 // 用独立端口复现旧服务端响应。Playwright 路由拦截会关闭 HTTP 缓存，跨域回归完成前不用它。
 const images = new Map();
+let selection;
 const imageApi = Bun.serve({
   hostname: "127.0.0.1", port: 0,
   async fetch(request) {
     const origin = request.headers.get("Origin");
     const headers = origin ? { "Access-Control-Allow-Origin": origin, Vary: "Origin" } : {};
     if (request.method === "POST") {
-      const file = (await request.formData()).get("file");
+      // 只模拟存储端的选区裁剪，保留浏览器的实际上传、跨域和 HTTP 缓存行为。
+      const body = await request.formData();
+      const file = body.get("file");
+      selection = JSON.parse(body.get("crop"));
+      const cropped = await page.evaluate(async ([src, { x, y, width, height }]) => {
+        const image = new Image(); image.src = src; await image.decode();
+        const canvas = document.createElement("canvas"); canvas.width = width; canvas.height = height;
+        canvas.getContext("2d").drawImage(image, x, y, width, height, 0, 0, width, height);
+        return canvas.toDataURL();
+      }, [`data:image/png;base64,${Buffer.from(await file.arrayBuffer()).toString("base64")}`, selection]);
       const imageId = file.name === "top.png" ? "a".repeat(64) : "b".repeat(64);
-      images.set(imageId, file);
-      return Response.json({ imageId }, { status: 201, headers });
+      images.set(imageId, Buffer.from(cropped.split(",")[1], "base64"));
+      return Response.json({ imageId, cropped: true }, { status: 201, headers });
     }
     const image = images.get(new URL(request.url).pathname.split("/").at(-1));
     if (!image) return Response.json({ detail: "蒙版图片不存在" }, { status: 404, headers });
@@ -51,7 +61,7 @@ window.mount=(mask)=>root.render(React.createElement('div',{className:'template-
  draft:{...draft,frame_mask:mask},media,resolved,videoInputKey:'mask',onMediaChange:()=>{},onCatalog:()=>{}
 })),mask&&React.createElement('aside',{className:'w-80'},React.createElement(FrameMaskPanel,{mask,onChange:window.mount,onRemove:()=>window.mount(undefined),onClose:()=>{}}))));
 window.mask=newFrameMask();
-// 服务端已完成 9:16 裁剪；真实 Canvas 验证整张图拉伸与半透明像素，不叠旧颜色。
+// 验证旧模板的半透明像素和布局，再用同一张图手动选取底部蓝色区域。
 window.checkImagePixels=async()=>{
  const source=document.createElement('canvas');source.width=90;source.height=160;
  const paint=source.getContext('2d');paint.fillStyle='rgba(255,0,0,0.5)';paint.fillRect(0,0,90,80);
@@ -195,9 +205,29 @@ try {
   await page.waitForFunction(() => window.pixels([0,176,352]).every(pixel => String(pixel) === "170,34,68,255"));
   // 按 #353 的 18.4% 和 16.6% 分别设置两张图片，缩略图和播放中的画布都应显示。
   await page.getByLabel("上传上栏图片", { exact: true }).setInputFiles({ name: "top.png", mimeType: "image/png", buffer: top });
+  const crop = page.getByRole("button", { name: "移动裁剪框" });
+  await crop.focus();
+  await page.getByRole("radio", { name: "保留整图" }).click();
+  const bar = page.getByLabel("上栏裁剪预览");
+  await page.waitForFunction(() => document.querySelector('canvas[aria-label="上栏裁剪预览"]').getContext("2d").getImageData(0, 0, 1, 1).data[3] === 0);
+  await page.getByRole("radio", { name: "裁剪铺满" }).click();
+  await page.getByRole("slider", { name: "裁剪缩放" }).press("End");
+  await page.getByText("选区 18 × 6", { exact: false }).waitFor();
+  await page.getByRole("button", { name: "重置选区" }).click();
+  const box = await crop.boundingBox();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height + 10, { steps: 8 });
+  await page.mouse.up();
+  assert.equal(selection, undefined);
+  assert.deepEqual(await bar.evaluate(canvas => [...canvas.getContext("2d").getImageData(0, 0, 1, 1).data]), [0, 0, 255, 255]);
+  await page.screenshot({ path: resolve(cache, "crop.png") });
+  await page.getByRole("button", { name: "确认上传" }).click();
   await page.getByRole("img", { name: "上栏图片缩略图" }).evaluate(image => image.decode());
+  assert.deepEqual(selection, { x: 0, y: 131, width: 90, height: 29 });
   await page.waitForFunction(() => String(window.pixels([300])[0]) === "0,0,255,255");
   await page.getByLabel("上传下栏图片", { exact: true }).setInputFiles({ name: "bottom.png", mimeType: "image/png", buffer: bottom });
+  await page.getByRole("button", { name: "确认上传" }).click();
   await page.getByRole("img", { name: "下栏图片缩略图" }).evaluate(image => image.decode());
   await page.waitForFunction(() => String(window.pixels([352,1601])) === "0,0,255,255,255,204,0,255");
   await playSdk();
@@ -259,7 +289,7 @@ try {
   });
   assert.deepEqual(fallbackPixels, [[7,16,31,255],[11,30,49,255],[14,44,66,255],[0,0,0,0],[0,0,0,0]]);
   await page.screenshot({ path: resolve(cache, "fallback.png") });
-  await page.evaluate(() => window.mount({ top: { ...window.mask.top, height: 20, imageId: 'a'.repeat(64) }, bottom: { ...window.mask.bottom, enabled: false } }));
+  await page.evaluate(() => window.mount({ top: { ...window.mask.top, height: 20, imageId: 'd'.repeat(64) }, bottom: { ...window.mask.bottom, enabled: false } }));
   await page.waitForFunction(async () => {
     const image=document.querySelector('img[alt="上下蒙版预览"]');if(!image)return false;await image.decode();
     const canvas=document.createElement('canvas');canvas.width=1080;canvas.height=1920;const ctx=canvas.getContext('2d');ctx.drawImage(image,0,0);

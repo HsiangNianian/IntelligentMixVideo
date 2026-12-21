@@ -12,7 +12,7 @@ from fastapi.responses import JSONResponse
 from generated.imv.template.v1 import template_pb2 as pb
 from google.protobuf.json_format import MessageToDict, ParseDict
 from google.protobuf.message import DecodeError, Message
-from pydantic import ValidationError
+from pydantic import Json, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from . import covers, images, store
@@ -153,17 +153,19 @@ def preview_circle_mask(params: Annotated[PreviewCircleMask, Query()], request: 
 
 
 @router.post("/frame-mask-images", status_code=201)
-async def upload_frame_mask_image(file: Annotated[UploadFile, File()]) -> dict[str, str]:
-    """图片成功上传才返回不可变引用；大小超限 413，格式或像素非法 422，存储故障 503。"""
+async def upload_frame_mask_image(
+    file: Annotated[UploadFile, File()], crop: Annotated[Json[images.ImageCrop] | None, Form()] = None,
+) -> dict[str, str | bool]:
+    """选区随原文件提交；回执明确确认裁剪，避免客户端误用忽略选区的旧服务端结果。"""
     try:
         content = await file.read(images.MAX_IMAGE_BYTES + 1)
         if len(content) > images.MAX_IMAGE_BYTES:
             raise HTTPException(413, "图片超过上传大小限制")
         try:
-            image_id = await run_in_threadpool(images.save_image, content)
+            image_id = await run_in_threadpool(images.save_image, content, crop)
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from exc
-        return {"imageId": image_id}
+        return {"imageId": image_id, "cropped": True} if crop is not None else {"imageId": image_id}
     finally:
         await file.close()
 
