@@ -8,7 +8,9 @@ import { createServer } from "vite";
 
 const cache = resolve("node_modules/.cache/frame-mask-tests");
 mkdirSync(cache, { recursive: true });
+// 给测试视频加入静音轨，避免 Chrome 在 IMS 连续定位无声视频首帧时卡在 seeking。
 const video = spawnSync("ffmpeg", ["-y", "-v", "error", "-f", "lavfi", "-i", "color=c=green:size=180x320:rate=30",
+  "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=44100", "-c:a", "aac",
   "-t", "10", "-c:v", "libx264", "-preset", "ultrafast", "-pix_fmt", "yuv420p", "-movflags", "+faststart", resolve(cache, "video.mp4")], { encoding: "utf8" });
 assert.equal(video.status, 0, video.error?.message || video.stderr);
 const { geometry: cases, gradient: gradientCases } = JSON.parse(readFileSync("../server/tests/frame_mask_cases.json", "utf8"));
@@ -21,6 +23,7 @@ const imageApi = Bun.serve({
     const origin = request.headers.get("Origin");
     const headers = origin ? { "Access-Control-Allow-Origin": origin, Vary: "Origin" } : {};
     if (request.method === "POST") {
+      assert.equal(new URL(request.url).pathname, "/template/frame-mask-images/crop");
       // 只模拟存储端的选区裁剪，保留浏览器的实际上传、跨域和 HTTP 缓存行为。
       const body = await request.formData();
       const file = body.get("file");
@@ -73,8 +76,12 @@ window.checkImagePixels=async()=>{
  for(const [x,y,expected] of [[0,2,[255,0,0,128]],[89,10,[255,0,0,128]],[45,31,[0,0,255,255]],[45,32,[0,0,0,0]],[45,111,[0,0,0,0]],[45,120,[255,0,0,128]],[45,159,[0,0,255,255]]]){
   if(String(ctx.getImageData(x,y,1,1).data)!==String(expected))throw Error('图片像素不一致：'+x+','+y);
  }
+ // 最大缩放时恰好选中 18 × 6 蓝色块，红色外框能暴露预览缩放时的越界采样。
+ paint.fillStyle='red';paint.fillRect(35,76,20,8);
+ paint.fillStyle='blue';paint.fillRect(36,77,18,6);
+ const top=source.toDataURL('image/png');
  paint.fillStyle='#ffcc00';paint.fillRect(0,0,90,160);
- return [data,source.toDataURL('image/png')];
+ return [top,source.toDataURL('image/png')];
 };
 window.checkPixels=async(cases)=>{
  for(const item of cases){
@@ -209,10 +216,17 @@ try {
   await crop.focus();
   await page.getByRole("radio", { name: "保留整图" }).click();
   const bar = page.getByLabel("上栏裁剪预览");
-  await page.waitForFunction(() => document.querySelector('canvas[aria-label="上栏裁剪预览"]').getContext("2d").getImageData(0, 0, 1, 1).data[3] === 0);
+  await page.waitForFunction(() => {
+    const ctx = document.querySelector('canvas[aria-label="上栏裁剪预览"]').getContext("2d");
+    return ctx.getImageData(0, 0, 1, 1).data[3] === 0 && String(ctx.getImageData(540, 265, 1, 1).data) === "0,0,255,255";
+  });
   await page.getByRole("radio", { name: "裁剪铺满" }).click();
   await page.getByRole("slider", { name: "裁剪缩放" }).press("End");
   await page.getByText("选区 18 × 6", { exact: false }).waitFor();
+  await page.waitForFunction(() => {
+    const ctx = document.querySelector('canvas[aria-label="上栏裁剪预览"]').getContext("2d");
+    return [[0, 0], [540, 0], [1079, 352], [0, 176]].every(([x, y]) => String(ctx.getImageData(x, y, 1, 1).data) === "0,0,255,255");
+  });
   await page.getByRole("button", { name: "重置选区" }).click();
   const box = await crop.boundingBox();
   await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);

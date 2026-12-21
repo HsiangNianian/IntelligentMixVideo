@@ -10,8 +10,9 @@ from fastapi import HTTPException
 import httpx
 from PIL import Image
 import pytest
+from sqlalchemy import select
 
-from server.template import images
+from server.template import images, store
 from server.video_composition import frame_mask
 from .template_wire import detail_template, post_template, saved_template
 
@@ -100,7 +101,7 @@ def test_upload_limits_animation_invalid_and_storage_failure(client, image_store
 
 
 def test_upload_preserves_resolution_and_exif_orientation(image_store):
-    """不继承参考图 2048 缩图；EXIF 横向照片只纠正方向，不二次缩放。"""
+    """旧上传不缩小高分辨率照片，先转正再按原比例居中裁剪。"""
     large = images.save_image(picture((1242, 2208)))
     with Image.open(BytesIO(image_store[large])) as image:
         assert image.size == (1242, 2208)
@@ -109,28 +110,55 @@ def test_upload_preserves_resolution_and_exif_orientation(image_store):
     exif[315] = "private metadata"
     rotated = images.save_image(picture((30, 50), format="JPEG", exif=exif))
     with Image.open(BytesIO(image_store[rotated])) as image:
-        assert image.size == (50, 30) and not image.getexif()
+        assert image.size == (17, 30) and not image.getexif()
 
 
-def test_upload_crops_after_orientation(client, image_store):
+def test_legacy_center_crop_and_explicit_whole_image(client, image_store):
+    """同一横图，旧客户端得到原有的 9:16 中心区域，显式整图上传保留左右边缘。"""
+    source = Image.new("RGBA", (160, 90), "red")
+    source.paste((0, 0, 255, 128), (54, 0, 105, 90))
+    content = BytesIO()
+    source.save(content, format="PNG")
+    files = {"file": ("banner.png", content.getvalue())}
+    legacy = client.post("/template/frame-mask-images", files=files)
+    assert legacy.status_code == 201 and set(legacy.json()) == {"imageId"}
+    with Image.open(BytesIO(image_store[legacy.json()["imageId"]])) as image:
+        assert image.size == (51, 90) and image.getcolors() == [(51 * 90, (0, 0, 255, 128))]
+    whole = client.post("/template/frame-mask-images/crop", files=files,
+                        data={"crop": json.dumps({"x": 0, "y": 0, "width": 160, "height": 90})})
+    assert whole.status_code == 201 and whole.json()["cropped"] is True
+    with Image.open(BytesIO(image_store[whole.json()["imageId"]])) as image:
+        assert image.size == source.size and image.tobytes() == source.tobytes()
+
+
+@pytest.mark.parametrize("path", ["/template/frame-mask-images/crop", "/template/frame-mask-images"])
+def test_upload_crops_after_orientation(client, image_store, path):
     """竖向 JPEG 旋转后才有右侧这块横向选区；只发布原分辨率选区，不保留拍摄信息。"""
     exif = Image.Exif()
     exif[274] = 6
-    source = picture((30, 100), format="JPEG", exif=exif)
-    response = client.post("/template/frame-mask-images", files={"file": ("portrait.jpg", source)},
+    source = Image.new("RGB", (30, 100), "red")
+    source.paste("blue", (10, 0, 30, 60))
+    source.paste("green", (10, 0, 20, 20))
+    content = BytesIO()
+    source.save(content, format="JPEG", quality=97, exif=exif)
+    response = client.post(path, files={"file": ("portrait.jpg", content.getvalue())},
                            data={"crop": json.dumps({"x": 40, "y": 10, "width": 60, "height": 20})})
     assert response.status_code == 201, response.text
     assert response.json()["cropped"] is True and len(image_store) == 1
     with Image.open(BytesIO(image_store[response.json()["imageId"]])) as image:
         assert image.size == (60, 20) and not image.getexif()
+        # 从解码后的 JPEG 取对应像素，避免有损压缩引起的色差。
+        with Image.open(content) as original:
+            assert image.getpixel((50, 5))[:3] == original.getpixel((15, 9))
+            assert image.getpixel((5, 15))[:3] == original.getpixel((25, 54))
 
 
-@pytest.mark.parametrize("invalid", [{"x": -1}, {"width": 0}, {"height": 11}, {"x": 1.5}, {"y": 1}])
+@pytest.mark.parametrize("invalid", [None, {"x": -1}, {"width": 0}, {"height": 11}, {"x": 1.5}, {"y": 1}])
 def test_bad_crop_does_not_publish(client, image_store, invalid):
-    """选区不能越界、为空或包含小数；拒绝前不写入对象存储。"""
-    crop = {"x": 0, "y": 0, "width": 30, "height": 10, **invalid}
-    response = client.post("/template/frame-mask-images", files={"file": ("source.png", picture((30, 10)))},
-                           data={"crop": json.dumps(crop)})
+    """裁剪接口不接受缺失、越界、空或小数选区，拒绝前不写入对象存储。"""
+    crop = {"x": 0, "y": 0, "width": 30, "height": 10, **(invalid or {})}
+    response = client.post("/template/frame-mask-images/crop", files={"file": ("source.png", picture((30, 10)))},
+                           data={} if invalid is None else {"crop": json.dumps(crop)})
     assert response.status_code == 422 and not image_store
 
 
@@ -175,6 +203,36 @@ def test_image_reference_roundtrip_clear_and_frozen_copy(client, template_payloa
     assert detail_template(client.get(f"/template/{template_id}")) == original
 
 
+def test_image_fit_survives_upgrade_and_legacy_writes(client, template_db, template_payload, image_store, monkeypatch):
+    """旧库自动加列，同图两栏独立保存；旧服务端可读配置，换图或删除不会套用旧设置。"""
+    first = images.save_image(picture())
+    second = images.save_image(picture(color=(10, 20, 30, 255)))
+    bar = {"enabled": True, "height": 20, "color": "#112233", "imageId": first}
+    mask = {"top": {**bar, "imageFit": "cover"}, "bottom": {**bar, "imageFit": "contain"}}
+    created = post_template(client, template_payload).json()["template"]
+    key = created["templateId"]
+    with template_db.begin() as connection:
+        connection.exec_driver_sql("ALTER TABLE templates DROP COLUMN frame_mask_fits")
+    monkeypatch.setattr(store, "_ready_engine", None)
+    payload = {**template_payload, "template_id": key}
+    saved = post_template(client, {**payload, "frame_mask": mask})
+    assert saved.status_code == 200 and saved.json()["template"]["frameMask"] == mask
+    assert post_template(client, payload).json()["template"]["frameMask"] == mask
+    mask["top"]["imageFit"] = "contain"
+    changed = post_template(client, {**payload, "frame_mask": mask}).json()["template"]
+    assert changed["cover"]["revision"] != saved.json()["template"]["cover"]["revision"]
+    with template_db.begin() as connection:
+        config = connection.scalar(select(store.templates.c.configuration))
+        assert config["frame_mask"] == {"top": bar, "bottom": bar}
+        config["frame_mask"]["top"]["imageId"] = second
+        connection.execute(store.templates.update().values(configuration=config))
+    loaded = client.get(f"/template/{key}").json()["template"]["frameMask"]
+    assert loaded == {"top": {**bar, "imageId": second}, "bottom": mask["bottom"]}
+    assert post_template(client, {**payload, "frame_mask": {}}).status_code == 200
+    with template_db.connect() as connection:
+        assert connection.scalar(select(store.templates.c.frame_mask_fits)) is None
+
+
 def test_image_selection_and_fit_after_height_change(client, monkeypatch, image_store):
     """只存原图右下部的选区。调高后铺满取中间，完整显示留透明边，旧任务仍按原布局。"""
     source = Image.new("RGBA", (300, 100), "green")
@@ -182,7 +240,7 @@ def test_image_selection_and_fit_after_height_change(client, monkeypatch, image_
     source.paste("blue", (220, 60, 260, 100))
     content = BytesIO()
     source.save(content, format="PNG")
-    response = client.post("/template/frame-mask-images", files={"file": ("banner.png", content.getvalue())},
+    response = client.post("/template/frame-mask-images/crop", files={"file": ("banner.png", content.getvalue())},
                            data={"crop": json.dumps({"x": 180, "y": 60, "width": 120, "height": 40})})
     assert response.status_code == 201, response.text
     image_id = response.json()["imageId"]

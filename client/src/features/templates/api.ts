@@ -154,6 +154,9 @@ class MissingCoverObject extends Error {}
 /** 封面 PUT 的目标修订已经过期，主页可按模板 ID 核对最新发布。 */
 export class CoverRevisionConflict extends Error {}
 
+/** 旧上传地址会忽略选区并发布图片，所有新上传都必须走独立的裁剪地址。 */
+const MASK_CROP_PATH = "/template/frame-mask-images/crop";
+
 /** 在现有模板路由发送请求，并将 HTTP 错误转换为编辑器可显示的消息。 */
 async function cloudRequest(path: string, method: "GET" | "POST" | "DELETE" | "PUT", signal: AbortSignal, body?: Uint8Array | FormData, address = apiBase()): Promise<Response> {
   const response = await fetch(`${address}${path}`, {
@@ -166,6 +169,8 @@ async function cloudRequest(path: string, method: "GET" | "POST" | "DELETE" | "P
     signal,
   });
   if (!response.ok) {
+    if (path === MASK_CROP_PATH && (response.status === 404 || response.status === 405))
+      throw new Error("服务端不支持蒙版裁剪，请升级服务端后重试。");
     const { detail } = await response.json().catch(() => ({})) as { detail?: unknown };
     if (response.status === 404 && detail && typeof detail === "object" && "code" in detail && detail.code === "cover_object_missing")
       throw new MissingCoverObject("封面图片已丢失");
@@ -309,13 +314,13 @@ export function deleteTemplate(id: string): Promise<void> {
   });
 }
 
-/** 原图与选区一起提交，保留服务端静态格式和资源校验；旧服务端忽略选区时不替换草稿。 */
+/** 原图与选区一起提交，整图也显式给出边界；服务端确认选区后才替换草稿。 */
 export function uploadFrameMaskImage(file: File, crop: FrameMaskCrop, signal: AbortSignal): Promise<string> {
   return cloud(async (requestSignal) => {
     const body = new FormData();
     body.append("file", file);
     body.append("crop", JSON.stringify(crop));
-    const response = await cloudRequest("/template/frame-mask-images", "POST", requestSignal, body);
+    const response = await cloudRequest(MASK_CROP_PATH, "POST", requestSignal, body);
     const result = await response.json() as { imageId?: unknown; cropped?: unknown };
     if (typeof result.imageId !== "string" || !/^[a-f0-9]{64}$/.test(result.imageId)) throw new Error("图片上传响应无效");
     if (result.cropped !== true) throw new Error("服务端未确认裁剪区域，请升级服务端后重试。");

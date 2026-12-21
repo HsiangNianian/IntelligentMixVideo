@@ -63,18 +63,19 @@ export function maskCrop(width: number, height: number, ratio: number, zoom: num
   };
 }
 
-/** 裁剪弹窗直接预览原图选区，SDK 和降级预览读取已裁好的 PNG。与 Pillow 保持相同的居中及取整规则。 */
-export function drawMaskImage(context: CanvasRenderingContext2D, image: HTMLImageElement,
-  { width, height, y, imageFit }: { width: number; height: number; y: number; imageFit?: FrameMaskImageFit },
-  source: FrameMaskCrop = { x: 0, y: 0, width: image.naturalWidth, height: image.naturalHeight }) {
+/** 选区画布与上传后的 PNG 共用单栏绘制，居中及取整规则与 Pillow 一致。 */
+export function drawMaskImage(context: CanvasRenderingContext2D, image: HTMLImageElement | HTMLCanvasElement,
+  { width, height, y, imageFit }: { width: number; height: number; y: number; imageFit?: FrameMaskImageFit }) {
+  const sourceWidth = "naturalWidth" in image ? image.naturalWidth : image.width;
+  const sourceHeight = "naturalHeight" in image ? image.naturalHeight : image.height;
   if (imageFit === "cover") {
-    const scale = Math.max(width / source.width, height / source.height);
+    const scale = Math.max(width / sourceWidth, height / sourceHeight);
     const w = width / scale, h = height / scale;
-    context.drawImage(image, source.x + (source.width - w) / 2, source.y + (source.height - h) / 2, w, h, 0, y, width, height);
+    context.drawImage(image, (sourceWidth - w) / 2, (sourceHeight - h) / 2, w, h, 0, y, width, height);
   } else if (imageFit === "contain") {
-    const scale = Math.min(width / source.width, height / source.height);
-    const w = Math.max(1, Math.round(source.width * scale)), h = Math.max(1, Math.round(source.height * scale));
-    context.drawImage(image, source.x, source.y, source.width, source.height, Math.floor((width - w) / 2), y + Math.floor((height - h) / 2), w, h);
+    const scale = Math.min(width / sourceWidth, height / sourceHeight);
+    const w = Math.max(1, Math.round(sourceWidth * scale)), h = Math.max(1, Math.round(sourceHeight * scale));
+    context.drawImage(image, 0, 0, sourceWidth, sourceHeight, Math.floor((width - w) / 2), y + Math.floor((height - h) / 2), w, h);
   } else {
     // 历史模板和冻结任务没有 imageFit，保留原来的布局。
     context.drawImage(image, 0, y, width, height);

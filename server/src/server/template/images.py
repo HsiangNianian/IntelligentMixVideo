@@ -34,7 +34,7 @@ class ImageCrop(BaseModel):
 
 
 def save_image(content: bytes, crop: ImageCrop | None = None) -> str:
-    """验证并转正静态图，拒绝越界选区；未指定选区时保留整图，不缩放、不保存元数据。"""
+    """转正后按原像素裁剪并去除元数据，旧客户端未传选区时沿用 9:16 居中裁剪。"""
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
@@ -45,11 +45,15 @@ def save_image(content: bytes, crop: ImageCrop | None = None) -> str:
                     raise ValueError("图片像素数量超过限制")
                 source.load()
                 normalized = ImageOps.exif_transpose(source).convert("RGBA")
-                if crop is not None:
-                    right, bottom = crop.x + crop.width, crop.y + crop.height
-                    if right > normalized.width or bottom > normalized.height:
-                        raise ValueError("裁剪区域超出图片范围，请重新选择")
-                    normalized = normalized.crop((crop.x, crop.y, right, bottom))
+                if crop is None:
+                    width = min(normalized.width, max(1, int(normalized.height * 9 / 16 + 0.5)))
+                    height = min(normalized.height, max(1, int(normalized.width * 16 / 9 + 0.5)))
+                    crop = ImageCrop(x=(normalized.width - width) // 2, y=(normalized.height - height) // 2,
+                                     width=width, height=height)
+                right, bottom = crop.x + crop.width, crop.y + crop.height
+                if right > normalized.width or bottom > normalized.height:
+                    raise ValueError("裁剪区域超出图片范围，请重新选择")
+                normalized = normalized.crop((crop.x, crop.y, right, bottom))
                 normalized.info.clear()
                 encoded = BytesIO()
                 normalized.save(encoded, format="PNG")

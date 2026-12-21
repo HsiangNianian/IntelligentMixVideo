@@ -26,8 +26,8 @@
 - 同屏 `subtitle` / `subtitleEn` 坐标按画布百分比保存：IMS 沿用横向中心、纵向顶部；Remotion 沿用普通字效的内容框中心，预览与合成都不能加半框高。框中心不等于实际文字边界；旧模板保留坐标数值，重新预览与合成采用此规则。
 - 省略配置必须保留旧客户端的已有蒙版，因此删除不能沿用省略语义。保存请求中空的 `frame_mask` 消息表示明确移除，路由转换为显式 `None`；只有省略字段才保留已有配置，缺少单栏的非空配置仍按非法输入拒绝。详情省略被移除的配置。
 - 模板级 `frame_mask` 保存上下蒙版：`top`/`bottom` 各有 `enabled`、`height`（画布高度百分比 0～50）与 `color`（`#RRGGBB`）。可选 `gradient` 含必填的 enabled、endColor（`#RRGGBB`）、direction（up/down）与 range（整数 1～100），color 作为起始色；缺省为纯色，旧客户端按栏省略渐变时保留已有值，显式 false 关闭但保留参数。它不是 `tracks` 里的对象，使用它需要客户端与服务端一起升级。
-- 每栏可选 `image_id`（JSON `imageId`），非空优先于 gradient/color，省略保留原引用，显式空串清除。保存时验证提交的非空引用可读。新图的 `image_fit`（JSON `imageFit`）取 `cover`（等比居中铺满）或 `contain`（等比居中留透明边）。旧图缺省沿用拉伸，旧客户端省略该字段重存同一图片时保留已选方式，换图或清除不继承。
-- 蒙版上传由 `images.py` 校验静态格式和资源上限，先纠正方向，再按原图像素验证和截取选区，保留透明度。ZOS 只保存选区的不可变 PNG。切模式、替换、删除模板不物理删除图片，保证未保存草稿可撤销、已冻结任务可恢复，不复用 Remotion 参考图的设备归属或 24 小时清理。接口及配置见 `server/README.md`。
+- 每栏可选 `image_id`（JSON `imageId`），非空优先于 gradient/color，省略保留原引用，显式空串清除。保存时验证提交的非空引用可读。新图的 `image_fit`（JSON `imageFit`）取 `cover`（等比居中铺满）或 `contain`（等比居中留透明边）。旧图缺省沿用拉伸，旧客户端省略该字段重存同一图片时保留已选方式，换图或清除不继承。显示方式按栏与图片引用绑定，单独保存在 `templates.frame_mask_fits`。旧服务端严格校验的 `configuration` 不写入 `imageFit`，读取时恢复到 API 和任务快照。
+- 手动裁剪使用独立的 `POST /template/frame-mask-images/crop`，保留整图也必须传选区。旧上传接口省略选区时仍居中裁成 9:16。`images.py` 校验静态格式和资源上限，先纠正方向，再按原图像素验证和截取选区，保留透明度。ZOS 只保存选区的不可变 PNG。切模式、替换、删除模板不物理删除图片，保证未保存草稿可撤销、已冻结任务可恢复，不复用 Remotion 参考图的设备归属或 24 小时清理。接口及配置见 `server/README.md`。
 - 蒙版图片 GET 的所有 PNG 响应均须带 `Vary: Origin`，包括未提供 `Origin` 或来源未获允许的请求。跨域许可仍由应用的 CORS 白名单决定。
 
 ## 字体与效果目录

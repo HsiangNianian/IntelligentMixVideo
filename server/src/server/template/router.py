@@ -156,7 +156,7 @@ def preview_circle_mask(params: Annotated[PreviewCircleMask, Query()], request: 
 async def upload_frame_mask_image(
     file: Annotated[UploadFile, File()], crop: Annotated[Json[images.ImageCrop] | None, Form()] = None,
 ) -> dict[str, str | bool]:
-    """选区随原文件提交；回执明确确认裁剪，避免客户端误用忽略选区的旧服务端结果。"""
+    """旧客户端省略选区时保留原比例及回执，过渡版本提交的选区仍须校验和裁剪。"""
     try:
         content = await file.read(images.MAX_IMAGE_BYTES + 1)
         if len(content) > images.MAX_IMAGE_BYTES:
@@ -168,6 +168,14 @@ async def upload_frame_mask_image(
         return {"imageId": image_id, "cropped": True} if crop is not None else {"imageId": image_id}
     finally:
         await file.close()
+
+
+@router.post("/frame-mask-images/crop", status_code=201)
+async def upload_frame_mask_crop(
+    file: Annotated[UploadFile, File()], crop: Annotated[Json[images.ImageCrop], Form()],
+) -> dict[str, str | bool]:
+    """手动裁剪走独立路径且必须提供选区，旧服务端无法将请求当作普通上传。"""
+    return await upload_frame_mask_image(file, crop)
 
 
 @router.get("/frame-mask-images/{image_id}")

@@ -35,6 +35,7 @@ export function FrameMaskImageDialog({ file, label, barHeight, uploading, error,
   const [center, setCenter] = useState<{ x: number; y: number } | null>(null);
   const drag = useRef<{ id: number; dx: number; dy: number } | null>(null);
   const preview = useRef<HTMLCanvasElement>(null);
+  const selection = useRef<HTMLCanvasElement | null>(null);
   const mode = barHeight ? fit : "contain";
   const width = image?.naturalWidth ?? 0, height = image?.naturalHeight ?? 0;
   const crop = image && mode === "cover"
@@ -57,8 +58,20 @@ export function FrameMaskImageDialog({ file, label, barHeight, uploading, error,
     const context = preview.current?.getContext("2d");
     if (!context || !image || !barHeight) return;
     context.clearRect(0, 0, PREVIEW_CANVAS.width, barHeight);
-    drawMaskImage(context, image, { width: PREVIEW_CANVAS.width, height: barHeight, y: 0, imageFit: mode }, crop);
-  }, [image, barHeight, mode, crop.x, crop.y, crop.width, crop.height]);
+    let source: HTMLImageElement | HTMLCanvasElement = image;
+    if (crop.width !== width || crop.height !== height) {
+      // 先按原像素隔离选区，再缩放，防止浏览器插值时混入框外颜色。拖动复用同一画布。
+      const canvas = selection.current ??= document.createElement("canvas");
+      if (canvas.width !== crop.width) canvas.width = crop.width;
+      if (canvas.height !== crop.height) canvas.height = crop.height;
+      const pixels = canvas.getContext("2d");
+      if (!pixels) return;
+      pixels.clearRect(0, 0, crop.width, crop.height);
+      pixels.drawImage(image, crop.x, crop.y, crop.width, crop.height, 0, 0, crop.width, crop.height);
+      source = canvas;
+    }
+    drawMaskImage(context, source, { width: PREVIEW_CANVAS.width, height: barHeight, y: 0, imageFit: mode });
+  }, [image, width, height, barHeight, mode, crop.x, crop.y, crop.width, crop.height]);
 
   /** 将预览上的指针坐标换回转正后的原图像素，拖出图片时仍跟随指针直到松开。 */
   function move(event: PointerEvent<HTMLButtonElement>) {

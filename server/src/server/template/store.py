@@ -21,13 +21,14 @@ from ..remotion_templates.store import Conflict
 from . import covers, images
 from .schema import EffectTrack, Template, TemplateCover, TemplateSave, TemplateSummary, completeness_error, effect_catalog
 
-# 模板元数据用于查询和约束，配置 JSON 保留完整编辑字段与可信效果快照。
+# 旧服务端严格校验配置 JSON，图片显示方式单独按栏和图片引用保存。
 metadata = MetaData()
 templates = Table(
     "templates", metadata,
     Column("template_id", String(36), primary_key=True),
     Column("name", String(100, collation="utf8mb4_bin"), nullable=False, unique=True),
     Column("configuration", JSON, nullable=False),
+    Column("frame_mask_fits", JSON(none_as_null=True)),
     Column("cover", JSON(none_as_null=True)),
     Column("created_at", DATETIME(fsp=6), nullable=False),
     Column("updated_at", DATETIME(fsp=6), nullable=False, index=True),
@@ -48,8 +49,11 @@ def initialize_schema():
             with engine.begin() as connection:
                 metadata.create_all(connection)
                 schema = inspect(connection)
-                if "cover" not in {field["name"] for field in schema.get_columns("templates")}:
+                columns = {field["name"] for field in schema.get_columns("templates")}
+                if "cover" not in columns:
                     connection.exec_driver_sql("ALTER TABLE templates ADD COLUMN cover JSON NULL")
+                if "frame_mask_fits" not in columns:
+                    connection.exec_driver_sql("ALTER TABLE templates ADD COLUMN frame_mask_fits JSON NULL")
                 if schema.has_table("template_covers"):
                     connection.exec_driver_sql("""
                         UPDATE templates SET cover = (
@@ -64,14 +68,34 @@ def initialize_schema():
     return engine
 
 
-def to_template(row) -> Template:
-    """将 MySQL 的无时区 UTC 字段恢复为带时区的 API 响应。"""
+def _configuration(row) -> dict:
+    """恢复图片显示方式，旧服务端更换过图片时忽略不再匹配的设置。"""
     if not isinstance(row.configuration, dict):
         raise ValueError("模板配置必须为对象")
     if {"template_id", "name", "created_at", "updated_at"} & row.configuration.keys():
         raise ValueError("模板配置不能包含存储元数据")
+    mask = row.configuration.get("frame_mask")
+    if not row.frame_mask_fits or not isinstance(mask, dict):
+        return row.configuration
+    if not isinstance(row.frame_mask_fits, dict):
+        raise ValueError("蒙版图片显示方式必须为对象")
+    mask = mask.copy()
+    for edge in ("top", "bottom"):
+        bar = mask.get(edge)
+        saved = row.frame_mask_fits.get(edge)
+        if saved is None:
+            continue
+        if not isinstance(saved, dict) or not saved.get("imageId") or "imageFit" not in saved:
+            raise ValueError("蒙版图片显示方式缺少图片引用或模式")
+        if isinstance(bar, dict) and bar.get("imageId") == saved["imageId"]:
+            mask[edge] = {**bar, "imageFit": saved["imageFit"]}
+    return {**row.configuration, "frame_mask": mask}
+
+
+def to_template(row) -> Template:
+    """将 MySQL 的无时区 UTC 字段恢复为带时区的 API 响应。"""
     template = Template(
-        **row.configuration, template_id=row.template_id, name=row.name,
+        **_configuration(row), template_id=row.template_id, name=row.name,
         created_at=row.created_at.replace(tzinfo=UTC),
         updated_at=row.updated_at.replace(tzinfo=UTC),
     )
@@ -224,21 +248,22 @@ def save_template(data: TemplateSave, cover_source: str | None = None) -> Templa
             values = {"name": data.name, "configuration": configuration, "updated_at": now}
             existing = None
             if data.template_id:
-                existing = connection.execute(select(templates.c.configuration, templates.c.cover).where(
+                existing = connection.execute(select(templates).where(
                     templates.c.template_id == template_id,
                 ).with_for_update()).first()
                 if existing is None:
                     raise HTTPException(404, "模板不存在")
+                previous_config = _configuration(existing)
                 # 旧客户端省略新配置时保留；开关的显式 false 仍正常保存。
                 for field in ("frame_mask", "split_screen", "avatar_effects", "avatar_preview"):
-                    if field not in data.model_fields_set and field in existing.configuration:
-                        configuration[field] = existing.configuration[field]
+                    if field not in data.model_fields_set and field in previous_config:
+                        configuration[field] = previous_config[field]
                 if data.split_screen is not None and "layout" not in data.split_screen.model_fields_set:
-                    configuration["split_screen"]["layout"] = existing.configuration.get("split_screen", {}).get("layout", "split")
+                    configuration["split_screen"]["layout"] = previous_config.get("split_screen", {}).get("layout", "split")
                 # 纯色版客户端仍会发送上下栏，但不认识 gradient；仅显式开关覆盖已有渐变。
                 if data.frame_mask is not None:
                     for edge in ("top", "bottom"):
-                        old_bar = existing.configuration.get("frame_mask", {}).get(edge, {})
+                        old_bar = previous_config.get("frame_mask", {}).get(edge, {})
                         if "gradient" not in getattr(data.frame_mask, edge).model_fields_set and "gradient" in old_bar:
                             configuration["frame_mask"][edge]["gradient"] = old_bar["gradient"]
                         bar = configuration["frame_mask"][edge]
@@ -248,10 +273,17 @@ def save_template(data: TemplateSave, cover_source: str | None = None) -> Templa
                         if bar.get("imageId") and bar["imageId"] == old_bar.get("imageId") and "imageFit" in old_bar:
                             bar.setdefault("imageFit", old_bar["imageFit"])
             if cover_source is not None or (existing and any(
-                existing.configuration.get(key) != value for key, value in configuration.items() if key != "description"
+                previous_config.get(key) != value for key, value in configuration.items() if key != "description"
             )):
                 previous = (existing.cover if existing else None) or {}
                 values["cover"] = {**previous, "revision": str(uuid4()), "source": cover_source or previous.get("source", "builtin")}
+            # 先按完整配置判断是否需要重绘封面，再拆出旧版不认识的字段，同行原子写入。
+            fits = {}
+            for edge, bar in configuration.get("frame_mask", {}).items():
+                fit = bar.pop("imageFit", None)
+                if fit and bar.get("imageId"):
+                    fits[edge] = {"imageId": bar["imageId"], "imageFit": fit}
+            values["frame_mask_fits"] = fits or None
             if existing:
                 connection.execute(templates.update().where(templates.c.template_id == template_id).values(**values))
             else:

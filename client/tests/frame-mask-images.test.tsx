@@ -39,11 +39,27 @@ test("零高度选图仅允许完整显示，取消请求保留原填充", async
   expect(screen.getByRole<HTMLButtonElement>("radio", { name: "裁剪铺满" }).disabled).toBe(true);
   expect(screen.getByRole("radio", { name: "保留整图", checked: true })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "确认上传" }));
+  expect(String(fetchMock.mock.calls[0][0])).toEndWith("/template/frame-mask-images/crop");
   const init = fetchMock.mock.calls[0][1]!;
   expect(JSON.parse(String((init.body as FormData).get("crop")))).toEqual({ x: 0, y: 0, width: 1080, height: 721 });
   fireEvent.click(screen.getByRole("button", { name: "取消" }));
   expect(init.signal?.aborted).toBe(true);
   await act(async () => settle(Response.json({ imageId: first, cropped: true }, { status: 201 })));
+  expect(changed).not.toHaveBeenCalled();
+});
+
+// 老服务端对新路径返回 404 或 405，不能重试会忽略选区的旧上传地址。
+test.each([404, 405])("缺少裁剪接口时保留原图且不回退上传（%i）", async (status) => {
+  const mask = newFrameMask();
+  mask.top.imageId = first;
+  const changed = spyOn({ change: (_value: FrameMask) => {} }, "change");
+  fetchMock.mockResolvedValue(new Response(null, { status }));
+  render(<FrameMaskPanel mask={mask} onChange={changed} onClose={() => {}} onRemove={() => {}} />);
+  selectImage("上栏");
+  fireEvent.click(screen.getByRole("button", { name: "确认上传" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("请升级服务端");
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(String(fetchMock.mock.calls[0][0])).toEndWith("/template/frame-mask-images/crop");
   expect(changed).not.toHaveBeenCalled();
 });
 
@@ -55,7 +71,7 @@ test("图片上传成功才替换，保存重开并切换填充", async () => {
   let saves = 0;
   fetchMock.mockImplementation((async (url, init) => {
     const path = String(url);
-    if (path.endsWith("/frame-mask-images")) {
+    if (path.endsWith("/template/frame-mask-images/crop")) {
       expect((init?.body as FormData).get("file")).toBeInstanceOf(File);
       expect(JSON.parse(String((init?.body as FormData).get("crop")))).toEqual({ x: 0, y: 194, width: 1080, height: 353 });
       return new Promise<Response>((resolve) => { finishUpload = resolve; });
