@@ -54,6 +54,53 @@ def applied_transitions(timeline):
             for effect in clip["Effects"] if effect["Type"] == "DLTransition"]
 
 
+@pytest.mark.parametrize("middle", [3, 5])
+def test_segmented_frozen_cut_preserves_spacing_and_sequence(transition_case, middle):
+    """2 秒处片头定格，5 秒切点不应被限频，7 秒切点也应从第一个原生效果开始。"""
+    case = transition_case
+    case["request"]["compositionMode"] = "segmented"
+    case["request"]["materials"] = case["request"]["materials"][:3]
+    case.update(material_durations=[2, middle, 8 - middle], use_transition_spacing="ordered",
+                narration=[{"url": "https://media.test/voice.wav", "duration_ms": 10000}],
+                material_fills=[{"index": 0, "mode": "freeze", "source_duration": 1.999}])
+    case["segments"][0]["keyword"] = ""
+    first = next(t for t in case["template"]["tracks"] if t.get("transition_boundary") == 1)
+    built, _ = build_timeline(**case)
+    assert applied_transitions(built) == [(2 + middle, effect_catalog()[first["editor"]["transition"]].effect_id, 0.2)]
+
+
+@pytest.mark.parametrize("use_keywords", [True, False])
+@pytest.mark.parametrize("fill,ims_cut", [("loop", 2), ("freeze", 5)])
+def test_segmented_fills_preserve_mixed_transitions(transition_case, fill, ims_cut, use_keywords):
+    """跳过循环接缝或片头定格处的原生效果，片尾定格也允许 Remotion 转场。"""
+    case = transition_case
+    case["request"]["compositionMode"] = "segmented"
+    case.update(duration_ms=12000, use_keyword_transitions=use_keywords, use_transition_spacing="ordered",
+                narration=[{"url": "https://media.test/voice.wav", "duration_ms": 12000}])
+    if fill == "loop":
+        case["material_durations"] = [2, 4, 4, 2]
+        case["request"]["materials"][2] = case["request"]["materials"][1].copy()
+        case["material_fills"] = [{"index": 2, "mode": "loop"}]
+    else:
+        case["material_durations"] = [2, 3, 5, 2]
+        case["material_fills"] = [{"index": 0, "mode": "freeze", "source_duration": 1.999},
+                                  {"index": 3, "mode": "freeze", "source_duration": 1.9}]
+    case["segments"][0]["keyword"] = ""
+    sprite = published_sprite(kind=pb.SPRITE_KIND_TRANSITION_OVERLAY)
+    track = remotion_track("mixed-transition", sprite_id=sprite.sprite_id, transition_boundary=2, duration=0.6)
+    case["template"]["tracks"] = [track if t.get("transition_boundary") == 2 else t for t in case["template"]["tracks"]]
+    case["remotion_assets"] = {sprite.sprite_id: MessageToDict(sprite, preserving_proto_field_name=True)}
+    data = {key: case[key] for key in ("request", "template", "duration_ms", "material_fills")}
+    data.update(keyword_transitions=use_keywords, transition_spacing="ordered",
+                output={k: case[k] for k in ("width", "height", "fps")},
+                segmentation={"segments": case["segments"]},
+                remotion={"placements": [{**track, "editor": {}}], "assets": case["remotion_assets"]})
+    built, _ = build_timeline(**case)
+    overlay = remotion.plan(data, 120, timeline=built)
+    assert [time for time, _, _ in applied_transitions(built)] == [ims_cut]
+    assert [item["start_frame"] for item in overlay.instances] == [291]  # 10 秒切点前 0.3 秒入场。
+
+
 @pytest.mark.parametrize("anchors,expected", [([4], [2, 5]), ([5], [2, 8]), ([0], [2]),
                                              ([9], [8]), ([4, 4.5], [2, 5]), ([], [2, 5, 8])])
 def test_keyword_nearest_cuts_and_whole_video_fallback(transition_case, anchors, expected):

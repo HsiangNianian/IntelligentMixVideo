@@ -3,7 +3,7 @@
 [index.html](index.html) 是可维护的中文使用教程，配套 [print.css](print.css)
 和 [capture.ts](capture.ts) 截图步骤，输出可独立分发的 HTML 与 A4 PDF。
 **正文在每次发版前人工核对；CI 每次构建自动操作当前客户端、截图、添加编号并导出，不接入 AI。**
-本次教程适用于 **v0.9.25**，内容核对截至 **2026-12-18 的 dev `a953ca0`**。
+本次教程适用于 **v0.9.26**，内容核对截至 **2026-12-21 的 dev `6c931e8`**。
 
 ## 构建
 
@@ -113,7 +113,8 @@ SVG 作为图片加载，解码完成后再截图，不将标注字符串作为�
 | 关键词保存 | 旧资产关键词默认值的修复入口 | [字效工作区说明](../../client/src/features/remotion_templates/README.md) |
 | 字幕 | 中文语义切分、超长告警、英文意群切分 | [segmentation.py](../../server/src/server/segmentation/segmentation.py)、[服务端说明](../../server/README.md) |
 | 转场 | 随机允许重复、动态间隔、短镜头限制 | [模板转场约定](../../client/src/features/templates/AGENTS.md)、[服务端说明](../../server/README.md) |
-| 蒙版与人物 | 纯色/渐变/图片蒙版、圆形开场和三种同屏布局 | [FrameMaskPanel.tsx](../../client/src/features/templates/FrameMaskPanel.tsx)、[客户端说明](../../client/README.md) |
+| 蒙版与人物 | 图片裁剪铺满或保留整图、圆形开场和三种同屏布局 | [FrameMaskImageDialog.tsx](../../client/src/features/templates/FrameMaskImageDialog.tsx)、[客户端说明](../../client/README.md) |
+| 端侧叠加 | 本机渲染透明 WebM、下载、上传后填写公网直链并提交合成 | [ClientOverlayWorkspace.tsx](../../client/src/features/client_overlay/ClientOverlayWorkspace.tsx) |
 | 设置 | 以实际实现为准，保留保存成功后关闭的说明 | [PluginSettings.tsx](../../client/src/features/settings/PluginSettings.tsx) |
 | 操练场 | 三种内容样本、模板选择、重试提交和进度查询 | [PlaygroundWorkspace.tsx](../../client/src/features/video_composition/PlaygroundWorkspace.tsx) |
 

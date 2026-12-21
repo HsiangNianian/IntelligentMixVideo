@@ -74,14 +74,20 @@ def sources(upstreams, monkeypatch):
     return video_lengths
 
 
-@pytest.mark.parametrize("animated", [False, True])
-def test_segmented_composition(upstreams, sources, client, body, animated, monkeypatch, composition_case):
-    """启用匹配服务时两种包装均跳过匹配，各组跟随配音毫秒边界，终态可查询并回调。"""
+@pytest.fixture
+def transition_template(composition_case):
+    """在共享样例上启用原生转场，验证 TC 保留普通切点并避开定格。"""
     template = composition_case["template"]
     transition = "transition/normal/simplezoom"
     template["tracks"].append(template_track("transition", transition=transition))
     template["effect_ids"].append(transition)
-    saved = save_template(TemplateSave.model_validate({k: template[k] for k in ("template_id", "name", "tracks", "effect_ids")}))
+    return save_template(TemplateSave.model_validate({k: template[k] for k in ("template_id", "name", "tracks", "effect_ids")}))
+
+
+@pytest.mark.parametrize("animated", [False, True])
+def test_segmented_composition(upstreams, sources, client, body, animated, monkeypatch, transition_template):
+    """启用匹配服务时两种包装均跳过匹配，各组跟随配音毫秒边界，终态可查询并回调。"""
+    saved = transition_template
     if animated:
         body["materialEditType"] = 4
         body["openingCopy"], body["endingCopy"] = "大家好", "再见"
@@ -259,49 +265,105 @@ async def test_narration_duration_fallback(monkeypatch, stream, count, expected)
         assert await segmented.audio_duration_ms(URL + "voice.mka", 5) == expected
 
 
-def test_segmented_frame_rounding_without_callback(upstreams, sources, client, body, monkeypatch):
-    """无需匹配配置或回调也能查询成片，头部少一毫秒时音画共同调整，组内缺口使用本组备用。"""
+@pytest.mark.parametrize("mode", [3, 4])
+def test_segmented_freeze_keeps_narration_without_callback(upstreams, sources, client, body, monkeypatch, mode, transition_template):
+    """片头、片尾和中段 99 毫秒缺口均定格，不读备用、不裁配音，也不与 IMS 转场冲突。"""
     monkeypatch.delenv("SEGMENT_MATCH_BASE_URL")
     del body["callbackUrl"]
-    sources["start.mp4"] = 1.122
-    sources["blue.mp4"] = 1.913
+    body["materialEditType"] = mode
+    sources.update({"start.mp4": 1.122, "blue.mp4": 1.913, "end.mp4": 1.37})
+    del sources["extra.mp4"]
     response = client.post(BASE + "/segmented", json=body)
     assert response.status_code == 200
     task_id = response.json()["data"]
     assert finished(client, task_id)["status"] == "succeeded"
     saved = store.get(task_id)["data"]
     assert not saved["request"].get("callbackUrl") and not upstreams["notifications"]
-    timeline = saved["timeline"]
+    timeline = json.loads(upstreams["submits"][0]["timeline"])
     clips = timeline["VideoTracks"][0]["VideoTrackClips"]
     voices = timeline["AudioTracks"][0]["AudioTrackClips"]
-    assert clips[0]["TimelineOut"] == voices[0]["TimelineOut"] == voices[1]["TimelineIn"] == 1.122
-    assert clips[3]["MediaURL"] == URL + "extra.mp4" and clips[3]["Out"] == pytest.approx(0.099)
-    assert clips[3]["TimelineOut"] == voices[2]["TimelineOut"] == clips[4]["TimelineIn"]
+    assert len(clips) == len(voices) == 4
+    assert [c["TimelineOut"] for c in clips] == [v["TimelineOut"] for v in voices] == [1.123, 3.464, 5.476, 6.976]
+    for index, source, gap in [(0, 1.122, 0.001), (2, 1.913, 0.099), (3, 1.37, 0.13)]:
+        assert clips[index]["Out"] == source
+        assert {"Type": "FreezeFrame", "Duration": gap} in clips[index]["Effects"]
+    assert not any(e["Type"] == "DLTransition" for c in clips for e in c["Effects"])
 
 
-@pytest.mark.parametrize("failure", ["coverage", "audio", "ending"])
+@pytest.mark.parametrize("mode", [3, 4])
+def test_segmented_slow_and_loop(upstreams, sources, client, body, mode):
+    """缺一秒只慢放末条，超过一秒从本组最后一条的零点反复取用，最后一次精确裁短。"""
+    body["materialEditType"] = mode
+    sources.update({"red.mp4?token=a%2Fb": 1.341, "blue.mp4": 0.5, "extra.mp4": 0.4})
+    body["subdivisions"][0]["materials"].pop()
+    response = client.post(BASE + "/segmented", json=body)
+    assert response.status_code == 200
+    assert finished(client, response.json()["data"])["status"] == "succeeded"
+    timeline = json.loads(upstreams["submits"][0]["timeline"])
+    clips = timeline["VideoTracks"][0]["VideoTrackClips"]
+    assert clips[1]["Out"] == 1.341
+    assert clips[1]["Speed"] == pytest.approx(1.341 / 2.341)
+    assert [c["MediaURL"].removeprefix(URL) for c in clips[2:]] == ["blue.mp4"] + ["extra.mp4"] * 4 + ["end.mp4"]
+    assert [c["Out"] for c in clips[3:-1]] == pytest.approx([0.4, 0.4, 0.4, 0.312])
+    assert all(c["In"] == 0 and {"Type": "Volume", "Gain": 0} in c["Effects"] for c in clips)
+    assert all(a["TimelineOut"] == b["TimelineIn"] for a, b in zip(clips, clips[1:]))
+    assert clips[-1]["TimelineIn"] == timeline["AudioTracks"][0]["AudioTrackClips"][-1]["TimelineIn"] == 5.476
+
+
+@pytest.mark.parametrize("mode", [3, 4])
+def test_segmented_minimum_speed(upstreams, sources, client, body, mode):
+    """两组末镜均为 80 毫秒，补到 800 毫秒用 0.1 倍速，补到 801 毫秒才定格。"""
+    body["materialEditType"] = mode
+    sources.update({"red.mp4?token=a%2Fb": 1.541, "unused.mp4": 0.08, "blue.mp4": 1.211, "extra.mp4": 0.08})
+    response = client.post(BASE + "/segmented", json=body)
+    assert response.status_code == 200
+    assert finished(client, response.json()["data"])["status"] == "succeeded"
+    timeline = json.loads(upstreams["submits"][0]["timeline"])
+    clips = timeline["VideoTracks"][0]["VideoTrackClips"]
+    assert clips[2]["Out"] == clips[4]["Out"] == 0.08
+    assert clips[2]["Speed"] == 0.1
+    assert {"Type": "FreezeFrame", "Duration": 0.721} in clips[4]["Effects"]
+    assert [clips[i]["TimelineOut"] for i in (2, 4)] == [3.464, 5.476]
+
+
+@pytest.mark.parametrize("source,expected", [(2.141, "freeze"), (2.140, "slow"), (1.340, "loop")])
+@pytest.mark.anyio
+async def test_segmented_fill_thresholds(sources, body, source, expected):
+    """逐毫秒验证 200 毫秒定格、201 毫秒慢放、1001 毫秒循环，头尾长缺口一律定格。"""
+    sources.update({"red.mp4?token=a%2Fb": source, "end.mp4": 0.25})
+    body["subdivisions"][0]["materials"].pop()
+    _, prepared = segmented.SegmentedRequest.model_validate(body).snapshot()
+    plan = await segmented.plan_groups(prepared["segmented"]["groups"], 5, 30)
+    fills = plan["material_fills"]
+    assert [item["mode"] for item in fills] == [expected, "freeze"]
+    assert sum(plan["material_durations"][:fills[1]["index"]]) == pytest.approx(5.476)
+    assert plan["material_durations"][-1] == 1.5
+
+
+@pytest.mark.anyio
+async def test_segmented_still_and_bounded_loop(sources, body, monkeypatch):
+    """图片可直接延长。极短备用视频达到循环预算后定格，避免镜头数无界增长。"""
+    body["subdivisions"][0]["materials"] = [{"type": "image", "materialUrl": URL + "one.jpg", "duration": 0.5}]
+    sources.update({"blue.mp4": 0.5, "extra.mp4": 0.1})
+    monkeypatch.setattr(segmented, "MAX_LOOP_CLIPS", 2)
+    _, prepared = segmented.SegmentedRequest.model_validate(body).snapshot()
+    plan = await segmented.plan_groups(prepared["segmented"]["groups"], 5, 30)
+    assert plan["material_durations"] == [1.123, 2.341, 0.5, 0.1, 0.1, 1.312, 1.5]
+    assert plan["material_fills"][-1] == {"index": 5, "source_duration": 0.1, "mode": "freeze"}
+
+
+@pytest.mark.parametrize("failure", ["video", "audio"])
 def test_segmented_bad_media_stops_before_render(upstreams, sources, client, body, failure, monkeypatch):
-    """组内不足不能借下一组，片尾恰好短一帧不能截掉口播，缺音轨不能用标注秒数替代。"""
-    if failure == "coverage":
-        sources["red.mp4?token=a%2Fb"] = 1
-        body["subdivisions"][0]["materials"].pop()
-    elif failure == "ending":
-        sources["end.mp4"] = 44 / 30  # 1.5 秒配音对应 45 帧。
+    """不能用定格或循环掩盖不可用的媒体，错误仍通过查询和通知返回。"""
+    if failure == "video":
+        sources["red.mp4?token=a%2Fb"] = 0
     else:
         monkeypatch.setattr(media, "public_probe_json", AsyncMock(return_value={"streams": [], "format": {"duration": 5}}))
     response = client.post(BASE + "/segmented", json=body)
     assert response.status_code == 200
     result = finished(client, response.json()["data"])
     assert result["status"] == "failed"
-    if failure == "coverage":
-        assert result["error"]["code"] == "materials_duration_insufficient"
-        assert "第 1 组" in result["error"]["message"]
-        assert upstreams["audio_probes"] == [body["openAudio"], body["audioUrl"]]
-    elif failure == "ending":
-        assert result["error"]["code"] == "materials_duration_insufficient"
-        assert "片尾" in result["error"]["message"]
-    else:
-        assert result["error"]["code"] == "audio_probe_failed"
+    assert result["error"]["code"] == ("material_probe_failed" if failure == "video" else "audio_probe_failed")
     assert not upstreams["submits"] and upstreams["notification_entered"].wait(5)
     assert upstreams["notifications"][0]["body"]["status"] == "failed"
 
@@ -444,6 +506,7 @@ async def test_resume_segmented_plan(upstreams, sources, composition_runtime, bo
     """恢复不再探测媒体，空头尾仍有音画，两个无标点英文分组各自按配音时长显示。"""
     store.initialize_schema()
     del body["copy"]
+    sources["end.mp4"] = 1.37
     body["subdivisions"][0]["subdivisionCopy"] = "choose red"
     body["subdivisions"][1]["subdivisionCopy"] = "or blue"
     request, prepared = segmented.SegmentedRequest.model_validate(body).snapshot()
@@ -456,6 +519,8 @@ async def test_resume_segmented_plan(upstreams, sources, composition_runtime, bo
     await composition_runtime._execute(store.get(record["task_id"]))
     saved = store.get(record["task_id"])
     assert saved["status"] == "succeeded", saved["data"].get("error")
+    ending = saved["data"]["timeline"]["VideoTracks"][0]["VideoTrackClips"][-1]
+    assert ending["Out"] == 1.37 and {"Type": "FreezeFrame", "Duration": 0.13} in ending["Effects"]
     captions = saved["data"]["timeline"]["SubtitleTracks"][1]["SubtitleTrackClips"]
     assert [c["Content"] for c in captions] == ["choose red", "or blue"]
     assert [(c["TimelineIn"], c["TimelineOut"]) for c in captions] == [(34 / 30, 104 / 30), (104 / 30, 164 / 30)]

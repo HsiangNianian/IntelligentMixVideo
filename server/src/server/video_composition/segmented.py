@@ -17,6 +17,11 @@ from .schema import APIModel, CompositionRequest
 from .settings import SegmentedSettings
 
 
+# 收尾定格可以避免闪切。限制单个任务额外展开的镜头数，防止极短视频放大成无界的时间线。
+MAX_FREEZE_GAP_US = 200_000
+MAX_LOOP_CLIPS = 500
+
+
 class GroupMaterial(APIModel):
     """组内按序取用的素材。视频使用实际流时长，图片可显式指定秒数。"""
 
@@ -143,11 +148,13 @@ async def audio_duration_ms(url: str, timeout: float) -> int:
 
 
 async def plan_groups(groups: list[dict], timeout: float, fps: int) -> dict:
-    """配音确定整毫秒组界，组内累计后再取微秒切点，避免逐镜截断。相同视频只探测一次。"""
-    materials, durations, narration = [], [], []
+    """配音固定每组毫秒边界，镜头累计到微秒。补时只动本组末条，源出点与成片时长分开保存。"""
+    materials, durations_us, narration, fills = [], [], [], []
     video_seconds = {}
+    loop_budget = MAX_LOOP_CLIPS
     for index, group in enumerate(groups):
         target_ms = await audio_duration_ms(group["audio"], timeout)
+        target_us = target_ms * 1000
         elapsed = 0.0
         cursor_us = 0
         for item in group["materials"]:
@@ -160,18 +167,38 @@ async def plan_groups(groups: list[dict], timeout: float, fps: int) -> dict:
                 seconds = video_seconds[url]
             if seconds < 0.001:
                 raise CompositionError("material_probe_failed", "分段画面不足一毫秒", "assembling")
-            # 片头和片尾各只有一条视频。先按实际缺口判断一帧容差，再将音画一起裁到整毫秒。
-            if index in (0, len(groups) - 1) and 0 < round((target_ms / 1000 - seconds) * fps, 8) < 1:
-                target_ms = floor(seconds * 1000 + 1e-7)
             elapsed += seconds
             end_us = round(min(elapsed, target_ms / 1000) * 1_000_000)
             materials.append({"fileUrl": url, "type": item["type"]})
-            durations.append((end_us - cursor_us) / 1_000_000)
+            durations_us.append(end_us - cursor_us)
             cursor_us = end_us
-            if cursor_us == target_ms * 1000:
+            # 先判断缺口，再决定是否探测下一条，避免只用几帧备用画面。
+            if target_us - cursor_us <= MAX_FREEZE_GAP_US:
                 break
-        if cursor_us < target_ms * 1000:
-            label = "片头" if index == 0 else "片尾" if index == len(groups) - 1 else f"中段第 {index} 组"
-            raise CompositionError("materials_duration_insufficient", f"{label}画面不足以覆盖配音", "assembling")
+
+        gap_us = target_us - cursor_us
+        avatar = index in (0, len(groups) - 1)
+        # 按首次缺口定策略。头尾口型保持原速，循环后的余量也不再改成慢放。
+        slow = not avatar and MAX_FREEZE_GAP_US < gap_us <= 1_000_000
+        # 只重复本组最后的视频，保留累计舍入精度。不足一帧的源无法有效循环。
+        if not avatar and gap_us > 1_000_000 and item["type"] == "video" and seconds * fps >= 1:
+            while gap_us > MAX_FREEZE_GAP_US and loop_budget:
+                elapsed += seconds
+                end_us = round(min(elapsed, target_ms / 1000) * 1_000_000)
+                fills.append({"index": len(materials), "mode": "loop"})
+                materials.append(materials[-1])
+                durations_us.append(end_us - cursor_us)
+                cursor_us = end_us
+                gap_us = target_us - cursor_us
+                loop_budget -= 1
+
+        if gap_us:
+            # 用整数微秒判断 IMS 的 0.1 倍速下限，避免浮点误差把恰好十倍的时长判为定格。
+            source_us = durations_us[-1]
+            durations_us[-1] += gap_us
+            if item["type"] == "video":
+                mode = "slow" if slow and source_us * 10 >= durations_us[-1] else "freeze"
+                fills.append({"index": len(materials) - 1, "mode": mode, "source_duration": source_us / 1_000_000})
         narration.append({"url": group["audio"], "duration_ms": target_ms})
-    return {"materials": materials, "material_durations": durations, "narration": narration}
+    return {"materials": materials, "material_durations": [us / 1_000_000 for us in durations_us],
+            "narration": narration, "material_fills": fills}

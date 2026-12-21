@@ -118,14 +118,16 @@ def active_placements(data: dict) -> list[dict]:
 
 
 async def require_environment(data: dict) -> None:
-    """快照里有会实际渲染的摆放时，在付费 ASR／切片前确认隔离渲染环境；没有可显示内容时不要求。"""
+    """快照里有会实际渲染的摆放时，在付费 ASR／切片前确认隔离渲染环境；客户端已提供透明叠加或无可见内容时不要求。"""
+    request = CompositionRequest.from_snapshot(data["request"])
+    if request.overlay_url:
+        return
     saved = data.get("remotion") or {}
     placements = active_placements(data)
     if data.get("template", {}).get("transition_enabled") is False:
         placements = [item for item in placements if item.get("transition_boundary") is None]
     if not placements:
         return
-    request = CompositionRequest.from_snapshot(data["request"])
     try:
         targets = {placement_target(placement, ParseDict(saved["assets"][placement["sprite_id"]], pb.PublishedSprite()))
                    for placement in placements}
@@ -187,7 +189,7 @@ def plan(data: dict, max_seconds: float, *, timeline: dict | None = None, transi
                       if not (item.get("language") == "en" and item.get("text_target") in bilingual_targets)]
     if template.get("transition_enabled") is False:
         placements = [item for item in placements if item.get("transition_boundary") is None]
-    use_keywords = data.get("keyword_transitions", False)
+    use_keywords = data.get("keyword_transitions", False) or bool(data.get("material_fills"))
     if (use_keywords or template.get("transition_mode") is not None) and any(item.get("transition_boundary") is not None for item in placements):
         if timeline is None:
             raise ContentError("Remotion 转场缺少最终素材时间线")
@@ -196,7 +198,8 @@ def plan(data: dict, max_seconds: float, *, timeline: dict | None = None, transi
                                        standard=request.composition_mode == "standard", fps=fps,
                                        seed=transition_seed, assets=saved["assets"],
                                        duration=duration if data.get("transition_spacing", False) else None,
-                                       ordered=data.get("transition_spacing") == "ordered") \
+                                       ordered=data.get("transition_spacing") == "ordered",
+                                       material_fills=data.get("material_fills")) \
             if use_keywords else select_transitions(template["tracks"], len(clips) - 1, template["transition_mode"], transition_seed)
         expanded = []
         for placement in placements:

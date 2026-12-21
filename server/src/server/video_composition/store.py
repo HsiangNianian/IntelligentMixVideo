@@ -27,14 +27,18 @@ tasks = Table(
 )
 
 
-# 旧版调度器按四种固定状态领取任务和通知。仅在数据库中区分分段模式，避免混部时被旧版领取。
-ACTIVE_STATUSES = ("queued", "processing", "seg_queued", "seg_processing")
-FINISHED_STATUSES = ("succeeded", "failed", "seg_succeeded", "seg_failed")
+# 旧版调度器按四种固定状态领取任务和通知。仅在数据库中区分分段和客户端叠加任务，避免混部时被旧版领取。
+ACTIVE_STATUSES = ("queued", "processing", "seg_queued", "seg_processing", "ovl_queued", "ovl_processing")
+FINISHED_STATUSES = ("succeeded", "failed", "seg_succeeded", "seg_failed", "ovl_succeeded", "ovl_failed")
 
 
 def _stored_status(status: str, data: dict) -> str:
-    """写入分段专用状态，业务对象、日志和查询始终沿用公共状态。"""
-    return f"seg_{status}" if "segmented" in data else status
+    """写入分段或客户端叠加专用状态，业务对象、日志和查询始终沿用公共状态。"""
+    if "segmented" in data:
+        return f"seg_{status}"
+    if (data.get("request") or {}).get("overlayUrl"):
+        return f"ovl_{status}"
+    return status
 
 
 def finished_tasks() -> set[str]:
@@ -63,7 +67,7 @@ def initialize_schema() -> None:
 def _record(row) -> dict:
     """将数据库无时区北京时间恢复为 API 可序列化的带时区时间。"""
     result = dict(row._mapping)
-    result["status"] = result["status"].removeprefix("seg_")
+    result["status"] = result["status"].removeprefix("seg_").removeprefix("ovl_")
     for name in ("created_at", "updated_at"):
         result[name] = result[name].replace(tzinfo=BEIJING)
     return result

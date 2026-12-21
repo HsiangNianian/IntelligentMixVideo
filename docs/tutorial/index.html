@@ -1,11 +1,11 @@
 <!doctype html>
-<!-- Release-maintained prose reviewed against dev a953ca0. capture.ts captures the figures and build-tutorial.mjs embeds them and validates pagination. -->
+<!-- Release-maintained prose reviewed against dev 6c931e8. capture.ts captures the figures and build-tutorial.mjs embeds them and validates pagination. -->
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="reviewed-commit" content="a953ca0cd21e2309316095b9175cf725f8765cd8">
-<meta name="reviewed-date" content="2026-12-18">
+<meta name="reviewed-commit" content="6c931e8c387b65594b4ba2b4a0700ec2cc825aad">
+<meta name="reviewed-date" content="2026-12-21">
 <title>IntelligentMixVideo 使用教程</title>
 <link rel="stylesheet" href="print.css">
 </head>
@@ -15,7 +15,7 @@
 <h1>手把手做出你的<br>第一个混剪模板</h1>
 <p class="lead">模板就是一套「视频包装」：标题用什么字效、字幕放在哪、是否显示中英双语、镜头如何转场。做好一次，之后出片时就可以反复套用。</p>
 <p class="lead">从连接客户端开始，完成模板、保存 AI 资产，再到操练场生成一条成片，检查实际效果。</p>
-<p><strong>适用于 v0.9.25</strong><br>请使用配套版本的客户端与服务端。</p>
+<p><strong>适用于 v0.9.26</strong><br>请使用配套版本的客户端与服务端。</p>
 <div class="cards">
 <a class="card" href="#new-template"><strong>我要做模板</strong>花字、字体、关键词、时间和转场，从第 3 章开始。</a>
 <a class="card" href="#bilingual-title"><strong>我要做海外视频</strong>先看 3.6 中英双语，再看 6.5 双语 AI 字效。</a>
@@ -23,7 +23,7 @@
 <a class="card" href="#faq"><strong>我遇到了问题</strong>连接、保存、预览与合成问题，见第 8 章。</a>
 </div>
 <div class="note">第一次做模板，先用内置视频调好标题和字幕。保存后到操练场选一个样本，检查成片里的字幕、转场和画面布局。</div>
-<p class="source">内容核对　2026-12-18 · dev a953ca0<br>文档构建　{{BUILD_COMMIT}}</p>
+<p class="source">内容核对　2026-12-21 · dev 6c931e8<br>文档构建　{{BUILD_COMMIT}}</p>
 </section>
 
 <section class="page" id="contents">
@@ -53,14 +53,15 @@
 <section class="page" id="home">
 <h2>01　认识界面</h2>
 <p>打开客户端后，首先看到「主页」。这里可以新建模板，也能找到连接同一服务的团队成员保存过的模板。</p>
-<figure><img src="images/home.png" alt="当前主页，左侧有主页、模板编辑、AI 字效、字体库和操练场"><figcaption>当前界面：主页与五个导航入口，模板为演示数据。</figcaption></figure>
+<figure><img src="images/home.png" alt="主页左侧列出主页、模板编辑、AI 字效、字体库、操练场和端侧叠加"><figcaption>主页左侧有六个导航入口，图中模板为演示数据。</figcaption></figure>
 <ol>
-<li>从<strong>左侧导航</strong>进入模板编辑、AI 字效、字体库或操练场。工作区里点左上角的小房子「返回主页」，就能切换到另一个工作区。</li>
+<li>从<strong>左侧导航</strong>进入工作区。点左上角的小房子「返回主页」，就能切换到另一个工作区。</li>
 <li>在<strong>开始创作</strong>下点「新建云端模板」创建模板，或点「AI 生成字效」进入对话。</li>
 <li>在<strong>我的模板</strong>里按名称搜索，点封面继续编辑。要看同事刚保存的模板，点搜索框右侧的刷新按钮。</li>
 <li>点右上角的齿轮打开<strong>设置</strong>，填写服务地址、查看版本和更新。切换深浅主题的按钮在主页左下角。</li>
 </ol>
-<div class="note">模板和 AI 资产由团队共用；字效聊天记录保存在当前电脑。切换页面会保留编辑状态，退出客户端前仍需主动保存。</div>
+<p>要在本机渲染字效，进入「端侧叠加」，选云端模板、填写文案，用默认的 VP9 格式渲染并下载透明 WebM。自行上传后，填入叠加视频和底片素材的公网直链，点「提交云端 IMS 叠加」。</p>
+<div class="note">模板和 AI 资产由团队共用，字效聊天记录保存在当前电脑。退出客户端前请主动保存。</div>
 </section>
 
 <section class="page" id="setup">
@@ -264,7 +265,7 @@
 <li>左栏切换「蒙版」，点「上下蒙版」。</li>
 <li>分别启用上栏、下栏，并设置高度；每栏最多占画布高度的一半。</li>
 <li>填充选择「颜色」「渐变」或「图片」。渐变可调起止颜色、方向与范围；图片支持 PNG、JPEG、WebP。</li>
-<li>图片会先裁成 9:16，再拉伸至栏高，透明区域会透出视频。上传后检查取景，待图片就绪再点「保存模板」。</li>
+<li>选图后，选「裁剪铺满」可拖动选框、调节缩放。选「保留整图」会等比显示整张图片，留白处透出视频。检查预览后点「确认上传」，图片就绪后再点「保存模板」。</li>
 </ol>
 <p>图片加载失败时在预览区点「重试蒙版」，视频仍可播放。关闭两栏会保留参数。「移除当前画面对象」会删除蒙版配置，右上角的「×」只关闭设置。</p>
 </section>

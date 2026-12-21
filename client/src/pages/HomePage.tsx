@@ -1,5 +1,5 @@
 /** 正式客户端工作室：导航切换时保留编辑草稿、播放器和会话订阅。 */
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { recovery, restored } from "@/features/updates/recovery";
 import { UpdateLifecycle } from "@/features/updates/ClientUpdate";
 import { Tooltip } from "radix-ui";
@@ -13,9 +13,16 @@ import { FontLibrary } from "@/features/fonts/FontLibrary";
 import { PlaygroundWorkspace } from "@/features/video_composition/PlaygroundWorkspace";
 import { APP_VERSION } from "@/lib/version";
 
+/** 端侧透明叠加工作区依赖 Remotion 与 WebCodecs 打包器，按需分包加载以避免增大首屏主包体积。 */
+const ClientOverlayWorkspace = lazy(() =>
+  import("@/features/client_overlay/ClientOverlayWorkspace").then((module) => ({
+    default: module.ClientOverlayWorkspace,
+  })),
+);
+
 /** 保留主页列表和工作区草稿，模板成功保存后才更新列表版本。 */
 export default function HomePage({ logoHidden = false }: { logoHidden?: boolean }) {
-  const [page, setPage] = useState<Page>(() => restored.workspace === "library" ? "editor" : restored.workspace === "remotion" ? "effects" : restored.workspace === "fonts" ? "fonts" : restored.workspace === "playground" ? "playground" : "home");
+  const [page, setPage] = useState<Page>(() => restored.workspace === "library" ? "editor" : restored.workspace === "remotion" ? "effects" : restored.workspace === "fonts" ? "fonts" : restored.workspace === "playground" ? "playground" : restored.workspace === "overlay" ? "overlay" : "home");
   const [opened, setOpened] = useState({ home: page === "home", editor: !!restored.template || restored.workspace === "library", effects: !!restored.remotionWork || restored.workspace === "remotion" });
   const [selection, setSelection] = useState<TemplateSelection | null>(restored.template ?? null);
   const [deletedTemplate, setDeletedTemplate] = useState<TemplateSelection | null>(null);
@@ -24,11 +31,13 @@ export default function HomePage({ logoHidden = false }: { logoHidden?: boolean 
   const [review, setReview] = useState<{ panel?: string }>();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [playgroundOpened, setPlaygroundOpened] = useState(restored.workspace === "playground");
+  const [overlayOpened, setOverlayOpened] = useState(restored.workspace === "overlay");
   // 沿用已发布更新快照的工作区标识，重启后恢复模板与会话位置。
   useEffect(() => { recovery.workspace = page === "editor" ? "library" : page === "effects" ? "remotion" : page; }, [page]);
   function navigate(next: Page) {
     if (next === "home" || next === "editor" || next === "effects") setOpened((value) => ({ ...value, [next]: true }));
     if (next === "playground") setPlaygroundOpened(true);
+    if (next === "overlay") setOverlayOpened(true);
     setPage(next);
   }
   return <Tooltip.Provider delayDuration={350}>
@@ -41,6 +50,13 @@ export default function HomePage({ logoHidden = false }: { logoHidden?: boolean 
           <div data-update-workspace="editor" hidden={page !== "editor"} className="h-full">{opened.editor && <TemplateWorkspace selection={selection} deletedTemplate={deletedTemplate} onHome={() => navigate("home")} onOpenRemotion={() => navigate("effects")} onEditingState={setEditing} onSaved={() => setTemplateRevision((value) => value + 1)} active={page === "editor" && !settingsOpen} />}</div>
           <div data-update-workspace="effects" hidden={page !== "effects"} className="h-full">{opened.effects && <RemotionWorkspace review={review} />}</div>
           <div hidden={page !== "playground"} className="h-full">{playgroundOpened && <PlaygroundWorkspace active={page === "playground"} />}</div>
+          <div hidden={page !== "overlay"} className="h-full">
+            {overlayOpened && (
+              <Suspense fallback={<div className="p-6 text-xs text-fg-muted">正在加载端侧叠加工作区…</div>}>
+                <ClientOverlayWorkspace />
+              </Suspense>
+            )}
+          </div>
           {page === "fonts" && <FontLibrary />}
         </main>
       </div>
