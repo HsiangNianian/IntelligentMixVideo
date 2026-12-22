@@ -12,10 +12,10 @@ from server.remotion_templates.agent import Layer
 from server.remotion_templates.context import AssistantMessage
 from server.remotion_templates.planning import PlanAction, default_plan
 from server.remotion_templates.provider import ExecutionFailure
-from server.remotion_templates.tools.contracts import EffectProblem
+from server.remotion_templates.tools.contracts import CheckResult, EffectProblem
 from server.remotion_templates.tools.registry import ToolFault
 from server.remotion_templates.tools.workspace import CODE, MANIFEST, starter_files
-from .test_remotion_free_effects import ScriptEnd, call, free_run, needs_bundler, report
+from .test_remotion_free_effects import ScriptEnd, call, free_run, needs_bundler, passing_report, report
 
 
 def delegate():
@@ -296,15 +296,66 @@ def test_different_validation_problems_and_passing_gate_allow_recovery(monkeypat
     harness.settings.enforce_no_progress = True
     harness.settings.max_no_progress_turns = 2
     measurements = iter([(1, 32), (2, 32), None, (1, 36), None])
+    gate = run.session._gate
 
     async def transient(draft, notes, capture=None):
         """按顺序模拟不同物理行的跳动和通过的门禁。"""
         measurement = next(measurements)
         if measurement is None:
-            return [], draft
+            return await gate(draft, notes, capture)
         line, distance = measurement
         return [EffectProblem(check="text_fit", message=f"line {line} jumps {distance}px between frames 73 and 74.")], None
 
     monkeypatch.setattr(run.session, "_gate", transient)
     result = asyncio.run(run.plan_execute())
     assert harness.published == [result["published"]]
+
+
+@needs_bundler
+def test_skipped_render_stages_do_not_count_as_repeated_failures(monkeypatch, tmp_path):
+    """默认挂载两次因不同原因失败，未执行的后续阶段不能阻止第三轮修复并保存。"""
+    run, harness, _ = free_run(monkeypatch, tmp_path, [
+        delegate(), call("check", "validate_check", {}), call("save", "effect_save", {}),
+        call("fixed", "effect_save", {}), report("done"),
+    ])
+    harness.settings.enforce_no_progress = True
+    harness.settings.max_no_progress_turns = 2
+    render = run.session.validate_render
+    errors = iter(["missing colors", "missing sizes"])
+
+    async def mounting(request, **options):
+        """重现 worker 在默认挂载失败后附加相同 not_run 回执的行为。"""
+        error = next(errors, None)
+        if error is None:
+            return await render(request, **options)
+        return passing_report().model_copy(update={"passed": False, "checks": [
+            CheckResult(name="default_render", status="failed", message=error),
+            CheckResult(name="configured_render", status="not_run", message="Default render failed."),
+        ]})
+
+    monkeypatch.setattr(run.session, "validate_render", mounting)
+    result = asyncio.run(run.plan_execute())
+    assert harness.published == [result["published"]]
+
+
+@needs_bundler
+def test_recurring_contract_failure_survives_another_probe_being_fixed(monkeypatch, tmp_path):
+    """关键词和字号首轮同时出错，修好字号后仍应累计关键词失败并在第二轮停止。"""
+    run, harness, _ = free_run(monkeypatch, tmp_path, [
+        delegate(), call("check", "validate_check", {}), call("save", "effect_save", {}),
+    ])
+    harness.settings.enforce_no_progress = True
+    harness.settings.max_no_progress_turns = 2
+    messages = iter(["missing keyword\nfixed font size", "missing keyword"])
+
+    async def failing_contract(request, **options):
+        """一个 effect_contract 检查按行列出所有未通过的探针。"""
+        return passing_report().model_copy(update={"passed": False, "checks": [
+            CheckResult(name="effect_contract", status="failed", message=next(messages)),
+        ]})
+
+    monkeypatch.setattr(run.session, "validate_render", failing_contract)
+    with pytest.raises(ExecutionFailure) as stopped:
+        asyncio.run(run.plan_execute())
+    assert stopped.value.code == "no_progress" and harness.roles.count("executor") == 2
+    assert "missing keyword" in run.round_calls[-1]["detail"] and not harness.published

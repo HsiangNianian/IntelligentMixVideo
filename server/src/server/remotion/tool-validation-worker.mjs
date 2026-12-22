@@ -1297,8 +1297,9 @@ async function effectContractCheck(page) {
     await page.evaluate((values) => window.__imvTool.setParameters(values), request.parameters ?? {});
     await page.evaluate(() => window.__imvTool.setFrame(0));
   }
+  // The save gate reads one problem per line. A component exception can itself contain line breaks.
   return problems.length
-    ? { name: "effect_contract", status: "failed", message: problems.join("\n").slice(0, 6000) }
+    ? { name: "effect_contract", status: "failed", message: problems.map((problem) => problem.replace(/[\r\n]+/g, " ")).join("\n").slice(0, 6000) }
     : { name: "effect_contract", status: "passed", ...(unobserved.length ? { message: (
       `Parameter sampling found no visible difference between the endpoints of: ${unobserved.join(", ")}. `
       + "This is advisory: identical endpoints or limited samples do not prove a control unused. The effect can be saved for user review; do not remove controls or retry solely because of this note."
