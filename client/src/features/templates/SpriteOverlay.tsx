@@ -8,7 +8,7 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type Ref } from "react";
 import { apiBase } from "@/lib/api-base";
 import { HOST_FONTS, sendPreviewFonts } from "@/features/sprites/previewFonts";
-import type { SpriteClip } from "./timeline";
+import { spriteTransformAt, type SpriteClip } from "./timeline";
 import { debugLog, diagnosticsEnabled, oneLine } from "@/lib/diagnostics";
 
 /** 父预览仅推送当前时间；播放、暂停、拖动都以同一时间驱动，不会产生时钟漂移。 */
@@ -90,7 +90,7 @@ export function SpriteOverlay({ ref, clips, stageAspect, initialTime, selectedId
     const frame = frames.current.get(clip.id);
     if (!frame || !hosts.current.has(clip.id)) return;
     const values = clip.values ?? {};
-    const transform = (clip.opening && time.current < clip.opening.end ? clip.opening.transform : clip.transform) ?? {};
+    const transform = spriteTransformAt(clip, time.current);
     const key = JSON.stringify([values, transform]);
     if (sent.current.get(clip.id) === key) return;
     sent.current.set(clip.id, key);

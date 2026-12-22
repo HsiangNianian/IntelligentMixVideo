@@ -79,7 +79,7 @@ function groupTransitionRows(rows: (Omit<TimelineRow, "actions"> & { actions: Pr
   return result.sort((a, b) => layer(a) - layer(b));
 }
 
-/** 时间轴上的 AI 资产片段：固定长度，按所占对象放进对应的行。 */
+/** 时间轴上的 AI 资产片段：独立气泡可编辑时段，其余片段按所占对象放进对应的行。 */
 export interface SpriteClip {
   id: string;
   spriteId: string;
@@ -106,6 +106,11 @@ export interface SpriteClip {
   canvas?: { width: number; height: number; box: ContentBox; movable: boolean };
   /** 双语字效（双语字幕）：它同时显示中英两种语言，所作用对象的英文文字也不交给 IMS。 */
   bilingual?: boolean;
+}
+
+/** 同屏字幕在开场内沿用原位置，转换为气泡时取与播放器当前帧一致的摆放。 */
+export function spriteTransformAt(clip: SpriteClip, time: number): ClipTransform {
+  return (clip.opening && time < clip.opening.end ? clip.opening.transform : clip.transform) ?? {};
 }
 
 /**

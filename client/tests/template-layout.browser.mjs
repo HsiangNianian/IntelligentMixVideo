@@ -241,6 +241,11 @@ try {
   await page.waitForFunction(input => Number(input.value) > 3, await start.elementHandle());
   const moved = await start.inputValue();
   assert.equal(await length.inputValue(), "3");
+  // 拖动提交一次历史。撤销和重做只移动当前气泡，保留之前输入的文字和画面位置。
+  await page.getByRole("button", { name: "撤销", exact: true }).click();
+  assert.equal(await start.inputValue(), "3");
+  await page.getByRole("button", { name: "重做", exact: true }).click();
+  assert.equal(await start.inputValue(), moved);
   await drag(bubbleBar.locator(".timeline-editor-action-right-stretch"), 45);
   assert.ok(Number(await length.inputValue()) > 3);
   assert.equal(await start.inputValue(), moved);

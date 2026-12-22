@@ -452,6 +452,25 @@ test("从 AI 资产添加气泡字，独立预览、计时及保存", async () =
   }
 });
 
+// 场景：播放结束后在当前画面添加，起点须落于最后一个可显示帧，不能回到开头或落到视频外。
+test("片尾添加气泡仍在最后一帧可见", async () => {
+  const restore = mockPreviewMedia();
+  try {
+    const { template } = sprites({ catalog: [textAsset()] });
+    render(<TemplateWorkspace selection={{ templateId: template.template_id }} onHome={() => {}} />);
+    const catalog = await openAssets();
+    const progress = await screen.findByLabelText<HTMLInputElement>("预览进度");
+    await waitFor(() => expect(progress.max).toBe("30"));
+    fireEvent.change(progress, { target: { value: "30" } });
+    await addBubble(catalog, "金色标题");
+    fireEvent.click(await screen.findByRole("tab", { name: "时间设置" }));
+    expect(screen.getByLabelText<HTMLInputElement>("开始时间 / 秒").value).toBe("29.967");
+    expect(await screen.findByRole("slider", { name: "拖动调整位置：金色标题" })).toBeTruthy();
+  } finally {
+    restore();
+  }
+});
+
 // 场景：双语气泡的英文手动填写，不自动添加英文标题或字幕。
 test("双语气泡字保存两栏固定文案", async () => {
   const { template, saved } = sprites({ catalog: [bilingualAsset()] });
@@ -1221,6 +1240,30 @@ test("工作区收到覆盖事件后刷新正在使用的资产预览", async ()
     await waitFor(() => expect(new URL(frame.src).searchParams.get("version")).toBe("v2"));
     expect(posts).toEqual([]);
     expect(screen.queryByText("有未保存的修改")).toBeNull();
+  } finally {
+    restore();
+  }
+});
+
+// 场景：同屏布局覆盖普通字幕位置。转换沿用画面上的坐标，撤销恢复原绑定，重做后保存独立摆放。
+test("同屏字幕转气泡沿用当前画面位置并可撤销", async () => {
+  const restore = mockPreviewMedia();
+  try {
+    const { template, saved } = sprites({ catalog: [textAsset()], clips: [{ id: "placed", sprite_id: "sprite-t", text_target: "subtitle",
+      start: 0, duration: null, parameters: {}, transform: { x: 420, y: 1500, scale: 2 } }] });
+    template.split_screen = { ...defaultSplitScreen(), enabled: true, subtitle: { x: 50, y: 60 } };
+    render(<TemplateWorkspace selection={{ templateId: template.template_id }} onHome={() => {}} />);
+    await screen.findByTitle("AI 资产预览：金色标题");
+    fireEvent.click(screen.getByRole("button", { name: "编辑底部字幕" }));
+    fireEvent.click(await screen.findByRole("button", { name: "转为气泡字" }));
+    const handle = await screen.findByRole("slider", { name: "拖动调整位置：金色标题" });
+    expect(handle.getAttribute("aria-valuetext")).toBe("横向 540，纵向 1152");
+    fireEvent.click(screen.getByRole("button", { name: "撤销" }));
+    expect(screen.getByRole("button", { name: "转为气泡字" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "重做" }));
+    fireEvent.submit(screen.getByRole("button", { name: "保存模板" }).closest("form")!);
+    await waitFor(() => expect(saved).toHaveLength(1));
+    expect(wireClips(saved[0])[0].editor?.remotion?.transform).toMatchObject({ x: 540, y: 1152, scale: 2 });
   } finally {
     restore();
   }

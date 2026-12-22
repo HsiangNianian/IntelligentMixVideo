@@ -749,8 +749,11 @@ export function TemplatePreview({ timelineHost, captureRef, playheadRef, onBubbl
   // 选中或调整气泡时，若当前帧看不到它，就停到时段中间。普通播放和手动定位不触发。
   const bubble = sprites.find((clip) => clip.slot === "bubble" && clip.id === selectedId);
   useEffect(() => {
-    if (bubble && (clockTime.current < bubble.start || clockTime.current >= bubble.end))
-      activePlayback().seek((bubble.start + bubble.end) / 2);
+    if (bubble && (clockTime.current < bubble.start || clockTime.current >= bubble.end)) {
+      // 单帧区间的中点可能被 SDK 四舍五入到区间外，直接定位到中间帧的起点。
+      const frame = Math.floor((bubble.start + bubble.end) * PREVIEW_FPS / 2 + 1e-8);
+      activePlayback().seek(frame / PREVIEW_FPS);
+    }
   }, [bubble?.id, bubble?.start, bubble?.end]);
 
   // 独立画布只取一次，等 IMS 确认定位且活动字效已经画好才裁取，完成后由调用方卸载。

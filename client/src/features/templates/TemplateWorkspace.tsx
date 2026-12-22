@@ -4,6 +4,7 @@ import { defaultAvatarEffects } from "./avatarEffects";
 import { AvatarCircleControls, AvatarEffectsEditor, AvatarMaskCard, AvatarPreviewControls } from "./AvatarEffectsEditor";
 import { defaultAvatarPreview } from "./avatarPreview";
 import { useTemplatePreviewModel } from "./useTemplatePreviewModel";
+import { spriteTransformAt } from "./timeline";
 import { useTemplateHistory } from "./useTemplateHistory";
 import { useUpdateBlocker } from "@/lib/update-guard";
 import { apiBase } from "@/lib/api-base";
@@ -23,7 +24,7 @@ import { readCatalog } from "./sdk";
 import { activeDraft, boundText, newDraft, toDraft, type CoverInfo, type Draft, type EffectAsset, type Template, type TextRole, type PreviewMedia } from "./model";
 import { AppliedEffects, EffectAssets } from "./EffectAssets";
 import { isTextTarget } from "./effects";
-import { addTrack, removeTrack, setBubbleInterval, setBilingual, setTrackTiming, trackDraft, updateTrack } from "./tracks";
+import { PREVIEW_FPS, addTrack, removeTrack, setBubbleInterval, setBilingual, setTrackTiming, trackDraft, updateTrack } from "./tracks";
 import { coverSource, defaultPreviewUrls, readPreviewVideos } from "./media";
 import { setTransitionDuration, transitionItems } from "./transitions";
 import { TemplateInspector, TransitionInspector, type InspectorTab } from "./TemplateInspector";
@@ -630,9 +631,11 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                   return result.draft;
                 }, true)} /></div>
                 <div hidden={assetSource !== "ai"}><SpriteCatalog catalog={spriteCatalog} placed={new Set(draft.clips.map((clip) => clip.sprite_id))} onAdd={(asset, role) => editTrack(() => {
-                  const start = playhead.current?.() ?? 0;
+                  // 取播放头所在帧，结束位置落到最后一帧，避免插入到片外或跳回开头。
+                  const frame = Math.floor((playhead.current?.() ?? 0) * PREVIEW_FPS + 1e-8);
+                  const start = Math.max(0, Math.min(frame, Math.round(previewLength * PREVIEW_FPS) - 1)) / PREVIEW_FPS;
                   const next = addClip(draft, asset, spriteCatalog.assets ?? [], role ?? textTarget,
-                    draft.tracks.find((track) => track.id === lastTextTrack.current)?.language, start < previewLength ? Number(start.toFixed(3)) : 0);
+                    draft.tracks.find((track) => track.id === lastTextTrack.current)?.language, Number(start.toFixed(3)));
                   setTarget(next.clips.at(-1)!.id);
                   return next;
                 }, true)} /></div>
@@ -676,7 +679,9 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                     // 从文字对象进入时选中的是原文字 ID。解除绑定后继续编辑同一个字效。
                     setTarget(selectedClip.id);
                     setSpriteTab("appearance");
-                    return { ...draft, clips: draft.clips.map((clip) => clip.id === selectedClip.id ? asBubble(clip, asset, draft.tracks) : clip) };
+                    const visible = spriteClips.find((clip) => clip.id === selectedClip.id);
+                    const transform = visible ? spriteTransformAt(visible, playhead.current?.() ?? 0) : selectedClip.transform;
+                    return { ...draft, clips: draft.clips.map((clip) => clip.id === selectedClip.id ? asBubble({ ...clip, transform }, asset, draft.tracks) : clip) };
                   })}
                   onEnglishSample={(value) => editClipText(value, true)}
                   onTextTiming={(timing) => editTrack(() => setTrackTiming(draft, clipText?.id ?? selectedClip.id, timing))}

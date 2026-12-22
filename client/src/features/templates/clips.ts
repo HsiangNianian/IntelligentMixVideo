@@ -6,7 +6,7 @@ import type { ParameterValue } from "@/components/ParameterControl";
 import { SpriteKind } from "@/generated/imv/sprite/v1/sprite_pb";
 import type { SpriteAsset } from "@/features/sprites/model";
 import { BILINGUAL_PROP, contentLines, type ClipTransform, type TransformField } from "@/features/sprites/parameters";
-import { boundText, defaultEditor, textKey, textRoles, type Draft, type RemotionClip, type TextRole, type TextLanguage } from "./model";
+import { boundText, defaultEditor, singleRowText, textKey, textRoles, type Draft, type RemotionClip, type TextRole, type TextLanguage } from "./model";
 import { fixedTextTrack, setBilingual, validateTrack, type ResolvedTimeline } from "./tracks";
 import { compactTransitions, nextTransitionBoundary } from "./transitions";
 
@@ -70,8 +70,10 @@ export function asBubble(clip: RemotionClip, asset: SpriteAsset, tracks: Draft["
   function copy(key: string, sample: string | undefined, fallback: string) {
     const value = sample ?? clip.parameters[key] ?? asset.parameters.find((item) => item.field.key === key)?.defaultValue;
     const text = typeof value === "string" ? value : fallback;
-    const parts = text.split("\n");
     const rows = contentLines(asset);
+    // 英文单独绑定时固定只用上栏，与原字幕和标题的叠加预览一致。
+    if (source?.language === "en" || (key === BILINGUAL_PROP && rows === 1)) return singleRowText(text);
+    const parts = text.split("\n");
     return parts.length <= rows ? text : [...parts.slice(0, rows - 1), parts.slice(rows - 1).join(" ")].join("\n");
   }
   return {
