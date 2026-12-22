@@ -97,18 +97,24 @@ def stream_duration(stream: dict, label: str, *, single_stream_duration: str | N
 
 
 async def video_duration(url: str, timeout: float, *, segmented: bool = False) -> float:
-    """读取首个视频流时长。分段合成优先用原始时间基，普通合成沿用秒数与 DURATION 标签。"""
+    """读取首个视频流时长。分段合成优先用原始时间基，普通合成仅在确认单流时允许回退容器时长。"""
     try:
         probe = public_probe_json if segmented else ffprobe_json
-        fields = "duration,start_time" + (",duration_ts,time_base" if segmented else "")
+        entries = (
+            "stream=duration,start_time,duration_ts,time_base:stream_tags" if segmented
+            else "stream=duration,start_time:stream_tags:format=duration,nb_streams"
+        )
         data = await probe(
-            url, timeout, "-select_streams", "v:0", "-show_entries", f"stream={fields}:stream_tags",
+            url, timeout, "-select_streams", "v:0", "-show_entries", entries,
         )
         stream = data["streams"][0]
         if segmented and isinstance(stream.get("duration_ts"), int) and stream.get("time_base"):
             # FFprobe 的 duration 只显示六位小数，多个非整微秒镜头拼接时需要保留余数。
             stream["duration"] = stream["duration_ts"] * Fraction(stream["time_base"])
-        return stream_duration(stream, "视频")
+        # v:0 已过滤其他流，不能用返回的 streams 长度判断是否有更长的音轨。
+        container = data.get("format") or {}
+        single_duration = container.get("duration") if not segmented and container.get("nb_streams") == 1 else None
+        return stream_duration(stream, "视频", single_stream_duration=single_duration)
     except (OSError, TimeoutError, ValueError, ArithmeticError, KeyError, IndexError, TypeError):
         raise CompositionError("material_probe_failed", "无法读取素材视频的有效时长", "assembling") from None
 

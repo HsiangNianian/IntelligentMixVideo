@@ -77,4 +77,4 @@
 - 三种模式均提供随包样本；纯素材样本复用已封存的中英准备结果并核实媒体时长，来源与截取规则见 `api.md`。新增或替换样本须验证完整性与实际合成时间线，不在运行时从数据库或执行日志补齐。
 - 操练场可选 `requestId` UUID 标识一次提交；同键同样本/模板返回已持久化任务，不重新准备或渲染，同键不同输入返回 409。数据库任务主键约束并发受理，重启保留去重；不带键的旧客户端仍每次创建新任务。请求头凭据不参与幂等比较，也不替换原任务绑定的凭据。
 - 共享的 ZOS S3 客户端遵循 `HTTP(S)_PROXY`/`NO_PROXY`，大文件串行分片上传，保持 TLS 校验。
-- 本地镜头素材秒传与上传（`material_upload.py`）：`POST /api/v1/video-compositions/materials/check` 与 `POST /api/v1/video-compositions/materials` 统一按文件内容 SHA-256 写入 `imv/video_composition/materials/{sha256[:2]}/{sha256}.{ext}`，复用 `zos.check_public_object` 与 `zos.upload_public_if_absent` 在客户端上传前零流量秒传、上传时兜底去重，并校验扩展名白名单、体积上限（200 MiB）与基础图片/视频有效性。
+- 本地镜头素材秒传与上传（`material_upload.py`）：`POST /api/v1/video-compositions/materials/check` 与 `POST /api/v1/video-compositions/materials` 统一按文件内容 SHA-256 写入 `imv/video_composition/materials/{sha256[:2]}/{sha256}.{ext}`，复用 `zos.check_public_object` 与 `zos.upload_public_if_absent` 在客户端上传前零流量秒传、上传时兜底去重，并校验扩展名白名单、体积上限（200 MiB）与媒体有效性。图片通过像素上限检查后必须实际解码。视频时长规则与合成探测一致，仅确认单流后可回退容器时长。

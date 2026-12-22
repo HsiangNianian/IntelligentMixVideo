@@ -207,3 +207,28 @@ def test_upload_material_video_image_dedup_and_error_cases(tmp_path, monkeypatch
         files={"file": ("frame.png", png_bytes, "image/png")},
     )
     assert unavail.status_code == 503
+
+
+def test_material_decodes_jpeg_before_publishing(monkeypatch):
+    """完整 JPEG 可入库，头部可读但像素不完整的截断文件返回 422，且不写 ZOS。"""
+    client = _test_client()
+    buffer = BytesIO()
+    Image.new("RGB", (160, 160), (135, 71, 30)).save(buffer, format="JPEG")
+    jpeg = buffer.getvalue()
+    published = []
+
+    def publish(path, key, content_type, settings, timeout):
+        """记录实际交付给存储的字节，隔离远端服务。"""
+        published.append(path.read_bytes())
+        return f"https://oss.example.com/{key}", False
+
+    monkeypatch.setattr(material_upload, "ZosSettings", lambda: object())
+    monkeypatch.setattr(zos, "upload_public_if_absent", publish)
+    url = "/api/v1/video-compositions/materials"
+    valid = client.post(url, files={"file": ("frame.jpg", jpeg, "image/jpeg")})
+    assert valid.status_code == 201
+    assert valid.json()["type"] == "image"
+    incomplete = client.post(url, files={"file": ("broken.jpg", jpeg[:-180], "image/jpeg")})
+    assert incomplete.status_code == 422
+    assert "图片素材校验失败" in incomplete.json()["detail"]
+    assert published == [jpeg]

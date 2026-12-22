@@ -83,7 +83,10 @@ def _validate_image(path: Path) -> None:
                 if img.width <= 0 or img.height <= 0 or img.width * img.height > MAX_IMAGE_PIXELS:
                     raise ValueError("图片分辨率超出支持范围")
                 img.verify()
-    except (UnidentifiedImageError, OSError, Image.DecompressionBombError, Image.DecompressionBombWarning, ValueError) as exc:
+            # verify 会关闭文件，且部分格式（如 JPEG）不会解码像素。通过尺寸限制后重新打开并完整解码。
+            with Image.open(path) as img:
+                img.load()
+    except (UnidentifiedImageError, OSError, Image.DecompressionBombError, Image.DecompressionBombWarning, ValueError, SyntaxError) as exc:
         raise HTTPException(422, f"图片素材校验失败：{exc}") from None
 
 

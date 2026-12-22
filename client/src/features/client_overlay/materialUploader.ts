@@ -1,4 +1,4 @@
-/** 本地镜头素材 SHA-256 指纹计算、本地摘要缓存、服务端秒传探测与去重并发上传。 */
+/** 按本地镜头的实际字节计算 SHA-256，查重后限并发上传，失败时归还成功链接和可重试的文件。 */
 import { checkClientMaterials, uploadClientMaterial } from "@/features/video_composition/api";
 
 export const MAX_LOCAL_MATERIAL_BYTES = 200 * 1024 * 1024;
@@ -6,8 +6,6 @@ export const SUPPORTED_MATERIAL_ACCEPT =
   "video/mp4,video/quicktime,video/webm,video/x-matroska,image/jpeg,image/png,image/webp";
 
 const ALLOWED_EXTS = new Set(["mp4", "mov", "webm", "mkv", "jpg", "jpeg", "png", "webp"]);
-const HASH_CACHE_KEY = "imv.material_sha256_cache.v1";
-const HASH_CACHE_LIMIT = 300;
 const CHECK_BATCH_SIZE = 50;
 const UPLOAD_CONCURRENCY = 2;
 
@@ -117,30 +115,6 @@ export async function sha256Buffer(buffer: ArrayBuffer): Promise<string> {
   return sha256Pure(new Uint8Array(buffer));
 }
 
-/** 读取本地文件元信息到 SHA-256 的持久化缓存，避免重复选同一本地视频时重读大文件。 */
-function readHashCache(): Record<string, string> {
-  try {
-    const raw = localStorage.getItem(HASH_CACHE_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw) as unknown;
-    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
-    return parsed as Record<string, string>;
-  } catch {
-    return {};
-  }
-}
-
-/** 写入有限容量的本地文件指纹缓存，存储受限时静默降级不影响上传。 */
-function writeHashCache(cache: Record<string, string>): void {
-  try {
-    const entries = Object.entries(cache);
-    const trimmed = entries.length > HASH_CACHE_LIMIT ? Object.fromEntries(entries.slice(entries.length - HASH_CACHE_LIMIT)) : cache;
-    localStorage.setItem(HASH_CACHE_KEY, JSON.stringify(trimmed));
-  } catch {
-    // 隐私模式或存储配额不足时忽略本地缓存失败。
-  }
-}
-
 /** 提取并校验受支持的素材扩展名，`.jpeg` 规范化为 `.jpg` 与服务端对象键保持一致。 */
 export function resolveSupportedExt(filename: string): string {
   const parts = filename.trim().toLowerCase().split(".");
@@ -151,18 +125,17 @@ export function resolveSupportedExt(filename: string): string {
   return rawExt === "jpeg" ? "jpg" : rawExt;
 }
 
-/** 计算本地文件 SHA-256；同文件名、大小与修改时间直接命中本地缓存。 */
+/** 同名、同大小、同修改时间的文件可能内容不同，每次选择都以文件字节为准。 */
 export async function hashLocalFile(file: File): Promise<string> {
-  const fingerprint = `${file.name}|${file.size}|${file.lastModified}`;
-  const cache = readHashCache();
-  const cached = cache[fingerprint];
-  if (typeof cached === "string" && /^[0-9a-f]{64}$/.test(cached)) {
-    return cached;
+  return sha256Buffer(await file.arrayBuffer());
+}
+
+/** 在途上传全部结束后交付成功链接，保留失败和未开始的文件供用户单独重试。 */
+export class MaterialUploadError extends Error {
+  /** 两个列表均按原始选择顺序去重。 */
+  constructor(message: string, readonly completedUrls: string[], readonly remaining: File[]) {
+    super(message);
   }
-  const digest = await sha256Buffer(await file.arrayBuffer());
-  cache[fingerprint] = digest;
-  writeHashCache(cache);
-  return digest;
 }
 
 /** 将新获取的 ZOS 公网地址追加进素材组多行文本框，自动跳过组内已存在的相同链接。 */
@@ -194,11 +167,11 @@ export async function uploadLocalMaterials(
   }
 
   // 1. 校验体积与扩展名，计算 SHA-256 并在本批次内去重。
-  const prepared: { file: File; ext: string; sha256: string; key: string }[] = [];
   const uniqueOrder: { file: File; ext: string; sha256: string; key: string }[] = [];
   const seenKey = new Set<string>();
 
   for (let i = 0; i < files.length; i += 1) {
+    signal?.throwIfAborted();
     const file = files[i];
     if (file.size <= 0) throw new Error(`「${file.name}」为空文件`);
     if (file.size > MAX_LOCAL_MATERIAL_BYTES) {
@@ -208,11 +181,9 @@ export async function uploadLocalMaterials(
     onProgress?.(`正在计算指纹 (${i + 1}/${files.length}): ${file.name}`);
     const sha256 = await hashLocalFile(file);
     const key = `${sha256}.${ext}`;
-    const entry = { file, ext, sha256, key };
-    prepared.push(entry);
     if (!seenKey.has(key)) {
       seenKey.add(key);
-      uniqueOrder.push(entry);
+      uniqueOrder.push({ file, ext, sha256, key });
     }
   }
 
@@ -220,6 +191,7 @@ export async function uploadLocalMaterials(
   onProgress?.(`正在向 ZOS 秒传查重（${uniqueOrder.length} 个独立文件）...`);
   const resolvedByKey = new Map<string, UploadedLocalMaterial>();
   for (let offset = 0; offset < uniqueOrder.length; offset += CHECK_BATCH_SIZE) {
+    signal?.throwIfAborted();
     const slice = uniqueOrder.slice(offset, offset + CHECK_BATCH_SIZE);
     const results = await checkClientMaterials(
       slice.map((item) => ({ sha256: item.sha256, size: item.file.size, ext: item.ext })),
@@ -246,31 +218,42 @@ export async function uploadLocalMaterials(
   let reusedCount = uniqueOrder.length - pending.length;
   let cursor = 0;
 
+  const failures: string[] = [];
+
+  /** 首次失败后停止取新文件，等另一条在途请求也完成后统一返回结果。 */
   async function worker() {
-    while (cursor < pending.length) {
+    while (!failures.length && !signal?.aborted && cursor < pending.length) {
       const current = pending[cursor++];
-      onProgress?.(`上传新素材 (${cursor}/${pending.length}): ${current.file.name}`);
-      const uploaded = await uploadClientMaterial(
-        current.file,
-        current.file.name,
-        current.sha256,
-        serviceBase,
-        signal,
-      );
-      if (uploaded.reused) reusedCount += 1;
-      else uploadedCount += 1;
-      resolvedByKey.set(current.key, {
-        filename: current.file.name,
-        fileUrl: uploaded.fileUrl,
-        type: uploaded.type,
-        sha256: uploaded.sha256,
-        reused: uploaded.reused,
-      });
+      try {
+        onProgress?.(`上传新素材 (${cursor}/${pending.length}): ${current.file.name}`);
+        const uploaded = await uploadClientMaterial(
+          current.file, current.file.name, current.sha256, serviceBase, signal,
+        );
+        if (uploaded.reused) reusedCount += 1;
+        else uploadedCount += 1;
+        resolvedByKey.set(current.key, {
+          filename: current.file.name,
+          fileUrl: uploaded.fileUrl,
+          type: uploaded.type,
+          sha256: uploaded.sha256,
+          reused: uploaded.reused,
+        });
+      } catch (error) {
+        failures.push(`${current.file.name}：${error instanceof Error ? error.message : String(error)}`);
+      }
     }
   }
 
-  if (pending.length > 0) {
-    await Promise.all(Array.from({ length: Math.min(UPLOAD_CONCURRENCY, pending.length) }, () => worker()));
+  await Promise.all(Array.from({ length: Math.min(UPLOAD_CONCURRENCY, pending.length) }, worker));
+  signal?.throwIfAborted();
+  if (failures.length) {
+    const completed = uniqueOrder.filter((item) => resolvedByKey.has(item.key));
+    const remaining = pending.filter((item) => !resolvedByKey.has(item.key));
+    throw new MaterialUploadError(
+      failures.join("、"),
+      completed.map((item) => resolvedByKey.get(item.key)!.fileUrl),
+      remaining.map((item) => item.file),
+    );
   }
 
   const items = uniqueOrder.map((entry) => resolvedByKey.get(entry.key)!);
