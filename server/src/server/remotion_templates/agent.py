@@ -324,6 +324,9 @@ class AgentRun:
             check = "manifest" if error["code"] == "INVALID_ARGUMENT" else "code"
             field = f" (at {error['field']})" if error.get("field") else ""
             problems = [{"check": check, "message": (error["message"] + field)[:3000]}]
+        elif error.get("code") == "VALIDATION_UNAVAILABLE":
+            # A validator that could not start has no problem list. Keep distinct outage messages separate.
+            problems = [{"check": error["code"], "message": error["message"]}]
         for problem in problems:
             check = problem["check"]
             message = _POSITION.sub("", problem["message"])

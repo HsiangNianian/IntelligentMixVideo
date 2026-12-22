@@ -245,6 +245,28 @@ def test_same_jump_across_checks_and_saves_stops_after_distinct_rounds(monkeypat
     assert not harness.published and not run.session.latest_sprite_id
 
 
+@needs_bundler
+def test_unavailable_validator_counts_across_checks_and_saves(monkeypatch, tmp_path):
+    """校验器不可用时没有 problems 清单，检查和保存报告的同一错误仍应触发停止。"""
+    run, harness, _ = free_run(monkeypatch, tmp_path, [
+        delegate(), call("check", "validate_check", {}), call("save", "effect_save", {}),
+    ])
+    harness.settings.enforce_no_progress = True
+    harness.settings.max_no_progress_turns = 2
+
+    async def unavailable(component):
+        """模拟校验器启动失败，工具只返回错误码与说明。"""
+        raise ToolFault("VALIDATION_UNAVAILABLE", "The isolated TypeScript validator is unavailable.")
+
+    monkeypatch.setattr(run.session, "validate_code", unavailable)
+    with pytest.raises(ExecutionFailure) as stopped:
+        asyncio.run(run.plan_execute())
+    assert stopped.value.code == "no_progress"
+    assert harness.roles == ["outer", "executor", "executor"]
+    assert run.round_calls[-1]["error_code"] == "VALIDATION_UNAVAILABLE"
+    assert not harness.published
+
+
 def test_workspace_changes_do_not_reset_repeated_manifest_failures(monkeypatch, tmp_path):
     """工作区行数一直变化，但四行任务反复提交两行清单，跨批次也必须停止。"""
     manifest = starter_files("text", {"two_tier"}, "Noto Sans CJK SC")[MANIFEST]

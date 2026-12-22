@@ -542,7 +542,9 @@ later calls repeat earlier results.
 The same switch and threshold also bound repeated validation failures. Until a check passes or a save succeeds,
 each distinct blocking problem counts once per model round across `validate.check` and `effect.save`. Edits, batch
 changes and additional problems leave prior counts intact. A different jump distance on the same line still counts
-as the same problem. When a problem reaches the threshold the run stops with `no_progress` before the next model call.
+as the same problem. Repeated `VALIDATION_UNAVAILABLE` errors with the same message count even when the validator
+could not return a problem list. When a problem reaches the threshold the run stops with `no_progress` before
+the next model call.
 
 Only a successful generation-starting tool sets `generation_started`. A failed
 first attempt may still be followed by an explanatory answer; failure after a
