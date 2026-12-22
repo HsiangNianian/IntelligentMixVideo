@@ -499,6 +499,28 @@ def test_sampling_advisory_reaches_check_and_save_without_blocking(tmp_path):
 
 
 @needs_bundler
+@pytest.mark.parametrize("check_first", [False, True])
+def test_text_weight_note_is_delivered_once_across_checks_cached_saves_and_edits(tmp_path, check_first):
+    """首次成功检查或保存提示一次，重复保存及编辑后重验保留参数提示与回看图，避免引导重复修改。"""
+    weight = "[text_weight] Line 1 has a heavy stroke matching the fill."
+    sampling = "No visible change was observed for decorationAngle."
+    check = CheckResult(name="effect_contract", status="passed", message=f"{weight}\n{sampling}")
+    current = free_session(tmp_path, report=passing_report().model_copy(update={"checks": [check]}))
+    if check_first:
+        checked = asyncio.run(current.execute("validate.check", {}, available()))
+        assert checked["passed"] and checked["notes"] == [weight, sampling]
+    first = asyncio.run(current.execute("effect.save", {}, available()))
+    assert first["notes"] == ([sampling] if check_first else [weight, sampling])
+    cached = asyncio.run(current.execute("effect.save", {}, available()))
+    assert cached["notes"] == [sampling] and cached["review"]["frames"]
+    assert len(current.calls) == 1 + int(check_first)
+    current.edit_file(WorkspaceEditInput(path=MANIFEST, edits=[{"old_str": "#FFFFFF", "new_str": "#AA0000"}]))
+    edited = asyncio.run(current.execute("effect.save", {}, available()))
+    assert edited["notes"] == [sampling] and edited["sprite_id"] == current.latest_sprite_id
+    assert len(current.calls) == 2 + int(check_first)
+
+
+@needs_bundler
 def test_a_failed_check_lists_the_problems_and_save_refuses(tmp_path):
     """检查不通过时 validate_check 列出每个问题（不算工具错误），effect_save 拒绝保存并给出同样的问题。"""
     failing = passing_report().model_copy(update={"passed": False, "checks": [CheckResult(name="effect_contract", status="failed", message="injected text is missing")]})
@@ -948,6 +970,22 @@ def free_run(monkeypatch, tmp_path, responses, intent=None):
     budget = Budget()
     run = AgentRun(harness, None, budget, tmp_path, [], lambda *_: None, intent=intent or {"original_request": {"description": "金色标题"}})
     return run, harness, budget
+
+
+@needs_bundler
+def test_text_weight_advisory_allows_immediate_review_and_delivery(monkeypatch, tmp_path):
+    """正文加粗提示无需重试，Executor 能直接回看并交付唯一一次保存的候选。"""
+    run, harness, _ = free_run(monkeypatch, tmp_path, [
+        call("outer", "tools_plan_execute", {"action": "delegate"}),
+        call("save", "effect_save", {}),
+        report("done"),
+    ])
+    note = "[text_weight] Line 1 has a heavy stroke matching the fill."
+    check = CheckResult(name="effect_contract", status="passed", message=note)
+    stub_checks(run.session, passing_report().model_copy(update={"checks": [check]}))
+    result = asyncio.run(run.plan_execute())
+    assert note in json.dumps(harness.windows[-1])
+    assert len(run.session.calls) == 1 and harness.published == [result["published"]]
 
 
 @needs_bundler
@@ -1543,6 +1581,43 @@ def test_real_font_size_probe_accepts_small_defaults_but_rejects_fixed_sizes(tmp
     if fixed:
         assert any("does not make the text smaller" in item["message"] for item in checked["problems"]), checked
     assert current.files == before
+
+
+@needs_browser
+@pytest.mark.parametrize(("style", "risk"), [
+    ('fontWeight: 900, WebkitTextStroke: "0.03em currentColor"', True),
+    ('WebkitTextStroke: "0.045em #fff"', True),
+    ('fontWeight: 900, WebkitTextStroke: "0.08em #123456"', False),
+    ('fontWeight: 900, WebkitTextStroke: "1px currentColor"', False),
+    ('fontWeight: 900', False),
+    ('WebkitTextStroke: "0.03em currentColor"', False),
+    ('WebkitTextFillColor: "transparent", WebkitTextStroke: "0.08em currentColor"', False),
+])
+def test_real_text_weight_advises_only_on_bold_body_with_matching_heavy_stroke(tmp_path, style, risk):
+    """浏览器按实际字重、可见填色与描边判断，正常描边、细线、单独加粗和镂空字不提示，所有样式均可原样保存。"""
+    current = real_session(tmp_path)
+    current.files[MANIFEST] = json.dumps(manifest(current.files, text={"font_size": 64}), ensure_ascii=False)
+    current.files[CODE] = current.files[CODE].replace("<div style={{ color:", "<div style={{ " + style + ", color:")
+    before = dict(current.files)
+    saved = asyncio.run(current.execute("effect.save", {}, available()))
+    assert any(note.startswith("[text_weight] Line 1 ") for note in saved["notes"]) is risk, saved["notes"]
+    assert saved["review"]["frames"] and current.files == before
+
+
+@needs_browser
+@pytest.mark.parametrize("separate_root", [False, True])
+def test_real_text_weight_ignores_backing_outline_behind_a_second_copy(tmp_path, separate_root):
+    """单独绘制的同色粗描边底层有异色文字覆盖，不能按正文重复加粗提示。"""
+    current = real_session(tmp_path)
+    backing = ('<span style={{ color: "#123456", WebkitTextStroke: "0.08em currentColor" }}>'
+               '<LineText content={content} line={line} /></span>')
+    if separate_root:
+        root = '<TextRoot content={content} style={{ position: "absolute" }}>{(line) => ' + backing + '}</TextRoot>'
+        current.files[CODE] = current.files[CODE].replace("</TextRoot>", "</TextRoot></>").replace("<TextRoot", "<>" + root + "<TextRoot")
+    else:
+        current.files[CODE] = current.files[CODE].replace("<LineText", '<span style={{ position: "absolute" }}>' + backing + '</span><LineText')
+    checked = asyncio.run(current.execute("validate.check", {}, available()))
+    assert checked["passed"] and not any(note.startswith("[text_weight]") for note in checked["notes"]), checked
 
 
 @needs_browser

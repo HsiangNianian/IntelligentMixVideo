@@ -2,7 +2,7 @@
 
 数据流：工作区只在任务会话里（`files`：`Effect.tsx` 与 `effect.json`），检查、预览与保存都从当前文件重新 `assemble`。检查
 与保存走同一套门禁：组件的 TypeScript 与源码策略、分类必备参数，再在隔离浏览器里检查透明度、不同时长、排版与契约探针；
-参数采样未见变化只记 notes，不阻止用户查看效果后继续修改。
+参数采样未见变化、正文加粗叠同色粗描边只记 notes，后者每次执行最多提醒一次。
 同一执行重复保存完全相同的文件和组装结果时可复用上次通过的验收与截帧，每次仍需回看新候选。预览、保存与看图得到的图片是「观察图」，附在之后的
 Executor 轮次里，有新的观察图时替换旧的；`agent.py` 据此确认汇报前看过最新候选的联系表。预览直接调用校验器，不把它的
 报告缓存成发布用的验收结果。
@@ -105,6 +105,7 @@ class EffectTools:
     saved_hash: str | None
     checked_hash: str | None
     _saved_review: _SavedReview | None = None
+    _weight_advised: bool = False
     reference_panel: Panel | None = None
     renders_left: int
 
@@ -180,7 +181,7 @@ class EffectTools:
                                        requested_lines=self.requested_lines)
 
     async def _gate(self, draft: SpriteDraft, notes: list[str], capture=None) -> tuple[list[EffectProblem], SpriteDraft | None]:
-        """Return blocking problems or the stored Sprite; append advisory parameter-sampling messages to ``notes``."""
+        """Return blocking problems or the stored Sprite and collect the worker's advisory notes."""
         from ..tool_validation import render_lengths
 
         component = draft.instances[0].preset
@@ -222,6 +223,19 @@ class EffectTools:
         problems += [EffectProblem(check=item.name, message=item.message or f"{item.name} failed") for item in report.checks if item.status != "passed" and item.name != "code_contract"]
         return problems or [EffectProblem(check="render", message="The effect did not pass the render checks.")], None
 
+    def _review_notes(self, notes: list[str], *, passed: bool = True) -> list[str]:
+        """Deliver the tagged first line once per execution, preserving sampling notes even on cached saves."""
+        result = []
+        for note in notes:
+            if note.startswith("[text_weight] "):
+                weight, _, note = note.partition("\n")
+                if passed and not self._weight_advised:
+                    result.append(weight)
+                    self._weight_advised = True
+            if note:
+                result.append(note)
+        return result
+
     def _invalidate_validation(self) -> None:
         """Withdraw completion evidence before a new gate can fail or raise, even when the files are identical."""
         self._saved_review = None
@@ -244,7 +258,7 @@ class EffectTools:
             self.checked_hash = self.workspace_hash()
             # A passing check can confirm a valid save, but cannot reinstate a save rejected by an earlier check.
             self.saved_hash = saved_hash
-        return EffectCheckOutput(passed=not problems, problems=problems, notes=notes)
+        return EffectCheckOutput(passed=not problems, problems=problems, notes=self._review_notes(notes, passed=not problems))
 
     def _frames_out(self, shots: list[tuple[Path, int, str]], prefix: str) -> list[ReviewFrame]:
         """Make captured frames the current observation images and number them within that message.
@@ -321,7 +335,8 @@ class EffectTools:
         self.saved_hash = self.checked_hash = self.workspace_hash()
         frames = self._frames_out([review.shot], "saved candidate")
         self.pending_sheet = record.sprite_id
-        return EffectSaveOutput(sprite_id=record.sprite_id, created_at=record.created_at, composition=record.composition, motion=review.motion, notes=review.notes,
+        return EffectSaveOutput(sprite_id=record.sprite_id, created_at=record.created_at, composition=record.composition, motion=review.motion,
+                                notes=self._review_notes(review.notes),
                                 review=SpriteReview(frames=frames, rounds_left=self.renders_left, **({"keywords": keywords} if keywords else {})))
 
     async def render_preview(self, request: PreviewRenderInput) -> PreviewRenderOutput:
