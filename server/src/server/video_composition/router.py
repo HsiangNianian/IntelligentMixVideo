@@ -3,12 +3,12 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, Response, UploadFile
 
 from ..client_config import parse_config
 from .settings import ClientSettings
-from . import execution_log, store
-from .schema import AcceptedResponse, CompositionRequest, MatchCallback, PlaygroundRequest, TaskResponse
+from . import client_overlay, execution_log, store
+from .schema import AcceptedResponse, CompositionRequest, MatchCallback, OverlayUploadResponse, PlaygroundRequest, TaskResponse
 from .segmented import SegmentedRequest
 
 router = APIRouter(prefix="/api/v1/video-compositions", tags=["video-composition"])
@@ -46,6 +46,12 @@ async def create_playground(payload: PlaygroundRequest, request: Request, respon
     record = await request.app.state.video_composition.accept_playground(payload, str(request.base_url).rstrip("/"), config=config)
     response.headers["Location"] = f"/api/v1/video-compositions/{record['task_id']}"
     return AcceptedResponse(data=record["task_id"])
+
+
+@router.post("/overlays", status_code=201, response_model=OverlayUploadResponse)
+async def upload_overlay(file: Annotated[UploadFile, File()]) -> OverlayUploadResponse:
+    """接收端侧渲染的透明 WebM，核验并无损重封装后上传 ZOS，供单次或批量合成复用 overlayUrl。"""
+    return OverlayUploadResponse.model_validate(await client_overlay.upload_overlay(file))
 
 
 @router.post("/{task_id}/segment-match-callback")

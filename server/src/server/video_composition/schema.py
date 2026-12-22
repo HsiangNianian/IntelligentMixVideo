@@ -144,6 +144,20 @@ class AcceptedResponse(APIModel):
     data: UUID
 
 
+class OverlayUploadResponse(APIModel):
+    """客户端透明叠加视频直传响应：返回按 SHA-256 内容寻址的公开 ZOS 地址、复用标记及媒体元数据。"""
+
+    overlay_url: MediaURL
+    duration: PositiveSeconds
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
+    fps: PositiveSeconds
+    frames: int = Field(gt=0)
+    bytes: int = Field(gt=0)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    reused: bool = False
+
+
 class PlaygroundRequest(APIModel):
     """操练场选择样本与模板；可选请求 UUID 标识一次提交，供响应丢失后安全重试。"""
 
