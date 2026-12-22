@@ -397,10 +397,9 @@ test("字效归入所选字幕并随模板保存绑定", async () => {
   expect(wireClips(saved[0]).map((clip) => [clip.textTarget, clip.transitionBoundary])).toEqual([["subtitle", undefined]]);
 });
 
-/** 通过预览卡片的操作菜单新建一条独立气泡字。 */
+/** 无需悬停或打开管理菜单，直接通过封面下的按钮创建独立气泡。 */
 async function addBubble(region: HTMLElement, name: string) {
-  fireEvent.click(await within(region).findByRole("button", { name: `管理资产：${name}` }));
-  fireEvent.click(await screen.findByRole("button", { name: `加为气泡字：${name}` }));
+  fireEvent.click(await within(region).findByRole("button", { name: `加为气泡字：${name}` }));
 }
 
 // 场景：在标题选中时独立添加固定字效，按秒和百分比安排两次摆放，预览和保存后读回均保留各自文案与时间。
@@ -508,6 +507,34 @@ async function openTextClip(clip: Partial<RemotionClip> = {}, lineCount = 1, ext
   const inspector = await screen.findByRole("region", { name: "AI 资产设置" });
   return { ...fixture, inspector, remotion };
 }
+
+// 场景：选中已应用的标题字效就能原位转成气泡，保留文案和摆放，独立改字不影响原标题。
+test("从标题字效直接转为独立气泡字并保存", async () => {
+  const { saved, inspector } = await openTextClip({ text_target: "title", transform: { x: 270 } });
+  const original = "春季新品上市，限时抢购仅限今天";
+  fireEvent.change(within(inspector).getByLabelText("示例文字"), { target: { value: original } });
+  fireEvent.change(within(inspector).getByLabelText("字号"), { target: { value: "96" } });
+  fireEvent.click(within(inspector).getByRole("button", { name: "转为气泡字" }));
+  const fixed = await screen.findByLabelText<HTMLInputElement>("固定文字");
+  expect(fixed.value).toBe(original);
+  fireEvent.change(fixed, { target: { value: original.slice(0, -1) } });
+  expect(fixed.value).toBe(original.slice(0, -1));
+  expect(screen.queryByRole("button", { name: "转为气泡字" })).toBeNull();
+  fireEvent.change(fixed, { target: { value: "只限今天" } });
+  fireEvent.click(screen.getByRole("tab", { name: "时间设置" }));
+  fireEvent.change(screen.getByLabelText("开始时间 / 秒"), { target: { value: "2" } });
+  fireEvent.change(screen.getByLabelText("持续时间 / 秒"), { target: { value: "4" } });
+  fireEvent.submit(screen.getByRole("button", { name: "保存模板" }).closest("form")!);
+  await waitFor(() => expect(saved).toHaveLength(1));
+  const clips = wireClips(saved[0]);
+  expect(clips).toHaveLength(1);
+  expect(clips[0]).toMatchObject({ id: "clip-t", start: 2, duration: 4 });
+  expect(clips[0].textTarget).toBeUndefined();
+  expect(toJson(EffectTemplateEditorSchema, clips[0].editor!)).toMatchObject({
+    remotion: { fixedText: "只限今天", transform: { x: 270 }, parameters: [{ key: "fontSize", numberValue: 96 }] },
+  });
+  expect(saved[0].tracks!.tracks.find((track) => track.target === "title")?.editor?.title).toBe(original);
+});
 
 // 场景：目录给出的行数决定示例文字的输入方式：两行字效作用于底部字幕时出现两个逐行输入框；两行之间的距离和字号一样按这次摆放调整，并随模板保存。
 test("目录里的多行字效在模板中逐行填写字幕示例并调整行间距", async () => {

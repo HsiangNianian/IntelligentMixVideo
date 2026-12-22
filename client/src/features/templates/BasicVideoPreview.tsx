@@ -135,12 +135,13 @@ export function BasicVideoPreview({ ref, media, resolved, order, layout, avatarS
     seek,
   }), []);
 
-  // 更换媒体、排列或时间规则时停在开头，与 IMS 预览每次修改回到开头一致。
+  // 时间线对象也会因独立气泡重建。基础视频只跟随素材区间重置，其他回零交给 TemplatePreview。
+  const intervals = useMemo(() => JSON.stringify(resolved.clips), [resolved.clips]);
   useEffect(() => {
     stop(true);
     show(0, 0);
     callbacks.current.onTime(0);
-  }, [media, order, resolved, layout, avatarSource, avatarEffects, previewCenter]);
+  }, [media, order, intervals, resolved.duration, layout, avatarSource, avatarEffects, previewCenter]);
 
   useEffect(() => () => stop(false), []);
 

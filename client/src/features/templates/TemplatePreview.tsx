@@ -22,7 +22,7 @@ import { BasicVideoPreview } from "./BasicVideoPreview";
 import { PreviewClock, type PlaybackHandle } from "./previewClock";
 import { buildTimeline, buildPreviewRows, mergeSpriteRows, PREVIEW_CANVAS, remotionTexts, type SpriteClip } from "./timeline";
 import { centeredPlayerTimeline } from "./centeredTransitions";
-import { PreviewTimeline, type PreviewTimelineHandle } from "./PreviewTimeline";
+import { PreviewTimeline, type BubbleTimingChange, type PreviewTimelineHandle } from "./PreviewTimeline";
 import { SpriteOverlay, type SpriteOverlayHandle } from "./SpriteOverlay";
 import type { ScreenPoint } from "./splitScreen";
 import { PREVIEW_FPS, trackLabel, type ResolvedTimeline } from "./tracks";
@@ -37,6 +37,9 @@ interface Props {
   /** 编辑器把轨道放在预览和参数下方，独立预览未指定挂载点时保持内联。 */
   timelineHost?: HTMLElement | null;
   captureRef?: Ref<CaptureCover>;
+  /** 添加气泡时读取播放位置，不向工作区逐帧推送时间。 */
+  playheadRef?: Ref<() => number>;
+  onBubbleTiming?: BubbleTimingChange;
   draft: Draft;
   media?: PreviewMedia;
   resolved?: ResolvedTimeline;
@@ -62,8 +65,8 @@ function TimelineMark() {
   return <span className="flex items-center justify-center" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" className="size-5"><rect x="2" y="7" width="8" height="4" rx="1" fill="currentColor" /><rect x="14" y="7" width="8" height="4" rx="1" fill="currentColor" /><rect x="5" y="15" width="13" height="4" rx="1" fill="currentColor" /><path d="M12 4v17m-2-18h4l-2 3-2-3Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" /></svg></span>;
 }
 
-/** 有效修改全量更新时间线并回到开头；无效输入保留预览，快速修改只应用最新有效草稿。 */
-export function TemplatePreview({ timelineHost, captureRef, draft: editingDraft, media, resolved, mediaError, onRetryMedia, onMediaChange, videoInputKey, onCatalog, selectedId, selectionTargets, onSelect, sprites = [], onSpriteMove, videoOrder = defaultVideoOrder, avatarSource = 0, previewCenter = defaultPreviewCenter }: Props) {
+/** 底层时间线变化时重新应用并回到开头；独立气泡更新叠加层，无效输入保留预览。 */
+export function TemplatePreview({ timelineHost, captureRef, playheadRef, onBubbleTiming, draft: editingDraft, media, resolved, mediaError, onRetryMedia, onMediaChange, videoInputKey, onCatalog, selectedId, selectionTargets, onSelect, sprites = [], onSpriteMove, videoOrder = defaultVideoOrder, avatarSource = 0, previewCenter = defaultPreviewCenter }: Props) {
   // 双语片段在验证草稿和应用 SDK 时间线时都替换中英文字，保留数字人预览的取景坐标。
   const bilingualClips = useMemo(() => new Set(sprites.filter((clip) => clip.bilingual).map((clip) => clip.id)), [sprites]);
   // 沿用时间轴构建的校验结果；有效草稿只缓存给预览，父组件保存的仍是当前编辑值。
@@ -93,6 +96,10 @@ export function TemplatePreview({ timelineHost, captureRef, draft: editingDraft,
   // 改由 Remotion 字效显示的文字变化时，SDK 需要重新应用时间线以隐藏或恢复 IMS 文字；双语字效还替换英文文字。
   const boundTexts = remotionTexts(draft, bilingualClips);
   const replacedTexts = [...boundTexts].sort().join();
+  // 独立气泡由叠加层逐帧绘制。仅修改气泡不重载底层时间线，也不把正在编辑的画面跳回零秒。
+  const playbackKey = useMemo(() => JSON.stringify([
+    resolved?.duration, resolved?.clips, draft.tracks, draft.clips.filter((clip) => clip.fixed_text === undefined),
+  ]), [resolved, draft]);
   const stage = useRef<HTMLDivElement>(null);
   const interactive = Boolean(onMediaChange);
   const [fullscreen, setFullscreen] = useState(false);
@@ -160,6 +167,7 @@ export function TemplatePreview({ timelineHost, captureRef, draft: editingDraft,
   const basic = useRef<PlaybackHandle>(null);
   // 前端持有的准确播放位置（秒），由当前画面来源回报；换来源时新来源从这里接着走。
   const clockTime = useRef(0);
+  useImperativeHandle(playheadRef, () => () => clockTime.current, []);
   // 仅 SDK 的定位回执或实际绘制可确认帧号。每次变化替换对象，用于发现截图期间离开又返回。
   const confirmedFrame = useRef<{ frame: number } | null>(null);
   // 最近一次显示到界面的时间（0.1 秒为单位）。
@@ -714,9 +722,9 @@ export function TemplatePreview({ timelineHost, captureRef, draft: editingDraft,
     }
     const timer = window.setTimeout(() => apply.current?.(), 250);
     return () => window.clearTimeout(timer);
-  }, [maskImages.ready, draft.tracks, draft.frame_mask, draft.split_screen, draft.avatar_effects, previewCenter, avatarSource, media, videoOrder, resolved, replacedTexts, previewError]);
+  }, [maskImages.ready, playbackKey, draft.frame_mask, draft.split_screen, draft.avatar_effects, previewCenter, avatarSource, media, videoOrder, replacedTexts, previewError]);
 
-  // 无效输入暂停并保留当前帧；有效修改回到开头，IMS 随后重新应用时间线。
+  // 无效输入暂停并保留当前帧；修改底层时间线时回到开头，IMS 随后重新应用。
   useEffect(() => {
     if (previewError) activePlayback().pause();
     else {
@@ -724,7 +732,7 @@ export function TemplatePreview({ timelineHost, captureRef, draft: editingDraft,
       activePlayback().seek(0);
       clock.seek(0);
     }
-  }, [media, videoOrder, resolved, draft.frame_mask, draft.split_screen, draft.avatar_effects, previewCenter, avatarSource, previewError]);
+  }, [media, videoOrder, playbackKey, draft.frame_mask, draft.split_screen, draft.avatar_effects, previewCenter, avatarSource, previewError]);
 
   // 换画面来源（IMS 就绪或开始应用修改、切换基础视频、基础视频可以播放）时交接：新来源从当前位置接着走，
   // 原来在播放就接着播放，AI 资产与时间轴不跳回开头，播放也不因 IMS 就绪或降级中断。
@@ -737,6 +745,13 @@ export function TemplatePreview({ timelineHost, captureRef, draft: editingDraft,
   }, [source]);
 
   useEffect(() => () => clock.pause(), [clock]);
+
+  // 选中或调整气泡时，若当前帧看不到它，就停到时段中间。普通播放和手动定位不触发。
+  const bubble = sprites.find((clip) => clip.slot === "bubble" && clip.id === selectedId);
+  useEffect(() => {
+    if (bubble && (clockTime.current < bubble.start || clockTime.current >= bubble.end))
+      activePlayback().seek((bubble.start + bubble.end) / 2);
+  }, [bubble?.id, bubble?.start, bubble?.end]);
 
   // 独立画布只取一次，等 IMS 确认定位且活动字效已经画好才裁取，完成后由调用方卸载。
   useImperativeHandle(captureRef, () => async (stream) => {
@@ -802,7 +817,7 @@ export function TemplatePreview({ timelineHost, captureRef, draft: editingDraft,
               style={{ left: `${point.x}%`, top: `${point.y}%`, height: role === "bubble" ? undefined : `${item.editor[`${role}Size`] * 1.5 / PREVIEW_CANVAS.height * 100}%`, minHeight: 12 }}
               onClick={() => onSelect(item.id)} />;
           })}
-          {sprites.length > 0 && <SpriteOverlay ref={overlay} clips={sprites} stageAspect={PREVIEW_CANVAS.width / PREVIEW_CANVAS.height} initialTime={time} selectedId={selectedId} onMove={onSpriteMove} onSelect={onSelect} />}
+          {sprites.length > 0 && <SpriteOverlay ref={overlay} clips={sprites} stageAspect={PREVIEW_CANVAS.width / PREVIEW_CANVAS.height} initialTime={clockTime.current} selectedId={selectedId} onMove={onSpriteMove} onSelect={onSelect} />}
         </div>
         {!videoReady && !failed && <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-white/60"><Spinner className="size-6" /></div>}
         {fullscreen && <div className="template-preview-controls absolute bottom-1 left-2 right-10 flex h-8 items-center gap-2 rounded-md bg-card/95 px-2">
@@ -826,7 +841,7 @@ export function TemplatePreview({ timelineHost, captureRef, draft: editingDraft,
         <span>{draft.tracks.length + (draft.frame_mask ? 1 : 0) + (draft.avatar_effects?.openingEnabled ? 1 : 0)} 个对象</span>
       </div>
     </div>
-    <PreviewTimeline ref={track} rows={timelineRows} disabled={!controlsReady} time={time} duration={duration} selectedId={selectedId} onSelect={onSelect} onSeek={(value) => activePlayback().seek(value)} />
+    <PreviewTimeline ref={track} rows={timelineRows} onBubbleTiming={onBubbleTiming} disabled={!controlsReady} time={time} duration={duration} selectedId={selectedId} onSelect={onSelect} onSeek={(value) => activePlayback().seek(value)} />
   </div>;
   return <section aria-label="实时预览" className="template-preview-stage flex min-w-0 flex-col">
     <div className="template-preview-monitor relative flex items-center justify-center">

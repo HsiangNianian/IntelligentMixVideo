@@ -1,6 +1,8 @@
-/** 模板编辑布局回归：用随包视频和临时草稿验证自绘顶栏、全屏切换与分隔线，隔离 API 与外部 SDK。执行 bun tests/template-layout.browser.mjs。 */
+/** 模板编辑布局回归：用随包视频和临时草稿验证自绘顶栏、全屏切换、分隔线与 AI 气泡字拖动，隔离 API 与外部 SDK。执行 bun tests/template-layout.browser.mjs。 */
 import assert from "node:assert/strict";
 import { chromium } from "playwright-core";
+import { create, toBinary } from "@bufbuild/protobuf";
+import { ListSpritesResponseSchema, SpriteKind } from "../src/generated/imv/sprite/v1/sprite_pb.ts";
 import { createServer } from "vite";
 import { jsonListResponse } from "./fixtures.ts";
 
@@ -13,10 +15,16 @@ try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 884 }, reducedMotion: "reduce" });
   page.setDefaultTimeout(10000);
   const json = await jsonListResponse([]).json();
+  // 固定三秒的本地字效，只测试编辑和拖动，禁止从真实服务读取播放器包。
+  const sprites = toBinary(ListSpritesResponseSchema, create(ListSpritesResponseSchema, { sprites: [{
+    spriteId: "test-title", name: "测试标题", kind: SpriteKind.TEXT, previewUrl: "/api/sprites/test-title/preview",
+    canvas: { width: 1080, height: 1920, fps: 30, previewFrames: 90 },
+    contentBox: { x: 90, y: 760, width: 900, height: 400 },
+  }] }));
   await page.route("**/*", route => {
     const url = new URL(route.request().url());
     if (url.pathname === "/template") return route.fulfill({ json });
-    if (url.pathname.endsWith("/sprites")) return route.fulfill({ contentType: "application/x-protobuf", body: Buffer.alloc(0) });
+    if (url.pathname.endsWith("/sprites")) return route.fulfill({ contentType: "application/x-protobuf", body: Buffer.from(sprites) });
     return url.href.startsWith(base) ? route.continue() : route.abort();
   });
   const errors = [];
@@ -202,8 +210,47 @@ try {
     }
   }
   await page.getByRole("button", { name: "重试 IMS 预览" }).click({ trial: true });
+
+  // 从游标处插入气泡字。拖动画布改位置，时间条中间改起点，右边缘改时长，结果同步到设置面板。
+  await page.setViewportSize({ width: 1440, height: 960 });
+  await divider.press("Home");
+  await page.getByLabel("预览进度").fill("3");
+  await page.getByRole("tab", { name: "AI 资产" }).click();
+  // 同一字效重叠两次，选中的新气泡仍须能直接拖动。
+  const insert = page.getByRole("button", { name: "加为气泡字：测试标题" });
+  await insert.click();
+  await insert.click();
+  await page.getByLabel("固定文字", { exact: true }).fill("限时活动");
+  /** 按元素中心模拟一次完整的横向拖动，终点落在轨道内部。 */
+  async function drag(locator, distance) {
+    await locator.scrollIntoViewIfNeeded();
+    const box = await locator.boundingBox();
+    const center = box.x + box.width / 2;
+    await page.mouse.move(center, box.y + box.height / 2);
+    await page.mouse.down();
+    await page.mouse.move(center + distance, box.y + box.height / 2, { steps: 8 });
+    await page.mouse.up();
+  }
+  await drag(page.getByRole("slider", { name: "拖动调整位置：测试标题" }), 12);
+  assert.ok(Number(await page.getByRole("spinbutton", { name: "水平位置 %", exact: true }).inputValue()) > 50);
+  await page.getByRole("tab", { name: "时间设置" }).click();
+  const start = page.getByLabel("开始时间 / 秒"), length = page.getByLabel("持续时间 / 秒");
+  assert.equal(await start.inputValue(), "3");
+  const bubbleBar = tracks.locator(".timeline-editor-action-movable").filter({ hasText: "限时活动" });
+  await drag(bubbleBar, 65);
+  await page.waitForFunction(input => Number(input.value) > 3, await start.elementHandle());
+  const moved = await start.inputValue();
+  assert.equal(await length.inputValue(), "3");
+  await drag(bubbleBar.locator(".timeline-editor-action-right-stretch"), 45);
+  assert.ok(Number(await length.inputValue()) > 3);
+  assert.equal(await start.inputValue(), moved);
+  await drag(bubbleBar.locator(".timeline-editor-action-left-stretch"), -24);
+  assert.ok(Number(await start.inputValue()) < Number(moved));
+  const at = Number(await page.getByLabel("预览进度").inputValue());
+  const first = Number(await start.inputValue());
+  assert.ok(at >= first && at < first + Number(await length.inputValue()));
   assert.deepEqual(errors, []);
-  console.log("PASS: 模板预览与时间轴高度可调，视频保持比例，素材栏固定，窄屏顺序正确。");
+  console.log("PASS: 模板预览与时间轴高度可调，视频保持比例，素材栏固定，窄屏顺序正确，AI 气泡字可拖动和调整起止时间。");
 } finally {
   await browser?.close();
   await server.close();

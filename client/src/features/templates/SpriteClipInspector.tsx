@@ -49,6 +49,7 @@ function FixedTextInput({ label, value, lines, maxLength, onChange }: {
 }) {
   const parts = value.split("\n");
   const [tooLong, setTooLong] = useState(false);
+  const overLimit = maxLength !== undefined && Array.from(value).length > maxLength;
   return <fieldset className="space-y-1.5">
     <legend className="text-xs">{label}</legend>
     {Array.from({ length: lines }, (_, index) => (
@@ -58,16 +59,18 @@ function FixedTextInput({ label, value, lines, maxLength, onChange }: {
           const next = withLine(value, lines, index, event.target.value).replace(/\n+$/, "");
           const exceeds = maxLength !== undefined && Array.from(next).length > maxLength;
           setTooLong(exceeds);
-          if (!exceeds) onChange(next);
+          // 从标题转来的长文案可以逐字删减，不截断用户原文。
+          if (!exceeds || (overLimit && next.length < value.length)) onChange(next);
         }} />
     ))}
-    {tooLong ? <p role="alert" className="text-xs text-destructive">{label}最多 {maxLength} 个字符，已保留原文。</p>
+    {overLimit ? <p role="alert" className="text-xs text-destructive">请将{label}缩短到 {maxLength} 个字符以内。</p>
+      : tooLong ? <p role="alert" className="text-xs text-destructive">{label}最多 {maxLength} 个字符，已保留原文。</p>
       : !value.trim() && <p role="alert" className="text-xs text-destructive">请填写{label}</p>}
   </fieldset>;
 }
 
 /** 选中片段的右栏；工作区控制页签以支持历史恢复，资产不可用时提示用快捷键移除。 */
-export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, textTrack, textTracks, textResolved, onSample, onEnglishSample, onTextTiming, onOpenRemotion, onParameter, onTransform, onStart, onBind, appearanceControls, onClose }: {
+export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, textTrack, textTracks, textResolved, onSample, onEnglishSample, onTextTiming, onOpenRemotion, onParameter, onTransform, onStart, onBind, onConvert, appearanceControls, onClose }: {
   clip: RemotionClip;
   asset: SpriteAsset | undefined;
   tab: InspectorTab;
@@ -87,6 +90,8 @@ export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, t
   onTransform: (patch: Partial<Record<TransformField, number | undefined>>) => void;
   onStart: (start: number) => void;
   onBind: (binding: Parameters<typeof bindClip>[2]) => void;
+  /** 将当前字效从标题、字幕或旧用途转成独立气泡，原文字对象保留。 */
+  onConvert?: (asset: SpriteAsset) => void;
   /** 文字对象的双语选项，仅随外观页显示。 */
   appearanceControls?: ReactNode;
   onClose: () => void;
@@ -166,6 +171,12 @@ export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, t
       </div>
       <Hint label="关闭资产设置"><Button type="button" variant="ghost" size="icon" className="size-6 shrink-0" aria-label="关闭资产设置" onClick={onClose}><X className="size-3.5" aria-hidden="true" /></Button></Hint>
     </div>
+    {isText && !fixed && onConvert && <div className="px-4 pb-2">
+      <Button type="button" variant="outline" size="sm" className="w-full" onClick={() => onConvert(asset)}>
+        <ObjectIcon target="bubble" />转为气泡字
+      </Button>
+      <p className="mt-1 text-[11px] text-muted-foreground">保留文字和样式，独立设置位置和时间。{textTrack && "原文字对象恢复普通显示。"}</p>
+    </div>}
     {asset && isText && <div role="tablist" aria-label="资产设置分类" className={cn("grid border-b px-4", tabs.length === 3 ? "grid-cols-3" : "grid-cols-2")}>
       {tabs.map(([value, label]) =>
         <button key={value} type="button" role="tab" aria-selected={activeTab === value} onClick={() => onTabChange(value)} className="border-b-2 border-transparent px-1 py-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring data-[selected=true]:border-primary data-[selected=true]:text-primary" data-selected={activeTab === value}>{label}</button>)}
@@ -218,7 +229,7 @@ export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, t
             value={clip.fixed_text} maxLength={asset.parameters.find((item) => item.field.key === "text")?.field.maxLength} onChange={onSample} />
           {bilingual && onEnglishSample && <FixedTextInput label="固定文字（英文）" lines={contentLines(asset)}
             value={clip.fixed_text_en ?? ""} maxLength={asset.parameters.find((item) => item.field.key === "textEn")?.field.maxLength} onChange={onEnglishSample} />}
-          <p className="text-[11px] text-muted-foreground">{bilingual ? "中英文按行配对，成片保留两种文字。" : "成片保留这里填写的文字。"}可在「时间设置」中调整出现时间和时长。</p>
+          <p className="text-[11px] text-muted-foreground">{bilingual ? "中英文按行配对。" : ""}在画面上拖动文字调整位置，拖动时间条或拉动两端调整时段。</p>
         </> : <div><h3 className="text-xs font-medium">当前模板参数覆盖</h3><p className="mt-0.5 text-[11px] text-muted-foreground">只影响这次摆放，不改资产默认值，也不影响其他模板。</p></div>}
         {sampleRole && textTrack && (bilingual ? <fieldset className="space-y-1.5">
           <legend className="text-xs">{sampleLines > 1 ? "示例文字（两组中英字幕）" : "示例文字（中文、英文各一行）"}</legend>

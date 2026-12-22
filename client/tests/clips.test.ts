@@ -5,8 +5,8 @@ import { OperatorAccess, SpriteKind, SpriteParameterFormat, SpriteParameterSchem
 import type { SpriteAsset } from "@/features/sprites/model";
 import { assetParameter, categoryOf, transformFields } from "@/features/sprites/parameters";
 import { validParameter } from "@/components/ParameterControl";
-import { addClip, bindClip, hiddenTextClips, moveClip, removeClip, setClipParameter, setClipTransform, timeClips, validateClipSlots } from "@/features/templates/clips";
-import { addTrack, previewContext, resolveTemplate, setTrackTiming } from "@/features/templates/tracks";
+import { addClip, asBubble, bindClip, hiddenTextClips, moveClip, removeClip, setClipParameter, setClipTransform, timeClips, validateClipSlots } from "@/features/templates/clips";
+import { addTrack, previewContext, resolveTemplate, setBubbleInterval, setTrackTiming } from "@/features/templates/tracks";
 import type { Draft } from "@/features/templates/model";
 import { catalog, sampleDraft, sampleMedia } from "./fixtures";
 
@@ -102,6 +102,33 @@ test("AI 气泡字单独计时，预览不覆盖原文和时长", () => {
   expect(() => validateClipSlots(late)).not.toThrow();
   expect(() => validateClipSlots({ ...late, clips: [{ ...first, fixed_text: "  " }] })).toThrow("固定文字不能为空");
   expect(() => setTrackTiming(late, first.id, { start_mode: "percent", start: 100, duration: null })).toThrow("百分比");
+});
+
+// 场景：双语字效从字幕转换时保留两种示例和排版，清除原用途与宿主注入的内容参数。
+test("双语字幕转为气泡不再绑定原字幕", () => {
+  const effect = { ...asset, kind: SpriteKind.TEXT, bilingual: true, lines: 4 };
+  const draft = addClip(sampleDraft(), effect, [], "subtitle");
+  const tracks = draft.tracks.map((item) => ({ ...item, editor: { ...item.editor,
+    subtitle: item.language === "en" ? "Hello\nWorld" : "你好\n世界" } }));
+  const bubble = asBubble({ ...draft.clips[0], business_target: "subtitle",
+    parameters: { text: "旧例字", textEn: "Sample", keywords: ["例"], fontSize: 48 } }, effect, tracks);
+  expect(bubble).toMatchObject({ fixed_text: "你好\n世界", fixed_text_en: "Hello\nWorld", duration: 3 });
+  expect(bubble.parameters).toEqual({ fontSize: 48 });
+  expect([bubble.text_target, bubble.language, bubble.business_target]).toEqual([undefined, undefined, undefined]);
+});
+
+// 场景：移动起点后沿用百分比和到片尾规则；拖动右边界时只缩短当前气泡。
+test("拖动气泡区间时保留时间规则且不改动其他轨道", () => {
+  const effect = { ...asset, kind: SpriteKind.TEXT };
+  const draft = addClip(sampleDraft(), effect, [], "bubble", undefined, 2);
+  const clip = draft.clips[0];
+  expect(clip.start).toBe(2);
+  const open = setTrackTiming(draft, clip.id, { start_mode: "percent", start: 10, duration: null });
+  const shifted = setBubbleInterval(open, clip.id, 6, 30, 30);
+  expect(shifted.clips[0]).toMatchObject({ start_mode: "percent", start: 20, duration: null });
+  const trimmed = setBubbleInterval(shifted, clip.id, 6, 10, 30);
+  expect(trimmed.clips[0]).toMatchObject({ start_mode: "percent", start: 20, duration: 4 });
+  expect(trimmed.tracks).toBe(draft.tracks);
 });
 
 // 场景：8.2 秒的 25% 为 2.05 秒，对应 61.5 帧。二进制小数误差不能让气泡提前一帧出现。

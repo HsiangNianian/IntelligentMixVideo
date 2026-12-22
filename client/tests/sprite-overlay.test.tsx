@@ -209,6 +209,18 @@ const placed = {
   canvas: { width: 1080, height: 1920, box: { x: 90, y: 760, width: 900, height: 400 }, movable: true },
 };
 
+// 场景：单帧气泡的整段显示时间短于工具栏刷新间隔，仍须精确出现并移除选框。
+test("气泡拖动框只在实际显示帧内接收操作", async () => {
+  const ref = createRef<SpriteOverlayHandle>();
+  const bubble = { ...placed, slot: "bubble" as const, start: 91 / 30, end: 92 / 30, length: 1 / 30 };
+  render(<SpriteOverlay ref={ref} clips={[bubble]} stageAspect={9 / 16} initialTime={3} selectedId={bubble.id} onMove={() => {}} />);
+  expect(screen.queryByRole("slider")).toBeNull();
+  await act(async () => { ref.current!.setTime(bubble.start); });
+  expect(await screen.findByRole("slider", { name: "拖动调整位置：霓虹标题" })).not.toBeNull();
+  await act(async () => { ref.current!.setTime(bubble.end); });
+  await waitFor(() => expect(screen.queryByRole("slider")).toBeNull());
+});
+
 // 场景：同一资产的英文摆放可从画面单独选中，区间外不留下可选热区。
 test("画面选择按文字摆放 ID 区分中英文", () => {
   const selected: string[] = [];

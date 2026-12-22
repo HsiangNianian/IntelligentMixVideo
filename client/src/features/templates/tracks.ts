@@ -305,6 +305,18 @@ export function addTrack(draft: Draft, asset: EffectAsset, target: EffectTarget,
   return { draft: { ...draft, tracks: [...draft.tracks, track] }, id: track.id };
 }
 
+/** 拖动只改选中的气泡，保留百分比起点和仍贴着片尾的开放时长。 */
+export function setBubbleInterval(draft: Draft, id: string, start: number, end: number, duration: number): Draft {
+  const clip = draft.clips.find((item) => item.id === id && item.fixed_text !== undefined);
+  if (!clip) return draft;
+  const percent = clip.start_mode === "percent";
+  return setTrackTiming(draft, id, {
+    start_mode: percent ? "percent" : "seconds",
+    start: percent ? Number((start / duration * 100).toFixed(6)) : Number(start.toFixed(3)),
+    duration: clip.duration === null && end === duration ? null : Number((end - start).toFixed(3)),
+  });
+}
+
 /** 参数表单保存规则，不依赖预览视频长度。 */
 export function setTrackTiming(draft: Draft, id: string, timing: Pick<EffectTrack, "start_mode" | "start" | "duration">): Draft {
   const fixed = draft.clips.find((clip) => clip.id === id && clip.fixed_text !== undefined);
