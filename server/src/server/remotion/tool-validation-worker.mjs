@@ -1171,15 +1171,16 @@ function textWeightRisk(lines) {
       const style = getComputedStyle(element);
       const width = parseFloat(style.webkitTextStrokeWidth);
       const weight = Number(style.fontWeight);
-      // Ignore hairlines. A smaller stroke can close counters when the component also increases the host weight.
-      const threshold = weight > lineWeight ? 0.025 : 0.04;
-      if (!(weight >= 700 && width > 1 && width >= threshold * parseFloat(style.fontSize))) continue;
+      // Even a regular face can have dense strokes. Only lower the threshold when the effect also forces bold.
+      const threshold = weight >= 700 && weight > lineWeight ? 0.025 : 0.04;
+      if (!(width > 1 && width >= threshold * parseFloat(style.fontSize))) continue;
       const fill = style.webkitTextFillColor;
       if (!fill?.startsWith("rgb(") || fill !== style.webkitTextStrokeColor || style.backgroundClip === "text") continue;
       if (element.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false) continue;
       return "[text_weight] Line " + (index + 1) + " uses weight " + weight + " and a " + width.toFixed(1)
-        + "px stroke matching the fill. Dense fonts may lose gaps. Keep intentional outlines. Only if strokes visibly merge, "
-        + "inherit the line weight and remove the matching stroke once. Do not retry just to clear this note.";
+        + "px WebkitTextStroke matching the fill. This thickens the glyphs even with synthetic bold off. "
+        + "On a font change, remove this matching text stroke and inherit the line weight unless extra thickness was requested. "
+        + "Keep intentional outlines, borders and icons. Make at most one correction, save and review. Do not retry to clear this note.";
     }
   }
   return null;

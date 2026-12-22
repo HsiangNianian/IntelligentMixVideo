@@ -1593,7 +1593,7 @@ def test_real_font_size_probe_accepts_small_defaults_but_rejects_fixed_sizes(tmp
     ('WebkitTextStroke: "0.03em currentColor"', False),
     ('WebkitTextFillColor: "transparent", WebkitTextStroke: "0.08em currentColor"', False),
 ])
-def test_real_text_weight_advises_only_on_bold_body_with_matching_heavy_stroke(tmp_path, style, risk):
+def test_real_text_weight_distinguishes_extra_bold_from_normal_outlines(tmp_path, style, risk):
     """浏览器按实际字重、可见填色与描边判断，正常描边、细线、单独加粗和镂空字不提示，所有样式均可原样保存。"""
     current = real_session(tmp_path)
     current.files[MANIFEST] = json.dumps(manifest(current.files, text={"font_size": 64}), ensure_ascii=False)
@@ -1602,6 +1602,31 @@ def test_real_text_weight_advises_only_on_bold_body_with_matching_heavy_stroke(t
     saved = asyncio.run(current.execute("effect.save", {}, available()))
     assert any(note.startswith("[text_weight] Line 1 ") for note in saved["notes"]) is risk, saved["notes"]
     assert saved["review"]["frames"] and current.files == before
+
+
+@needs_browser
+@pytest.mark.parametrize(("style", "risk"), [
+    ('WebkitTextStroke: "0.046em currentColor"', True),
+    ('WebkitTextStroke: "0.03em currentColor"', False),
+    ('WebkitTextStroke: "0.08em #123456"', False),
+    ('WebkitTextFillColor: "#123456", WebkitTextStroke: "0.08em currentColor"', False),
+])
+def test_real_text_weight_after_regular_font_change(tmp_path, style, risk):
+    """关闭模拟粗体后，400 字重仍可能被粗同色描边糊住。细描边与真实填色不同的轮廓不提示。"""
+    current = real_session(tmp_path)
+    text = {"font_size": 68, "fonts": [{"family": LIBRARY[0], "weight": 400}]}
+    current.files[MANIFEST] = json.dumps(manifest(current.files, text=text), ensure_ascii=False)
+    current.files[CODE] = current.files[CODE].replace(
+        "<div style={{ color:", '<div style={{ fontSynthesisWeight: "none", ' + style + ', color:',
+    )
+    saved = asyncio.run(current.execute("effect.save", {}, available()))
+    warnings = [note for note in saved["notes"] if note.startswith("[text_weight]")]
+    assert len(warnings) == int(risk), saved["notes"]
+    assert saved["review"]["frames"]
+    if risk:
+        assert "400" in warnings[0] and "WebkitTextStroke" in warnings[0]
+        repeated = asyncio.run(current.execute("effect.save", {}, available()))
+        assert not any(note.startswith("[text_weight]") for note in repeated["notes"])
 
 
 @needs_browser

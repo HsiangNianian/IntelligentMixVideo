@@ -57,10 +57,12 @@ all historical versions open through `restore_version_files` in the same task-lo
   not block saving or frame capture, and the Executor should not remove controls or retry solely to clear the note;
   the user can inspect the result and ask for adjustments.
   The same middle frame with keywords off supplies computed styles for one optional text-weight note per
-  execution, shared by checks, saves and cached reviews. It looks for bold body text (700 or heavier) with an
-  opaque stroke matching the fill, wider than 1 px and at least 4% of the font size (2.5% if the component also
-  raises the line weight). It skips layered copies, contrasting outlines and hollow text. The note flags a risk
-  for dense fonts and never triggers a retry, blocks a save or changes the source.
+  execution, shared by checks, saves and cached reviews. An opaque stroke matching the fill can close gaps even
+  on regular faces with synthetic bold off. It must exceed 1 px and reach 4% of the font size (2.5% only when
+  the component raises the line weight to at least 700). Layered copies, contrasting outlines and hollow text
+  are excluded. During a font change the Executor should remove the flagged simulated weight once before
+  reporting, preserving intentional thickening, outlines and decorations. The host never retries a request,
+  blocks a save or changes the source because of this note.
   Actual runtime errors and the required content/layout
   checks still fail. A check failure is a
   `passed: false` result; a save failure is `CODE_VALIDATION_FAILED` listing every problem.
