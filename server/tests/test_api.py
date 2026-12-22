@@ -160,6 +160,7 @@ def test_api_documentation(client: TestClient) -> None:
         "/template/{template_id}/cover", "/template/{template_id}/cover/{revision}",
         "/api/v1/video-compositions", "/api/v1/video-compositions/{task_id}",
         "/api/v1/video-compositions/{task_id}/logs",
+        "/api/v1/video-compositions/overlays",
         "/api/v1/video-compositions/playground",
         "/api/v1/video-compositions/segmented",
         "/api/v1/video-compositions/{task_id}/segment-match-callback",
