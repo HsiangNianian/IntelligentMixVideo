@@ -3,6 +3,33 @@
 本项目的版本变更由发布工作流根据 Conventional Commits 自动生成。
 推送正式版本 tag 后，成功发布的版本记录会自动写入此文件。
 
+## [v0.9.27] - 2026-12-22
+### New Features
+- [`45f3b39`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/45f3b39934bd0e0bb1a1ace0cc2efbb758929177) - **templates**: add timed AI text bubbles with fixed copy *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`50e9e90`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/50e9e90694c0096d569e41b544c451fef25a8e0a) - **templates**: add direct AI bubble controls and timeline dragging *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`8d311e2`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/8d311e2f15ac2c84e7c252cee62b40dd963da268) - **templates**: add direct AI bubble controls and timeline dragging *(PR [#365](https://github.com/HsiangNianian/IntelligentMixVideo/pull/365) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+
+### Bug Fixes
+- [`790e018`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/790e01854a974c1788298b2f54d7c71bff4e5912) - **templates**: preserve bubble frame boundaries and text compatibility *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`6631a3d`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/6631a3dca4addfa890876f688088f1a68e8b3218) - **templates**: round fractional bubble boundaries consistently *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`7103a50`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/7103a503a3f7fdb9fc63d805d8563ede92ec729f) - **templates**: preserve AI bubble timing and placement across edits *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+
+### Tests
+- [`213018a`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/213018a647671f1bdeae1e9915b3d72f9eb9acb6) - **templates**: wait for the asset panel to finish resizing *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+
+### Documentation Changes
+- [`1a96d78`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/1a96d78008e289134844fdbcd679018393a58289) - update CHANGELOG.md for v0.9.26 [skip ci] *(commit by [@github-actions[bot]](https://github.com/apps/github-actions))*
+
+### Chores
+- [`38f3a9b`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/38f3a9bd019be068444512dcf1e8bb7b383b8f0a) - **release**: sync main into dev before v0.9.27 *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`e5fa2e5`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/e5fa2e5cea57746b88e89199ad2201ba8003fa87) - **release**: prepare v0.9.27 *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`3c002df`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/3c002df373e4fd468a27cf8f5f5060a22079e760) - **release**: promote dev to main for v0.9.27 *(PR [#366](https://github.com/HsiangNianian/IntelligentMixVideo/pull/366) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+
+### Other Changes
+- [`bd09c9a`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/bd09c9a38a073e98510d61c8299c94713af64cfe) - Merge pull request [#364](https://github.com/HsiangNianian/IntelligentMixVideo/pull/364) from YUZHEthefool/codex/ai-text-bubbles
+
+feat(templates): add timed AI text bubbles with fixed copy *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+
 ## [v0.9.26] - 2026-12-21
 ### New Features
 - [`6c931e8`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/6c931e8c387b65594b4ba2b4a0700ec2cc825aad) - **composition**: support client-rendered overlayUrl with lossless WebM remux and 3 Mbps VP9 client renderer *(PR [#361](https://github.com/HsiangNianian/IntelligentMixVideo/pull/361) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
@@ -2125,3 +2152,5 @@ feat(client): 在模板工作区页头添加时钟 *(commit by [@HsiangNianian](
 [v0.9.25]: https://github.com/HsiangNianian/IntelligentMixVideo/compare/v0.9.24...v0.9.25
 
 [v0.9.26]: https://github.com/HsiangNianian/IntelligentMixVideo/compare/v0.9.25...v0.9.26
+
+[v0.9.27]: https://github.com/HsiangNianian/IntelligentMixVideo/compare/v0.9.26...v0.9.27
