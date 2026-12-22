@@ -1,5 +1,6 @@
 /** 分镜口播、自由时长与端侧镜头排序面板：管理分镜文案/秒数、公网素材分组，生成并勾选多套排序方案。 */
 import { useMemo, useState } from "react";
+import { toast } from "sonner";
 import { Plus, Shuffle, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -115,11 +116,13 @@ export function StoryboardPanel({
     if (!planner || planner.total === 0n) return;
     const current = visibleRows[0]?.items ?? [];
     const chosenIndex = randomPlan(planner, current, selectedPlans, assetKey);
+    if (chosenIndex === null) {
+      toast("当前组合方式下的方案已全部勾选");
+      return;
+    }
     const chosen = planner.at(chosenIndex);
     setPageStart((chosenIndex / PAGE_SIZE) * PAGE_SIZE);
-    if (!selectedPlans.some((item) => samePlan(item, chosen, assetKey))) {
-      onChangeSelectedPlans([...selectedPlans, chosen]);
-    }
+    onChangeSelectedPlans([...selectedPlans, chosen]);
   }
 
   return (

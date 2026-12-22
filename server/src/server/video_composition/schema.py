@@ -55,9 +55,12 @@ class PackRules(APIModel):
 
 
 class ProcessRules(APIModel):
-    """无语音纯素材使用秒制成片时长，其余字段不参与合成。"""
+    """无语音纯素材指定总秒数，端侧分镜可按素材顺序额外指定每镜秒数。"""
 
     video_duration: PositiveSeconds | None = Field(default=None, strict=True)
+    shot_durations: list[Annotated[float, Field(strict=True, ge=0.1, le=600, multiple_of=0.1)]] | None = Field(
+        default=None, min_length=1, max_length=6000, exclude_if=lambda value: value is None,
+    )
 
 
 class CompositionRequest(APIModel):
@@ -118,6 +121,18 @@ class CompositionRequest(APIModel):
     @model_validator(mode="after")
     def mode_fields(self) -> Self:
         """按模式检查真实依赖；纯素材不需要数字人视频，无语音不需要配音或文案。"""
+        shots = self.process_rules.shot_durations
+        if shots is not None:
+            if not self.overlay_url or self.composition_mode not in ("materials_voice", "materials_silent"):
+                raise ValueError("shotDurations 仅适用于带 overlayUrl 的纯素材任务")
+            if len(shots) != len(self.materials):
+                raise ValueError("分镜时长数量须与素材数量一致")
+            # 与客户端相同，先累加十分之一秒整数，避免多镜小数求和漂移。
+            total = sum(round(seconds * 10) for seconds in shots) / 10
+            if total > 600:
+                raise ValueError("分镜总时长不能超过 600 秒")
+            if self.composition_mode == "materials_silent" and total != self.process_rules.video_duration:
+                raise ValueError("分镜总时长须与 videoDuration 一致")
         if self.composition_mode == "segmented":
             # 仅分段入口构造此快照，各组音视频已单独校验，实际使用的画面在探测后写入。
             if not self.text:

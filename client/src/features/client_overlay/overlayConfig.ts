@@ -120,6 +120,7 @@ export interface OverlayCompositionInput {
   materialUrl?: string;
   materialType?: "video" | "image";
   materials?: OverlayMaterialInput[];
+  shotDurations?: number[];
   durationSeconds: number;
   title?: string;
   audioUrl?: string;
@@ -154,12 +155,17 @@ export function buildOverlayCompositionPayload(input: OverlayCompositionInput): 
   const title = input.title?.trim();
   const copy = input.copy?.trim();
   const requestId = input.requestId?.trim();
+  const processRules = {
+    ...(!audioUrl ? { videoDuration: input.durationSeconds } : {}),
+    ...(input.shotDurations ? { shotDurations: input.shotDurations } : {}),
+  };
   return {
     ...(requestId ? { requestId } : {}),
     styleId,
     overlayUrl,
     ...(title ? { title } : {}),
-    ...(audioUrl ? { audioUrl, ...(copy ? { copy } : {}) } : { processRules: { videoDuration: input.durationSeconds } }),
+    ...(audioUrl ? { audioUrl, ...(copy ? { copy } : {}) } : {}),
+    ...(!audioUrl || input.shotDurations ? { processRules } : {}),
     materials: resolvedMaterials,
     packRules: { backgroundMusic: { audioSwitch: false } },
   };

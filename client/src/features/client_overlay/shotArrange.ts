@@ -44,7 +44,8 @@ export function parseAssetUrls(raw: string): ShotAsset[] {
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter((line) => /^https?:\/\/\S+$/i.test(line));
-  return lines.map((url, index) => {
+  // 同组按完整直链去重，保留首次出现的位置与签名参数。
+  return [...new Set(lines)].map((url, index) => {
     const clean = url.split(/[?#]/)[0];
     const tail = clean.split("/").filter(Boolean).pop() || `素材 ${index + 1}`;
     return {
@@ -68,11 +69,12 @@ function decodeURIComponentSafe(value: string): string {
 /** 按用户输入的每镜口播与秒数（精度 0.1 秒，总长上限 600 秒）生成连续分镜字幕时间段。 */
 export function buildSubtitleCues(
   shots: Pick<StoryboardShot, "text" | "seconds">[],
-): { cues: SubtitleCue[]; totalSeconds: number; fullCopy: string } {
+): { cues: SubtitleCue[]; shotDurations: number[]; totalSeconds: number; fullCopy: string } {
   if (shots.length === 0) {
     throw new Error("请至少保留一个分镜。");
   }
   const cues: SubtitleCue[] = [];
+  const shotDurations: number[] = [];
   let cursorTicks = 0;
   for (let i = 0; i < shots.length; i += 1) {
     const parsed = Number(shots[i].seconds);
@@ -80,6 +82,8 @@ export function buildSubtitleCues(
     if (!Number.isFinite(parsed) || parsed < 0.1 || Math.abs(parsed * 10 - ticks) > 1e-6 || ticks < 1) {
       throw new Error(`第 ${i + 1} 镜时长须为不小于 0.1 的十分之一秒数。`);
     }
+    // 无口播的镜头仍占用主轨时间，不能从过滤后的字幕反推切点。
+    shotDurations.push(ticks / 10);
     const startSeconds = cursorTicks / 10;
     cursorTicks += ticks;
     const endSeconds = cursorTicks / 10;
@@ -95,7 +99,7 @@ export function buildSubtitleCues(
   if (fullCopy.length > 20000) {
     throw new Error("分镜总口播字数不能超过 20000。");
   }
-  return { cues, totalSeconds: cursorTicks / 10, fullCopy };
+  return { cues, shotDurations, totalSeconds: cursorTicks / 10, fullCopy };
 }
 
 /** 按分组收集待选位置，先扣除锁定素材，同组同一方案内不重复；不展开整个组合空间。 */

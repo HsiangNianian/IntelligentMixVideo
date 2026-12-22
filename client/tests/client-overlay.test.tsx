@@ -1,6 +1,7 @@
 /** 端侧透明叠加配置与提交行为测试：验证 3 Mbps VP9 默认码率、arraybuffer 内存输出及 overlayUrl 合成契约；执行 bun run test client-overlay.test.tsx。 */
-import { expect, test } from "bun:test";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { expect, spyOn, test } from "bun:test";
+import * as webRenderer from "@remotion/web-renderer";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import {
   BITRATE_PRESETS,
   DEFAULT_OVERLAY_BITRATE,
@@ -319,7 +320,7 @@ test("幂等重试复用 requestId 且首次状态查询失败不丢失 taskId",
     if (href.endsWith("/api/v1/video-compositions") && init?.method === "POST") {
       postCount += 1;
       postBodies.push(JSON.parse(String(init.body)));
-      if (postCount === 1) throw new Error("网络超时");
+      if (postCount <= 2) throw new Error(`网络超时 ${postCount}`);
       return Response.json({ code: 200, message: "操作成功", data: "22222222-2222-4222-8222-222222222222" });
     }
     if (href.endsWith("/api/v1/video-compositions/22222222-2222-4222-8222-222222222222")) {
@@ -350,14 +351,21 @@ test("幂等重试复用 requestId 且首次状态查询失败不丢失 taskId",
     target: { value: "https://oss.joyfile.net/a/bg.mp4" },
   });
 
+  fireEvent.change(screen.getByLabelText(/可选配音 HTTPS 直链/), { target: { value: "https://oss.example.com/a.wav" } });
+  fireEvent.change(screen.getByLabelText(/字幕文案/), { target: { value: "配音原稿" } });
   // 第一次提交网络失败，重试第二次必须复用同一个 requestId。
   fireEvent.click(screen.getByRole("button", { name: "提交云端 IMS 叠加" }));
-  await waitFor(() => expect(screen.getByText("网络超时")).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("网络超时 1")).toBeTruthy());
   fireEvent.click(screen.getByRole("button", { name: "提交云端 IMS 叠加" }));
 
-  // 第二次 POST 成功但首次 GET 失败，taskId 仍立即显示在界面上。
+  // 仅配音文案改变也须分配新键，受理后即使首次 GET 失败也保留 taskId。
+  await screen.findByText("网络超时 2");
+  fireEvent.change(screen.getByLabelText(/字幕文案/), { target: { value: "修订稿" } });
+  fireEvent.click(screen.getByRole("button", { name: "提交云端 IMS 叠加" }));
   await waitFor(() => expect(screen.getByText(/任务 22222222-2222-4222-8222-222222222222/)).toBeTruthy());
-  expect(postBodies).toHaveLength(2);
+  expect(postBodies).toHaveLength(3);
+  expect(postBodies[2].copy).toBe("修订稿");
+  expect(postBodies[2].requestId).not.toBe(postBodies[1].requestId);
   expect(postBodies[0].requestId).toBe(postBodies[1].requestId);
   expect(typeof postBodies[0].requestId).toBe("string");
 
@@ -493,6 +501,7 @@ test("parseAssetUrls 与 buildSubtitleCues 解析公网素材与自由分镜时�
     { text: "   ", seconds: "0.5" },
     { text: "第三镜收尾", seconds: "2.3" },
   ]);
+  expect(built.shotDurations).toEqual([1.5, 0.5, 2.3]);
   expect(built.totalSeconds).toBe(4.3);
   expect(built.fullCopy).toBe("第一镜开场\n第三镜收尾");
   expect(built.cues).toEqual([
@@ -549,10 +558,13 @@ test("planShots 与 randomPlan 正确执行均衡轮换、三镜去重与低重�
   const first = balanced.at(0n);
   const second = balanced.at(1n);
   const pickedIdx = randomPlan(balanced, first, [second], (x) => x);
-  const picked = balanced.at(pickedIdx);
+  expect(pickedIdx).not.toBeNull();
+  const picked = balanced.at(pickedIdx!);
   expect(samePlan(picked, first, (x) => x)).toBe(false);
   expect(samePlan(picked, second, (x) => x)).toBe(false);
   expect(picked).toEqual(["a3", "b3", "c3"]);
+  expect(randomPlan(balanced, first, [second, picked], (x) => x)).toBe(0n);
+  expect(randomPlan(balanced, first, [first, second, picked], (x) => x)).toBeNull();
 });
 
 // 场景：resolveTrackCueFrame 在分镜字幕时间轴跨镜切换文案并归零局部帧，空白间隔隐藏字幕。
@@ -633,13 +645,14 @@ test("buildOverlayCompositionPayload 支持多镜头素材数组与可选 HTTPS 
     styleId: "tpl-1",
     overlayUrl: "https://oss.example.com/overlay.webm",
     materials,
+    shotDurations: [2, 2.5],
     durationSeconds: 4.5,
   });
   expect(silent).toEqual({
     styleId: "tpl-1",
     overlayUrl: "https://oss.example.com/overlay.webm",
     materials,
-    processRules: { videoDuration: 4.5 },
+    processRules: { videoDuration: 4.5, shotDurations: [2, 2.5] },
     packRules: { backgroundMusic: { audioSwitch: false } },
   });
 
@@ -684,11 +697,17 @@ test("uploadClientOverlay 上传透明 WebM 并解析服务端返回的 overlayU
   expect(uploaded.frames).toBe(150);
 });
 
-// 场景：分镜排序模式下勾选多套方案并批量提交 IMS，全部复用同一 overlayUrl 但按方案携带不同顺序的 materials 与独立 requestId。
-test("分镜排序模式批量提交复用同一 overlayUrl 并按方案提交不同镜头序列", async () => {
-  const submittedPayloads: Record<string, unknown>[] = [];
-  let seq = 0;
+// 场景：只去重同组完整直链，无法用重复粘贴的同一素材填满共享组的两镜。
+test("同组去重保留第一次出现的位置与签名差异", () => {
+  const url = "https://cdn.example.com/a.jpg";
+  const items = parseAssetUrls(`${url}\n ${url}  \n${url}?v=2`);
+  expect(items.map((item) => item.url)).toEqual([url, `${url}?v=2`]);
+  const one = parseAssetUrls(`${url}\n${url}`);
+  expect(() => planShots([{ name: "共享组", items: one }], [{ group: 0 }, { group: 0 }], "balanced")).toThrow(/素材不足/);
+});
 
+/** 复用包含示例字幕的模板，交由各测试单独控制上传、合成和查询响应。 */
+function mockStoryboard(handle: (href: string, init?: RequestInit) => Promise<Response>) {
   fetchMock.mockImplementation((async (url, init) => {
     const href = String(url);
     if (href.endsWith("/template")) return jsonListResponse([savedTemplate()]);
@@ -711,15 +730,86 @@ test("分镜排序模式批量提交复用同一 overlayUrl 并按方案提交�
         { status: 200, headers: { "content-type": "text/html" } },
       );
     }
+    return handle(href, init);
+  }) as typeof fetch);
+}
+
+// 场景：重选模板可以取消旧上传，新渲染不显示单段旧字幕，旧上传迟到也不能覆盖新地址。
+test("分镜空字幕、切换模板和过期叠加地址按最新配置生效", async () => {
+  spyOn(webRenderer, "canRenderMediaOnWeb").mockResolvedValue({ canRender: true } as webRenderer.CanRenderMediaOnWebResult);
+  const encode = spyOn(webRenderer, "renderMediaOnWeb").mockResolvedValue({
+    getBlob: async () => new Blob(["透明视频"], { type: "video/webm" }),
+  } as Awaited<ReturnType<typeof webRenderer.renderMediaOnWeb>>);
+  let release!: (response: Response) => void;
+  const firstUpload = new Promise<Response>((resolve) => { release = resolve; });
+  const signals: AbortSignal[] = [];
+  const url = "https://cdn.example.com/new.webm";
+  mockStoryboard(async (href, init) => {
+    if (href.endsWith("/overlays")) {
+      signals.push(init!.signal!);
+      return signals.length === 1 ? firstUpload : Response.json({ overlayUrl: url });
+    }
+    return Response.json({});
+  });
+  render(<ClientOverlayWorkspace />);
+  const template = await screen.findByRole("button", { name: savedTemplate().name });
+  fireEvent.click(template);
+  await screen.findByText(/已加载「/);
+  fireEvent.change(screen.getByLabelText(/字幕文案/), { target: { value: "旧单段字幕" } });
+  fireEvent.click(screen.getByRole("button", { name: "开启分镜排序模式" }));
+  const renderButton = screen.getByRole("button", { name: /开始端侧渲染 WEBM/ });
+  fireEvent.click(renderButton);
+  await waitFor(() => expect(signals).toHaveLength(1));
+  const { tracks } = encode.mock.calls[0][0].inputProps as { tracks: LoadedCloudTrack[] };
+  expect(resolveTrackCueFrame({
+    frame: 12, compositionFps: 30, compositionDurationInFrames: 150, track: tracks[0], loopToFill: false,
+  }).visible).toBe(false);
+
+  fireEvent.click(template);
+  expect(signals[0].aborted).toBe(true);
+  await screen.findByText(/已加载「/);
+  fireEvent.click(renderButton);
+  const overlay = screen.getByLabelText(/透明叠加视频公网直链/) as HTMLInputElement;
+  await waitFor(() => expect(overlay.value).toBe(url));
+  await act(async () => release(Response.json({ overlayUrl: "https://cdn.example.com/old.webm" })));
+  expect(overlay.value).toBe(url);
+
+  // 分镜校验独立于自动上传的指纹，改回有效配置后可手填新的地址。
+  fireEvent.change(screen.getByLabelText("素材组 1 链接"), { target: { value: "https://cdn.example.com/a.jpg" } });
+  fireEvent.change(screen.getByLabelText("素材组 2 链接"), { target: { value: "https://cdn.example.com/b.jpg" } });
+  fireEvent.click(screen.getByRole("checkbox"));
+  const submit = screen.getByRole("button", { name: /批量提交已选 1 套/ }) as HTMLButtonElement;
+  expect(submit.disabled).toBe(false);
+  fireEvent.change(screen.getByLabelText("第 1 镜时长"), { target: { value: "0" } });
+  expect(submit.disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText("第 1 镜时长"), { target: { value: "4" } });
+  expect(submit.disabled).toBe(true);
+  fireEvent.change(overlay, { target: { value: "https://cdn.example.com/manual.webm" } });
+  expect(submit.disabled).toBe(false);
+});
+
+// 场景：分镜排序模式下勾选多套方案并批量提交 IMS，全部复用同一 overlayUrl 但按方案携带不同顺序的 materials 与独立 requestId。
+test("分镜排序模式批量提交复用同一 overlayUrl 并按方案提交不同镜头序列", async () => {
+  const submittedPayloads: Record<string, unknown>[] = [];
+  let seq = 0;
+
+  const timers = spyOn(window, "setInterval");
+  let gets = 0;
+  mockStoryboard(async (href, init) => {
     if (href.endsWith("/api/v1/video-compositions") && init?.method === "POST") {
       seq += 1;
       submittedPayloads.push(JSON.parse(String(init.body)));
+      if (seq === 2) throw new Error("批次响应丢失");
       return Response.json({ code: 200, message: "操作成功", data: `33333333-3333-4333-8333-33333333333${seq}` });
     }
+    if (href.includes("/api/v1/video-compositions/")) {
+      if (++gets <= 2) throw new Error("整轮网络中断");
+      return Response.json({ taskId: href.split("/").pop(), status: "succeeded", stage: "completed" });
+    }
     return Response.json({});
-  }) as typeof fetch);
+  });
 
-  render(<ClientOverlayWorkspace />);
+  const view = render(<ClientOverlayWorkspace />);
   fireEvent.click(screen.getByRole("button", { name: "开启分镜排序模式" }));
   fireEvent.click(await screen.findByRole("button", { name: savedTemplate().name }));
   await waitFor(() => expect(screen.getByText(/已加载「/)).toBeTruthy());
@@ -757,9 +847,30 @@ test("分镜排序模式批量提交复用同一 overlayUrl 并按方案提交�
   expect(submittedPayloads[0].overlayUrl).toBe("https://oss.joyfile.net/imv/video_composition/overlays/shared/overlay.webm");
   expect(submittedPayloads[1].overlayUrl).toBe("https://oss.joyfile.net/imv/video_composition/overlays/shared/overlay.webm");
   expect(submittedPayloads[0].audioUrl).toBe("https://oss.joyfile.net/imv/voice/demo.wav");
+  expect(submittedPayloads[0].processRules).toEqual({ shotDurations: [1.5, 2.5] });
   expect(submittedPayloads[0].copy).toBe("开场第一镜\n第二镜特写");
   expect(submittedPayloads[0].requestId).not.toBe(submittedPayloads[1].requestId);
   const materialSets = submittedPayloads.map((p) => (p.materials as { fileUrl: string }[]).map((m) => m.fileUrl));
   expect(materialSets).toContainEqual(["https://oss.example.com/g1_a.mp4", "https://oss.example.com/g2_a.mp4"]);
   expect(materialSets).toContainEqual(["https://oss.example.com/g1_b.mp4", "https://oss.example.com/g2_b.mp4"]);
+
+  // 重载不自动重提。只重试丢失响应的第二套并保留已受理的第一套。
+  await screen.findByText("批次响应丢失");
+  view.unmount();
+  render(<ClientOverlayWorkspace />);
+  const retry = await screen.findByRole("button", { name: /按原请求重试/ });
+  expect(submittedPayloads).toHaveLength(2);
+  fireEvent.click(retry);
+  await waitFor(() => expect(screen.getAllByText(/queued \/ queued/)).toHaveLength(2));
+  expect(submittedPayloads).toHaveLength(3);
+  expect(submittedPayloads[2]).toEqual(submittedPayloads[1]);
+
+  // 触发同一个周期回调两次，整轮查询断线也能在下一轮恢复。
+  const poll = timers.mock.calls.filter(([, ms]) => ms === 5000).pop()?.[0];
+  if (typeof poll !== "function") throw new Error("未安排批量查询");
+  await act(async () => { poll(); });
+  expect(gets).toBe(2);
+  await act(async () => { poll(); });
+  await waitFor(() => expect(screen.getAllByText(/succeeded \/ completed/)).toHaveLength(2));
+  expect(gets).toBe(4);
 });

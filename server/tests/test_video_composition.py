@@ -2192,7 +2192,7 @@ def test_request_openapi_hides_internal_mode_and_uses_camel_case(client):
     assert "callbackUrl" not in schema["required"]
     assert "compositionMode" not in schema["properties"] and "composition_mode" not in schema["properties"]
     assert "copy" in schema["properties"]
-    assert set(schemas["ProcessRules"]["properties"]) == {"videoDuration"}
+    assert set(schemas["ProcessRules"]["properties"]) == {"videoDuration", "shotDurations"}
 
 
 @pytest.mark.parametrize("code,error,expected", [

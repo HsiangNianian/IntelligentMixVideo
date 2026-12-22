@@ -252,7 +252,8 @@ export function applyRequestedText(
   overrides: RequestedTextOverrides,
 ): LoadedCloudTrack {
   const target = track.textTarget;
-  if (target === "subtitle" && overrides.subtitleCues && overrides.subtitleCues.length > 0) {
+  if (target === "subtitle" && overrides.subtitleCues) {
+    if (!overrides.subtitleCues.length) return { ...track, subtitleCues: [] };
     const first = applyRequestedText({ ...track, subtitleCues: undefined }, { subtitle: overrides.subtitleCues[0].text });
     return { ...first, subtitleCues: overrides.subtitleCues };
   }
@@ -343,7 +344,7 @@ export function resolveTrackFrame(params: {
   return { visible, localFrame, targetInnerFrames };
 }
 
-/** 结合分镜字幕时间轴计算当前帧的可见性、局部帧号与命中字幕；无分镜字幕时回退整轨时序。 */
+/** 结合分镜字幕时间轴计算当前帧的可见性、局部帧号与命中字幕；未提供时间轴时沿用整轨时序，显式空数组隐藏字幕。 */
 export function resolveTrackCueFrame(params: {
   frame: number;
   compositionFps: number;
@@ -360,7 +361,7 @@ export function resolveTrackCueFrame(params: {
   activeText: string | null;
 } {
   const cues = params.track.textTarget === "subtitle" ? params.track.subtitleCues : undefined;
-  if (!cues || cues.length === 0) {
+  if (!cues) {
     return { ...resolveTrackFrame(params), activeText: null };
   }
   const compFps = Math.max(1, params.compositionFps);

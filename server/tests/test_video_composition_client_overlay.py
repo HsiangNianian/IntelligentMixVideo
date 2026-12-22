@@ -398,10 +398,11 @@ async def test_overlay_tasks_use_isolated_db_status_and_idempotent_request_id(
 
 
 @pytest.mark.anyio
-async def test_assemble_extends_single_image_background_for_overlay_url(
-    composition_case, composition_runtime, monkeypatch,
+@pytest.mark.parametrize("shots", [None, [1.5, 2, 1.5]])
+async def test_assemble_overlay_background_with_optional_storyboard(
+    composition_case, composition_runtime, monkeypatch, shots,
 ):
-    """携带 overlayUrl 的纯素材无声模式使用单张图片底片时，自动延长图片至目标时长（如 5 秒）。"""
+    """从请求快照恢复后按分镜切点保留全部画面，未指定时长的单图仍可延长至成片结束。"""
     store.initialize_schema()
     request = {
         "styleId": composition_case["request"]["styleId"],
@@ -409,7 +410,11 @@ async def test_assemble_extends_single_image_background_for_overlay_url(
         "materials": [{"fileUrl": "https://cdn.example.com/bg.jpg", "type": "image"}],
         "processRules": {"videoDuration": 5},
     }
-    record = store.create(request, composition_runtime.settings.output())
+    if shots:
+        request["materials"] = [{"fileUrl": f"https://cdn.example.com/{i}.jpg", "type": "image"} for i in range(3)]
+        request["processRules"]["shotDurations"] = shots
+    snapshot = CompositionRequest.model_validate(request).model_dump(mode="json", by_alias=True)
+    record = store.create(snapshot, composition_runtime.settings.output())
     record = store.advance(
         record, "assembling",
         template=composition_case["template"],
@@ -423,15 +428,64 @@ async def test_assemble_extends_single_image_background_for_overlay_url(
     )
 
     async def fake_storage(self):
+        """隔离 IMS 存储地址查询。"""
         return "outin-bucket.oss-cn-shanghai.aliyuncs.com"
 
     monkeypatch.setattr(ims.IMS, "storage_location", fake_storage)
     await service.Job(composition_runtime, record, composition_runtime.settings).assemble()
     saved = store.get(record["task_id"])
     assert saved["stage"] == "submitting"
-    assert saved["data"]["material_durations"] == [5.0]
-    bg_clip = saved["data"]["timeline"]["VideoTracks"][0]["VideoTrackClips"][0]
-    assert bg_clip["Type"] == "Image" and bg_clip["TimelineOut"] == 5.0
+    assert saved["data"]["material_durations"] == (shots or [5.0])
+    clips = saved["data"]["timeline"]["VideoTracks"][0]["VideoTrackClips"]
+    assert [clip["MediaURL"] for clip in clips] == [item["fileUrl"] for item in request["materials"]]
+    assert [(clip["TimelineIn"], clip["TimelineOut"]) for clip in clips] == (
+        [(0, 1.5), (1.5, 3.5), (3.5, 5)] if shots else [(0, 5)]
+    )
+    assert all(clip["Type"] == "Image" for clip in clips)
+
+
+@pytest.mark.parametrize("shots", [[], [5], [2, 3, 1], [2, 2], [0, 5], [1.25, 3.75], ["2", 3], [True, 4], [600, 1]])
+def test_invalid_shot_durations_are_rejected(client, composition_case, shots):
+    """镜数、总长、步长和类型必须匹配，在预检和入队之前返回 422。"""
+    request = {
+        "styleId": composition_case["request"]["styleId"],
+        "overlayUrl": "https://cdn.example.com/mobile/overlay.webm",
+        "materials": [{"fileUrl": f"https://cdn.example.com/{i}.jpg", "type": "image"} for i in range(2)],
+        "processRules": {"videoDuration": 5, "shotDurations": shots},
+    }
+    response = client.post("/api/v1/video-compositions", json=request)
+    assert response.status_code == 422
+    assert response.json() == {"code": 422, "message": "请求参数无效", "data": None}
+    assert not store.pending([], 10)
+
+
+@pytest.mark.anyio
+async def test_voice_storyboard_probes_each_video_and_only_adjusts_tail(monkeypatch):
+    """长视频仅用指定部分，配音尾差只调整末镜，超出容差或后续视频过短时拒绝组装。"""
+    request = CompositionRequest.model_validate({
+        "styleId": str(uuid4()), "audioUrl": "https://cdn.example.com/voice.wav", "copy": "配音",
+        "overlayUrl": "https://cdn.example.com/overlay.webm",
+        "materials": [{"fileUrl": f"https://cdn.example.com/{i}.mp4", "type": "video"} for i in range(2)],
+        "processRules": {"shotDurations": [1.5, 2]},
+    })
+    lengths = [12, 2.05]
+
+    async def probe(url, timeout):
+        """首镜已长于成片，末镜仍须单独探测。"""
+        return lengths[0] if url.endswith("0.mp4") else lengths[1]
+
+    monkeypatch.setattr(media, "video_duration", probe)
+    shots = request.process_rules.shot_durations
+    for duration, tail in [(3.45, 1.95), (3.55, 2.05)]:
+        assert await media.material_durations(request.materials, duration, 10, shot_durations=shots) == [1.5, tail]
+    assert shots == [1.5, 2]
+    with pytest.raises(CompositionError) as exc:
+        await media.material_durations(request.materials, 3.551, 10, shot_durations=shots)
+    assert exc.value.error["code"] == "storyboard_duration_mismatch"
+    lengths[1] = 1.99
+    with pytest.raises(CompositionError) as exc:
+        await media.material_durations(request.materials, 3.5, 10, shot_durations=shots)
+    assert exc.value.error["code"] == "materials_duration_insufficient"
 
 
 @pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, reason="需要本机 ffmpeg/ffprobe")

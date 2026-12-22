@@ -43,8 +43,8 @@ async function request<T>(path: string, body?: Record<string, unknown>, signal?:
 }
 
 /** 提交现有合成协议，返回创建接口 data 中的任务标识。 */
-export async function createComposition(payload: Record<string, unknown>, base?: string): Promise<string> {
-  const { data } = await request<{ data: string }>("", payload, undefined, base);
+export async function createComposition(payload: Record<string, unknown>, base?: string, signal?: AbortSignal): Promise<string> {
+  const { data } = await request<{ data: string }>("", payload, signal, base);
   return data;
 }
 
