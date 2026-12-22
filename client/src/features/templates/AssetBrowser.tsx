@@ -34,6 +34,8 @@ export interface AssetCard {
   selected?: boolean;
   disabled?: boolean;
   onSelect: () => void;
+  /** 始终显示在封面下方的独立操作，不与封面按钮嵌套。 */
+  secondaryAction?: ReactNode;
   /** 行右侧的操作按钮（如重命名、删除）；它们是选择按钮的兄弟节点，避免按钮嵌套。 */
   actions?: ReactNode;
   /** 名称下方的附加说明。 */
@@ -74,8 +76,9 @@ function Card({ card, grid, previewOnly }: { card: AssetCard; grid: boolean; pre
           {selected ? <Check className="size-3" aria-hidden="true" /> : <Plus className="size-3" aria-hidden="true" />}
         </span>}
       </Button>
+      {card.secondaryAction}
       {previewOnly && note && <span className="sr-only">{note}</span>}
-      {/* 窄预览只在角落放一个入口，给中央留出添加区域。 */}
+      {/* 重命名和删除仍收在角落的管理菜单。 */}
       {actions && (previewOnly ? (
         <Popover open={actionsOpen} onOpenChange={setActionsOpen}>
           <PopoverTrigger asChild>

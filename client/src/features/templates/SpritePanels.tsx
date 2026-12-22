@@ -86,7 +86,7 @@ export function SpriteCatalog({ catalog, placed, onAdd }: { catalog: Catalog; pl
         <h2 className="flex items-center gap-1.5 text-[13px] font-semibold"><Wand2 className="size-3.5" aria-hidden="true" />AI 资产</h2>
       </div>
       <p className="text-[11px] text-muted-foreground">{category === "title" || category === "subtitle" || category === "bilingual"
-        ? "点击字效应用到所选标题或字幕。要固定文案和显示时间，请点卡片右上角的「⋯」，选择「加为气泡字」。"
+        ? "点封面应用到标题或字幕，点「加为气泡字」在当前播放位置插入固定文字。"
         : "资产画面以透明层叠加在预览上。转场加入统一列表，视频特效与画面特效共用一个名额。"}</p>
       {catalog.error && <p role="alert" className="text-[11px] text-destructive">{catalog.error}</p>}
       {catalog.assets && !catalog.assets.length && <p role="status" className="text-[11px] text-muted-foreground">还没有资产，请在字效工作区预览成功版本后点击右上角「保存资产」。</p>}
@@ -110,9 +110,12 @@ export function SpriteCatalog({ catalog, placed, onAdd }: { catalog: Catalog; pl
               label: `添加 AI 资产：${asset.name}`,
               cover: (active) => <SpriteCover asset={asset} active={active} />,
               onSelect: () => onAdd(asset),
+              secondaryAction: asset.kind === SpriteKind.TEXT && (
+                <Button type="button" variant="outline" size="sm" className="mt-1 h-6 w-full px-0! text-[11px]"
+                  aria-label={`加为气泡字：${asset.name}`} onClick={() => onAdd(asset, "bubble")}>加为气泡字</Button>
+              ),
               // 在用资产的删除按钮保留读屏说明，悬停在禁用按钮外层时也能看到原因。
               actions: <>
-                {asset.kind === SpriteKind.TEXT && <Button type="button" variant="secondary" size="sm" className="h-6 px-1.5 text-[11px]" aria-label={`加为气泡字：${asset.name}`} onClick={() => onAdd(asset, "bubble")}>加为气泡字</Button>}
                 <Hint label="重命名资产"><Button type="button" variant="secondary" size="icon" className="size-6" aria-label={`重命名 AI 资产：${asset.name}`} onClick={() => { setRenaming(asset); setNewName(asset.name); setNewTextCategory(textCategoryOf(asset)); setRenameError(""); }}><Pencil className="size-3.5" aria-hidden="true" /></Button></Hint>
                 <Hint label={inUse ? "当前模板正在使用，移除片段后才能删除" : "删除资产"}><span className="inline-flex"><Button type="button" variant="secondary" size="icon" className="size-6" disabled={inUse} aria-describedby={inUse ? `sprite-in-use-${asset.id}` : undefined} aria-label={`删除 AI 资产：${asset.name}`} onClick={() => { setDeleting(asset); setRemoveError(""); }}><Trash2 className="size-3.5" aria-hidden="true" /></Button></span></Hint>
               </>,

@@ -305,6 +305,26 @@ export function addTrack(draft: Draft, asset: EffectAsset, target: EffectTarget,
   return { draft: { ...draft, tracks: [...draft.tracks, track] }, id: track.id };
 }
 
+/** 右侧裁剪保留精确起点，平移保留固定时长；只有离开片尾才将开放时长改成秒数。 */
+export function setBubbleInterval(draft: Draft, id: string, start: number, end: number, duration: number): Draft {
+  const clip = draft.clips.find((item) => item.id === id && item.fixed_text !== undefined);
+  if (!clip) return draft;
+  const previous = resolveTrack(fixedTextTrack(clip), duration, PREVIEW_FPS);
+  const sameStart = start === previous.start;
+  if (sameStart && end === previous.end) return draft;
+  const percent = clip.start_mode === "percent";
+  const nextStart = sameStart ? clip.start : percent ? Number((start / duration * 100).toFixed(6)) : Number(start.toFixed(3));
+  // 预览起点已对齐到帧，实际模板起点可能在半帧处。裁剪时从保存的起点算到目标帧。
+  const seconds = percent ? duration * nextStart / 100 : nextStart;
+  const moving = !sameStart && end !== previous.end;
+  const keepDuration = clip.duration === null ? end === duration : moving;
+  return setTrackTiming(draft, id, {
+    start_mode: percent ? "percent" : "seconds",
+    start: nextStart,
+    duration: keepDuration ? clip.duration : Number((end - seconds).toFixed(6)),
+  });
+}
+
 /** 参数表单保存规则，不依赖预览视频长度。 */
 export function setTrackTiming(draft: Draft, id: string, timing: Pick<EffectTrack, "start_mode" | "start" | "duration">): Draft {
   const fixed = draft.clips.find((clip) => clip.id === id && clip.fixed_text !== undefined);

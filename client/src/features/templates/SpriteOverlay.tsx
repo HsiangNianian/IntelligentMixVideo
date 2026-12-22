@@ -8,7 +8,7 @@
 import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent, type Ref } from "react";
 import { apiBase } from "@/lib/api-base";
 import { HOST_FONTS, sendPreviewFonts } from "@/features/sprites/previewFonts";
-import type { SpriteClip } from "./timeline";
+import { spriteTransformAt, type SpriteClip } from "./timeline";
 import { debugLog, diagnosticsEnabled, oneLine } from "@/lib/diagnostics";
 
 /** 父预览仅推送当前时间；播放、暂停、拖动都以同一时间驱动，不会产生时钟漂移。 */
@@ -74,6 +74,9 @@ export function SpriteOverlay({ ref, clips, stageAspect, initialTime, selectedId
   // 已挂载播放器的片段，随预览时间在 flush 中更新；shown 同步记录最新的集合，让逐帧调用只在集合变化时提交渲染。
   const [mounted, setMounted] = useState(() => nearby(clips, initialTime, []));
   const shown = useRef(mounted);
+  // 气泡可短至一帧，选框按播放器的精确时间判断，不能根据进度条的十分之一秒刻度判断。
+  const [activeBubbles, setActiveBubbles] = useState<string[]>([]);
+  const visibleBubbles = useRef(activeBubbles);
   // 通道在片段移动、改名时稳定；换资产或覆盖成新版本时更新，旧页面迟到的消息不再生效。
   const channels = useRef(new Map<string, { source: string; channel: string }>());
   for (const clip of clips) {
@@ -87,7 +90,7 @@ export function SpriteOverlay({ ref, clips, stageAspect, initialTime, selectedId
     const frame = frames.current.get(clip.id);
     if (!frame || !hosts.current.has(clip.id)) return;
     const values = clip.values ?? {};
-    const transform = (clip.opening && time.current < clip.opening.end ? clip.opening.transform : clip.transform) ?? {};
+    const transform = spriteTransformAt(clip, time.current);
     const key = JSON.stringify([values, transform]);
     if (sent.current.get(clip.id) === key) return;
     sent.current.set(clip.id, key);
@@ -106,8 +109,13 @@ export function SpriteOverlay({ ref, clips, stageAspect, initialTime, selectedId
     }
     frame.contentWindow?.postMessage({ type: "imv-preview-update", channel: channels.current.get(clip.id)?.channel, requestId: requests.current, values, background: "", host: { transform } }, "*");
   }
-  /** 按最新片段与时间更新需要挂载的播放器；集合不变时不触发渲染。 */
+  /** 按最新片段与时间更新气泡选框及预加载的播放器；集合不变时不触发渲染。 */
   function remount() {
+    const bubbles = latest.current.filter((clip) => clip.slot === "bubble" && time.current >= clip.start && time.current < clip.end).map((clip) => clip.id);
+    if (bubbles.join() !== visibleBubbles.current.join()) {
+      visibleBubbles.current = bubbles;
+      setActiveBubbles(bubbles);
+    }
     const next = nearby(latest.current, time.current, shown.current);
     if (next.join() === shown.current.join()) return;
     shown.current = next;
@@ -263,7 +271,9 @@ export function SpriteOverlay({ ref, clips, stageAspect, initialTime, selectedId
     };
   }, []);
 
-  const selected = clips.find((clip) => clip.id === selectedId && clip.canvas?.movable);
+  // 不让时段外的透明气泡选框挡住其他可见对象。
+  const selected = clips.find((clip) => clip.id === selectedId && clip.canvas?.movable
+    && (clip.slot !== "bubble" || activeBubbles.includes(clip.id)));
   const active = new Set(mounted);
   return (
     <div className="pointer-events-none absolute inset-0 overflow-hidden" aria-hidden={clips.length === 0}>
@@ -281,9 +291,11 @@ export function SpriteOverlay({ ref, clips, stageAspect, initialTime, selectedId
           style={{ colorScheme: "light", visibility: "hidden", aspectRatio: clip.aspect, ...(clip.aspect > stageAspect ? { height: "100%" } : { width: "100%" }) }}
         />
       ))}
-      {selected && onMove && <PositionHandle clip={selected} stageAspect={stageAspect} onMove={onMove} />}
-      {onSelect && clips.filter((clip) => (clip.textTrackId || clip.slot === "bubble") && clip.canvas?.movable && clip.id !== selectedId && initialTime >= clip.start && initialTime < clip.end).map((clip) =>
+      {onSelect && clips.filter((clip) => clip.canvas?.movable && clip.id !== selectedId && (clip.slot === "bubble"
+        ? activeBubbles.includes(clip.id) : clip.textTrackId && initialTime >= clip.start && initialTime < clip.end)).map((clip) =>
         <PositionHandle key={clip.id} clip={clip} stageAspect={stageAspect} onSelect={onSelect} />)}
+      {/* 重叠时让选中框接收拖动，避免下面的字效抢走第一次按下。 */}
+      {selected && onMove && <PositionHandle clip={selected} stageAspect={stageAspect} onMove={onMove} />}
       {unsupported.length > 0 && <p role="status" className="absolute left-2 top-2 rounded bg-black/60 px-2 py-1 text-[11px] text-white">部分 AI 资产由旧版本生成，无法预览；请重新保存到资产。</p>}
       {fixed.length > 0 && <p role="status" className="absolute bottom-2 left-2 rounded bg-black/60 px-2 py-1 text-[11px] text-white">部分 AI 资产的预览不显示参数调整，请重新保存到资产；保存模板后的渲染不受影响。</p>}
     </div>

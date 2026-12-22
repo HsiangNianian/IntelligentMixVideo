@@ -5,8 +5,8 @@
 import type { ParameterValue } from "@/components/ParameterControl";
 import { SpriteKind } from "@/generated/imv/sprite/v1/sprite_pb";
 import type { SpriteAsset } from "@/features/sprites/model";
-import { BILINGUAL_PROP, type ClipTransform, type TransformField } from "@/features/sprites/parameters";
-import { boundText, defaultEditor, textKey, textRoles, type Draft, type RemotionClip, type TextRole, type TextLanguage } from "./model";
+import { BILINGUAL_PROP, contentLines, type ClipTransform, type TransformField } from "@/features/sprites/parameters";
+import { boundText, defaultEditor, singleRowText, textKey, textRoles, type Draft, type RemotionClip, type TextRole, type TextLanguage } from "./model";
 import { fixedTextTrack, setBilingual, validateTrack, type ResolvedTimeline } from "./tracks";
 import { compactTransitions, nextTransitionBoundary } from "./transitions";
 
@@ -61,18 +61,43 @@ function prepareTextBinding(draft: Draft, asset: SpriteAsset | undefined, known:
   return asset?.bilingual ? setBilingual(draft, role, true) : draft;
 }
 
+/** 复制这次的文字和样式，解除标题、字幕或旧用途绑定，保持摆放 ID 和层级。 */
+export function asBubble(clip: RemotionClip, asset: SpriteAsset, tracks: Draft["tracks"]): RemotionClip {
+  const source = boundText(tracks, clip);
+  const role = clip.text_target;
+  const english = asset.bilingual && role ? tracks.find((track) => track.target === role && track.language === "en") : undefined;
+  // 旧摆放可直接覆盖正文。多出的行合入末行，避免保留无法在气泡面板编辑的文字。
+  function copy(key: string, sample: string | undefined, fallback: string) {
+    const value = sample ?? clip.parameters[key] ?? asset.parameters.find((item) => item.field.key === key)?.defaultValue;
+    const text = typeof value === "string" ? value : fallback;
+    const rows = contentLines(asset);
+    // 英文单独绑定时固定只用上栏，与原字幕和标题的叠加预览一致。
+    if (source?.language === "en" || (key === BILINGUAL_PROP && rows === 1)) return singleRowText(text);
+    const parts = text.split("\n");
+    return parts.length <= rows ? text : [...parts.slice(0, rows - 1), parts.slice(rows - 1).join(" ")].join("\n");
+  }
+  return {
+    id: clip.id, sprite_id: clip.sprite_id, transform: clip.transform,
+    parameters: Object.fromEntries(Object.entries(clip.parameters).filter(([key]) => !BOUND_TEXT_PARAMETERS.includes(key))),
+    fixed_text: copy("text", role && source?.editor[role], defaultEditor.bubbleText),
+    ...(asset.bilingual ? { fixed_text_en: copy(BILINGUAL_PROP, role && english?.editor[role], "") } : {}),
+    start_mode: source?.start_mode ?? "seconds", start: source?.start ?? clip.start,
+    duration: source?.duration ?? (source ? asset.seconds || null : clip.duration),
+  };
+}
+
 /**
  * 添加一次摆放并按分类占用模板对象：字效作用于 `role`（当前选择的文字对象），转场追加到统一列表，视频特效占用 VFX 名额；
  * 名额已被占用时拒绝并说明原因，占用文字或交界处的片段起点与时长由 `timeClips` 按所占对象计算。
  * 叠加渲染要求所有片段的画布尺寸与帧率相同，所以与已添加片段画布不同的资产也在这里拒绝；`known` 是用来查找已添加片段资产的目录，服务端保存时仍会复核。
  */
-export function addClip(draft: Draft, asset: SpriteAsset, known: SpriteAsset[], role: TextRole = "title", language?: TextLanguage): Draft {
+export function addClip(draft: Draft, asset: SpriteAsset, known: SpriteAsset[], role: TextRole = "title", language?: TextLanguage, bubbleStart = 0): Draft {
   if (draft.tracks.length + draft.clips.length >= maxTracks) throw new Error("轨道数量不能超过 100");
   const clash = draft.clips
     .map((clip) => known.find((item) => item.id === clip.sprite_id))
     .find((item) => item && (item.width !== asset.width || item.height !== asset.height || item.fps !== asset.fps));
   if (clash) throw new Error(`「${asset.name}」的画布（${canvasLabel(asset)}）与已添加的「${clash.name}」（${canvasLabel(clash)}）不一致，叠加视频要求同一模板里的资产画布尺寸和帧率相同`);
-  const clip: RemotionClip = {
+  let clip: RemotionClip = {
     id: `sprite-${crypto.randomUUID()}`,
     sprite_id: asset.id,
     start: 0,
@@ -82,14 +107,7 @@ export function addClip(draft: Draft, asset: SpriteAsset, known: SpriteAsset[], 
   };
   if (asset.kind === SpriteKind.TEXT) {
     if (role === "bubble") {
-      // 把当前示例复制为独立文案，以后资产改版也不借用新的示例或业务文字。
-      const text = asset.parameters.find((item) => item.field.key === "text")?.defaultValue;
-      clip.fixed_text = typeof text === "string" ? text : defaultEditor.bubbleText;
-      if (asset.bilingual) {
-        const english = asset.parameters.find((item) => item.field.key === BILINGUAL_PROP)?.defaultValue;
-        clip.fixed_text_en = typeof english === "string" ? english : "";
-      }
-      clip.start_mode = "seconds";
+      clip = asBubble({ ...clip, start: bubbleStart }, asset, draft.tracks);
     } else {
       draft = prepareTextBinding(draft, asset, known, role, language);
       clip.text_target = role;

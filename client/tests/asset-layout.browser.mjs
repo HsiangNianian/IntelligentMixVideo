@@ -77,6 +77,11 @@ try {
     }
     const cards = page.getByRole("button", { name: /^添加 AI 资产：/ });
     const first = await cards.nth(0).boundingBox(), second = await cards.nth(1).boundingBox();
+    // 不依赖悬停或更多菜单。最窄素材栏也能直接点到完整的气泡字按钮。
+    const bubble = page.getByRole("button", { name: "加为气泡字：portrait" });
+    const shortcut = await bubble.boundingBox();
+    assert.ok(shortcut.y >= first.y + first.height && shortcut.width <= first.width + 1);
+    assert.ok(await bubble.evaluate(button => button.scrollWidth <= button.clientWidth));
     assert.equal(first.y, second.y);
     assert.ok(second.x >= first.x + first.width);
     assert.equal(await cards.first().innerText(), "");

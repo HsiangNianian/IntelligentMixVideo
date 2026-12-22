@@ -134,9 +134,9 @@ test("AI 气泡字在时间轴上独立显示固定文案", () => {
   ]);
   const bubbles = rows.filter((row) => row.actions[0]?.effectId === "bubble");
   expect(bubbles.map((row) => row.actions)).toMatchObject([
-    [{ targetId: id }],
-    [{ targetId: "a", effectName: "今日特惠", start: 1, end: 3 }],
-    [{ targetId: "b", effectName: "仅限今天", start: 5, end: 7 }],
+    [{ targetId: id, movable: false, flexible: false }],
+    [{ targetId: "a", effectName: "今日特惠", start: 1, end: 3, movable: true, flexible: true }],
+    [{ targetId: "b", effectName: "仅限今天", start: 5, end: 7, movable: true, flexible: true }],
   ]);
 });
 

@@ -79,7 +79,7 @@ function groupTransitionRows(rows: (Omit<TimelineRow, "actions"> & { actions: Pr
   return result.sort((a, b) => layer(a) - layer(b));
 }
 
-/** 时间轴上的 AI 资产片段：固定长度，按所占对象放进对应的行。 */
+/** 时间轴上的 AI 资产片段：独立气泡可编辑时段，其余片段按所占对象放进对应的行。 */
 export interface SpriteClip {
   id: string;
   spriteId: string;
@@ -108,6 +108,11 @@ export interface SpriteClip {
   bilingual?: boolean;
 }
 
+/** 同屏字幕在开场内沿用原位置，转换为气泡时取与播放器当前帧一致的摆放。 */
+export function spriteTransformAt(clip: SpriteClip, time: number): ClipTransform {
+  return (clip.opening && time < clip.opening.end ? clip.opening.transform : clip.transform) ?? {};
+}
+
 /**
  * 作用于文字的 Remotion 字效所替换的 IMS 文字对象；`bilingual` 里的片段是双语字效，它同时替换该对象的英文文字
  * （上栏中文、下栏英文都在同一个字效里）。
@@ -131,7 +136,8 @@ export function mergeSpriteRows(rows: ReturnType<typeof buildPreviewRows>, clips
   });
   for (const clip of clips.filter((item) => item.slot !== "title" && item.slot !== "subtitle")) {
     const action = {
-      id: clip.id, effectId: clip.slot ?? "remotion", start: clip.start, end: clip.end, movable: false, flexible: false,
+      id: clip.id, effectId: clip.slot ?? "remotion", start: clip.start, end: clip.end,
+      movable: clip.slot === "bubble", flexible: clip.slot === "bubble",
       // 读回的转场片段可能还没有选择交界处，此时只显示对象名称。
       label: clip.slot === "bubble" ? "AI 气泡字" : clip.slot === "transition" ? `镜头转场 ${clip.boundary ?? ""}`.trim() : clip.slot ? effectTargets[clip.slot] : "AI 资产",
       // 同一字效可重复摆放，时间条优先展示这次填写的文案。
