@@ -3,7 +3,7 @@
 [index.html](index.html) 是可维护的中文使用教程，配套 [print.css](print.css)
 和 [capture.ts](capture.ts) 截图步骤，输出可独立分发的 HTML 与 A4 PDF。
 **正文在每次发版前人工核对；CI 每次构建自动操作当前客户端、截图、添加编号并导出，不接入 AI。**
-本次教程适用于 **v0.9.26**，内容核对截至 **2026-12-21 的 dev `6c931e8`**。
+本次教程适用于 **v0.9.27**，内容核对截至 **2026-12-22 的 dev `8d311e2`**。
 
 ## 构建
 
@@ -107,7 +107,7 @@ SVG 作为图片加载，解码完成后再截图，不将标注字符串作为�
 | --- | --- | --- |
 | 首页与编辑器 | 封面点击与悬停操作、删除、撤销和重做 | [TemplateCard.tsx](../../client/src/components/studio/home/TemplateCard.tsx)、[模板编辑快捷键](../../client/src/features/templates/README.md) |
 | 字体库 | 选择家族、字形预览和详情页签 | [FontLibrary.tsx](../../client/src/features/fonts/FontLibrary.tsx) |
-| AI 资产 | 六类目录、先选文字对象再添加、双语能力优先 | [parameters.ts](../../client/src/features/sprites/parameters.ts)、[SpritePanels.tsx](../../client/src/features/templates/SpritePanels.tsx) |
+| AI 资产 | 六类目录、绑定标题或字幕、添加和转换 AI 气泡字、拖动调整时段 | [SpritePanels.tsx](../../client/src/features/templates/SpritePanels.tsx)、[气泡字操作](../../client/src/features/templates/README.md#把-ai-字效加为气泡字) |
 | 双语绑定 | 添加双语资产自动恢复英文对象、冲突与关闭限制 | [clips.ts](../../client/src/features/templates/clips.ts)、[TemplateInspector.tsx](../../client/src/features/templates/TemplateInspector.tsx) |
 | 字效生成 | 单语 1～4 行、双语 2 或 4 行、自动档 | [ChatPanel.tsx](../../client/src/features/remotion_templates/ChatPanel.tsx)、[LineCountPicker.tsx](../../client/src/features/remotion_templates/LineCountPicker.tsx) |
 | 关键词保存 | 旧资产关键词默认值的修复入口 | [字效工作区说明](../../client/src/features/remotion_templates/README.md) |
