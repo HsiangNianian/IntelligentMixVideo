@@ -22,6 +22,7 @@ import {
 import { loadOverlayState, saveOverlayState } from "@/features/client_overlay/overlayState";
 import { ClientOverlayWorkspace, mergeTaskStatus } from "@/features/client_overlay/ClientOverlayWorkspace";
 import { createComposition } from "@/features/video_composition/api";
+import { isClientOverlayEnabled } from "@/components/studio/Rail";
 import HomePage from "@/pages/HomePage";
 import { fetchMock } from "./setup";
 import { jsonListResponse, savedTemplate } from "./fixtures";
@@ -114,14 +115,26 @@ test("createComposition 携带 overlayUrl 提交至指定服务端地址", async
   expect(JSON.parse(calls[0].body)).toEqual(payload);
 });
 
-// 场景：主导航点击「端侧叠加」后进入端侧透明叠加工作区并展示 3 Mbps 默认码率选项。
-test("主导航切换至端侧叠加工作区", async () => {
+// 场景：仅移动端（Android/iOS 含 iPadOS）及开发调试模式（DEV / IMV_DEBUG=true）显示「端侧叠加」入口，桌面正式版隐藏。
+test("端侧叠加入口按移动端与开发调试模式控制可见性，正式桌面端隐藏", async () => {
+  expect(isClientOverlayEnabled({ dev: false, imvDebug: "", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", platform: "MacIntel", maxTouchPoints: 0 })).toBe(false);
+  expect(isClientOverlayEnabled({ dev: false, imvDebug: "false", userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", platform: "Win32", maxTouchPoints: 0 })).toBe(false);
+  expect(isClientOverlayEnabled({ dev: false, imvDebug: "", userAgent: "Mozilla/5.0 (Linux; Android 15; PLU110)", platform: "Linux armv8l", maxTouchPoints: 5 })).toBe(true);
+  expect(isClientOverlayEnabled({ dev: false, imvDebug: "", userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", platform: "iPhone", maxTouchPoints: 5 })).toBe(true);
+  expect(isClientOverlayEnabled({ dev: false, imvDebug: "", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", platform: "MacIntel", maxTouchPoints: 5 })).toBe(true);
+  expect(isClientOverlayEnabled({ dev: false, imvDebug: "true", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", platform: "MacIntel", maxTouchPoints: 0 })).toBe(true);
+  expect(isClientOverlayEnabled({ dev: true, imvDebug: "", userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", platform: "Win32", maxTouchPoints: 0 })).toBe(true);
+
   fetchMock.mockImplementation((async (url) => {
     if (String(url).endsWith("/template")) return jsonListResponse([savedTemplate()]);
     return Response.json({});
   }) as typeof fetch);
 
-  render(<HomePage />);
+  const { unmount } = render(<HomePage showOverlay={false} />);
+  expect(screen.queryByRole("button", { name: "端侧叠加" })).toBeNull();
+  unmount();
+
+  render(<HomePage showOverlay={true} />);
   fireEvent.click(screen.getByRole("button", { name: "端侧叠加" }));
   await waitFor(() => expect(screen.getByText("端侧透明叠加与云端协同合成")).toBeTruthy());
   expect(screen.getByRole("button", { name: "3 Mbps (推荐·高清描边)" })).toBeTruthy();

@@ -16,19 +16,41 @@ const items: { page: Page; label: string; icon: IconName }[] = [
   { page: "overlay", label: "端侧叠加", icon: "video-frame-play-vertical" },
 ];
 
+/** 端侧叠加入口的平台与调试模式判定输入（供单测注入环境）。 */
+export interface OverlayVisibilityEnv {
+  dev?: boolean;
+  imvDebug?: string;
+  userAgent?: string;
+  platform?: string;
+  maxTouchPoints?: number;
+}
+
+/** 仅移动端（Android / iOS 含 iPadOS）或开发调试模式（DEV / IMV_DEBUG=true）展示「端侧叠加」入口。 */
+export function isClientOverlayEnabled(env?: OverlayVisibilityEnv): boolean {
+  const dev = env?.dev ?? Boolean(import.meta.env.DEV);
+  const imvDebug = env?.imvDebug ?? import.meta.env.IMV_DEBUG;
+  if (dev || imvDebug === "true") return true;
+  const ua = env?.userAgent ?? (typeof navigator !== "undefined" ? navigator.userAgent : "");
+  const platform = env?.platform ?? (typeof navigator !== "undefined" ? navigator.platform : "");
+  const maxTouchPoints = env?.maxTouchPoints ?? (typeof navigator !== "undefined" ? navigator.maxTouchPoints : 0);
+  return /android|iphone|ipad|ipod/i.test(ua) || (platform === "MacIntel" && maxTouchPoints > 1);
+}
+
 interface RailProps {
   onNavigate: (page: Page) => void;
   editing: string | null;
   dirty: boolean;
   version: string;
+  showOverlay?: boolean;
 }
 
-/** 侧栏仅在主页挂载，切换工作区由外层页面处理。 */
-export function Rail({ onNavigate, editing, dirty, version }: RailProps) {
+/** 侧栏仅在主页挂载，切换工作区由外层页面处理；桌面正式版隐藏端侧叠加入口。 */
+export function Rail({ onNavigate, editing, dirty, version, showOverlay = isClientOverlayEnabled() }: RailProps) {
+  const visibleItems = showOverlay ? items : items.filter(({ page }) => page !== "overlay");
   return (
     <nav aria-label="主导航" className="@container/rail paper-surface flex h-full w-[76px] shrink-0 flex-col border-r border-line bg-rail px-2 py-5 xl:w-52 xl:px-5">
       <ul className="flex flex-col gap-3">
-        {items.map(({ page: target, label, icon }) => {
+        {visibleItems.map(({ page: target, label, icon }) => {
           const active = target === "home";
           const item = (
             <button type="button" aria-label={label} aria-current={active ? "page" : undefined} onClick={() => onNavigate(target)}
