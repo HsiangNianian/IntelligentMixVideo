@@ -65,6 +65,10 @@ message RemotionTrackEditor {
   RemotionTransform transform = 2;
   // 业务合成用途：title/subtitle/decoration；省略时保留固定片段预览，业务合成要求明确用途。
   optional string business_target = 3;
+  // AI 气泡字的固定正文。由片段自身控制时间，不绑定标题、字幕或转场。
+  optional string fixed_text = 4;
+  // 双语 AI 气泡字的固定英文，与正文按行配对，不自动翻译。
+  optional string fixed_text_en = 5;
 }
 
 // 单个画面对象的编辑参数，未提供的字段由业务模块补齐默认值。
@@ -175,12 +179,12 @@ message EffectTrack {
   string id = 1;
   // 效果作用对象，可选值为 title、subtitle、bubble、filter、vfx、transition 或 remotion。
   string target = 2;
-  // 开始位置的计量方式，可选值为 seconds 或 percent；remotion 片段只能使用 seconds。
+  // 开始位置的计量方式，可选值为 seconds 或 percent；除 AI 气泡字外的 remotion 片段只用 seconds。
   string start_mode = 3;
   // 开始位置；含义由 start_mode 决定，分别表示秒数或成片时长百分比。
   optional double start = 4;
   // 固定持续时间，单位为秒；未提供时表示持续到成片结束，转场对象必须提供；
-  // remotion 片段未提供时使用所引用 Sprite 自身的时长。
+  // 除 AI 气泡字外的 remotion 片段未提供时使用所引用 Sprite 自身的时长。
   optional double duration = 5;
   // 当前对象的文字、位置、效果选择和动画时长；remotion 片段只能设置 remotion 字段，可以是空消息。
   EffectTemplateEditor editor = 6;

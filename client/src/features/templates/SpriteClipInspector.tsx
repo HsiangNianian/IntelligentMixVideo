@@ -1,11 +1,11 @@
 /**
- * 模板里一次 Remotion 摆放的设置，只影响这次摆放、不改资产：字效调示例文字（多行字效逐行填写、双语字效中英各一行，
+ * 模板里一次 Remotion 摆放的设置，只影响这次摆放、不改资产：字效调示例文字或气泡固定文字（多行字效逐行填写、双语字效中英各一行，
  * 用换行连接）、字号、字体与字重（双栏逐栏设置，与字效工作区的配置参数相同）、特效的开关、作用位置与时长、水平/垂直位置（百分比，与 IMS 文字一致）与关键词；
  * 滤镜与转场调强度，视频特效调位置、缩放、旋转与不透明度，并设置起点或所占交界处。
  * 颜色、速度与动画外观等资产内部参数不在这里调，说明原因并提供回字效工作区的入口；这些参数已有的覆盖仍生效，可在此恢复默认。
  * 修改只进入草稿，随模板保存时服务端再按发布契约检查。
  */
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import { Bold, Italic, RotateCcw, Strikethrough, Underline, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -22,7 +22,7 @@ import { textKey, textRoles, singleRowText, type EffectTrack, type RemotionClip 
 import { BOUND_TEXT_PARAMETERS, type bindClip } from "./clips";
 import { TrackTiming } from "./TrackTiming";
 import type { InspectorTab } from "./TemplateInspector";
-import { trackLabel, type ResolvedTrack } from "./tracks";
+import { fixedTextTrack, trackLabel, type ResolvedTrack } from "./tracks";
 import { ObjectIcon } from "./EffectAssets";
 
 /** 关键词页签里的参数：关键词与六个样式选项；字效自带的关键词效果参数属于资产本身，不在模板里修改。 */
@@ -43,6 +43,29 @@ const KEYWORD_STYLES = [
 /** 示例文字允许的最大长度，与 IMS 标题、字幕一致。 */
 const SAMPLE_MAX_LENGTH = { title: 60, subtitle: 100 } as const;
 
+/** 每种语言共享发布时的总字数上限，空的末行不占用文案长度。 */
+function FixedTextInput({ label, value, lines, maxLength, onChange }: {
+  label: string; value: string; lines: number; maxLength?: number; onChange: (value: string) => void;
+}) {
+  const parts = value.split("\n");
+  const [tooLong, setTooLong] = useState(false);
+  return <fieldset className="space-y-1.5">
+    <legend className="text-xs">{label}</legend>
+    {Array.from({ length: lines }, (_, index) => (
+      <Input key={index} aria-label={lines > 1 ? `${label}第 ${index + 1} 行` : label}
+        placeholder={lines > 1 ? `第 ${index + 1} 行` : label} value={parts[index] ?? ""}
+        onChange={(event) => {
+          const next = withLine(value, lines, index, event.target.value).replace(/\n+$/, "");
+          const exceeds = maxLength !== undefined && Array.from(next).length > maxLength;
+          setTooLong(exceeds);
+          if (!exceeds) onChange(next);
+        }} />
+    ))}
+    {tooLong ? <p role="alert" className="text-xs text-destructive">{label}最多 {maxLength} 个字符，已保留原文。</p>
+      : !value.trim() && <p role="alert" className="text-xs text-destructive">请填写{label}</p>}
+  </fieldset>;
+}
+
 /** 选中片段的右栏；工作区控制页签以支持历史恢复，资产不可用时提示用快捷键移除。 */
 export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, textTrack, textTracks, textResolved, onSample, onEnglishSample, onTextTiming, onOpenRemotion, onParameter, onTransform, onStart, onBind, appearanceControls, onClose }: {
   clip: RemotionClip;
@@ -55,7 +78,7 @@ export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, t
   textTracks?: EffectTrack[];
   textResolved?: ResolvedTrack;
   onSample: (value: string) => void;
-  /** 双语字效下栏的英文示例文字：写进所作用对象的英文文字对象。 */
+  /** 双语字效下栏写入气泡固定英文或所绑定对象的英文示例。 */
   onEnglishSample?: (value: string) => void;
   onTextTiming: (timing: Pick<EffectTrack, "start_mode" | "start" | "duration">) => void;
   /** 回到字效工作区修改资产本身；没有入口时不显示按钮。 */
@@ -69,12 +92,13 @@ export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, t
   onClose: () => void;
 }) {
   const isText = asset?.kind === SpriteKind.TEXT;
+  const fixed = clip.fixed_text !== undefined;
   const isTransition = asset?.kind === SpriteKind.TRANSITION_OVERLAY;
   const legacyTextTarget = clip.business_target === "title" || clip.business_target === "subtitle" ? clip.business_target : undefined;
-  // 双语字效（双语字幕）自己显示中英两种语言：只能作用于中文对象，示例文字中英各一行（下栏取英文文字对象的示例）。
+  // 双语气泡由用户填写两种语言，绑定字效从对应的中英文对象取示例。
   const bilingual = isText && asset?.bilingual === true && textTrack?.language !== "en";
   // 作用于文字时，文字与关键词由该文字对象提供，不在这里单独设置。
-  const shown = (key: string) => !(clip.text_target || legacyTextTarget) || !BOUND_TEXT_PARAMETERS.includes(key);
+  const shown = (key: string) => !(clip.text_target || legacyTextTarget || fixed) || !BOUND_TEXT_PARAMETERS.includes(key);
   // 只有字效把关键词与六个样式选项移到单独页签；关键词效果参数与其他类型里以 keyword 开头的参数都按资产内部参数处理。
   const keywordParameters = asset && isText ? asset.parameters.filter(({ field }) => isKeywordParameter(field.key) && shown(field.key)) : [];
   const styleSwitches = keywordParameters.flatMap((item) => {
@@ -102,10 +126,10 @@ export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, t
     ...(asset ? (["x", "y", "scale", "rotation", "opacity"] as TransformField[]).filter((name) => !exposedTransforms.includes(name) && clip.transform[name] !== undefined)
       .map((name) => { const { label } = transformField(name, asset.kind, asset.width, asset.height); return { key: name, label, restore: () => onTransform({ [name]: undefined }) }; }) : []),
   ];
-  // 字效的时间跟随所作用的文字对象：标题可在这里设置，字幕固定为整段视频。
-  const timedText = isText && textTrack?.target === "title" && textTrack.language !== "en" ? textTrack : undefined;
-  const tabs = [["appearance", "外观与效果"], ...(timedText ? [["timing", "时间设置"] as const] : []), ["keyword", "关键词设置"]] as const;
-  const activeTab = isText && (tab !== "timing" || timedText) ? tab : "appearance";
+  // AI 气泡字独立计时，没有业务关键词。绑定字效仍跟随标题或字幕。
+  const timedText = fixed ? fixedTextTrack(clip) : isText && textTrack?.target === "title" && textTrack.language !== "en" ? textTrack : undefined;
+  const tabs = [["appearance", "外观与效果"], ...(timedText ? [["timing", "时间设置"] as const] : []), ...(!fixed ? [["keyword", "关键词设置"] as const] : [])] as const;
+  const activeTab = isText && tabs.some(([value]) => value === tab) ? tab : "appearance";
   // 字效可作用的文字对象；双语字效已显示中英两种语言，只列中文对象。
   const textOptions = textTracks
     ? textTracks.filter((track) => (track.target === "title" || track.target === "subtitle") && (!bilingual || track.language !== "en"))
@@ -137,8 +161,8 @@ export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, t
   return <section aria-label="AI 资产设置" className="min-w-0">
     <div className="flex items-start justify-between gap-2 px-4 pb-2 pt-3">
       <div className="flex min-w-0 items-center gap-2.5">
-        {textTrack && <ObjectIcon target={textTrack.target} />}
-        <div className="min-w-0"><h2 className="truncate text-[13px] font-semibold leading-5">{textTrack ? trackLabel(textTrack, textTracks ?? [textTrack]) : asset?.name ?? "未找到的资产"}</h2><p title={asset?.name} className="mt-0.5 line-clamp-2 text-[11px] leading-5 text-muted-foreground">{asset ? textTrack ? `AI 字效 · ${asset.name}` : category : "资产已不可用，保存前请按 Delete 或 Backspace 移除"}</p></div>
+        {fixed ? <ObjectIcon target="bubble" /> : textTrack && <ObjectIcon target={textTrack.target} />}
+        <div className="min-w-0"><h2 className="truncate text-[13px] font-semibold leading-5">{fixed ? "AI 气泡字" : textTrack ? trackLabel(textTrack, textTracks ?? [textTrack]) : asset?.name ?? "未找到的资产"}</h2><p title={asset?.name} className="mt-0.5 line-clamp-2 text-[11px] leading-5 text-muted-foreground">{asset ? textTrack || fixed ? `AI 字效 · ${asset.name}` : category : "资产已不可用，保存前请按 Delete 或 Backspace 移除"}</p></div>
       </div>
       <Hint label="关闭资产设置"><Button type="button" variant="ghost" size="icon" className="size-6 shrink-0" aria-label="关闭资产设置" onClick={onClose}><X className="size-3.5" aria-hidden="true" /></Button></Hint>
     </div>
@@ -147,9 +171,9 @@ export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, t
         <button key={value} type="button" role="tab" aria-selected={activeTab === value} onClick={() => onTabChange(value)} className="border-b-2 border-transparent px-1 py-2.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-2 focus-visible:outline-ring data-[selected=true]:border-primary data-[selected=true]:text-primary" data-selected={activeTab === value}>{label}</button>)}
     </div>}
     <div hidden={activeTab !== "appearance"}>{appearanceControls}
-      {bilingual && <p className="px-4 py-3 text-[11px] text-muted-foreground">双语字效同时显示中英两种语言；中英文示例仅用于预览，合成时自动翻译实际文案。</p>}
+      {bilingual && !fixed && <p className="px-4 py-3 text-[11px] text-muted-foreground">双语字效同时显示中英两种语言；中英文示例仅用于预览，合成时自动翻译实际文案。</p>}
     </div>
-    {asset && isText && <fieldset hidden={activeTab !== "keyword"} className="space-y-3 px-4 py-3">
+    {asset && isText && !fixed && <fieldset hidden={activeTab !== "keyword"} className="space-y-3 px-4 py-3">
       <legend className="sr-only">关键词设置</legend>
       {legacyText && <p className="text-[11px] text-muted-foreground">这个字效发布于关键词设置之前，缺少关键词样式参数。请在字效工作区让 Agent 改出新版本并重新保存到资产。</p>}
       {styleSwitches.length > 0 && <div className="space-y-2">
@@ -189,7 +213,13 @@ export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, t
     {asset && <>
       <fieldset hidden={activeTab !== "appearance"} className="space-y-3 border-t px-4 py-3">
         <legend className="sr-only">当前模板参数覆盖</legend>
-        <div><h3 className="text-xs font-medium">当前模板参数覆盖</h3><p className="mt-0.5 text-[11px] text-muted-foreground">只影响这次摆放，不改资产默认值，也不影响其他模板。</p></div>
+        {clip.fixed_text !== undefined ? <>
+          <FixedTextInput label={bilingual ? "固定文字（中文）" : "固定文字"} lines={contentLines(asset)}
+            value={clip.fixed_text} maxLength={asset.parameters.find((item) => item.field.key === "text")?.field.maxLength} onChange={onSample} />
+          {bilingual && onEnglishSample && <FixedTextInput label="固定文字（英文）" lines={contentLines(asset)}
+            value={clip.fixed_text_en ?? ""} maxLength={asset.parameters.find((item) => item.field.key === "textEn")?.field.maxLength} onChange={onEnglishSample} />}
+          <p className="text-[11px] text-muted-foreground">{bilingual ? "中英文按行配对，成片保留两种文字。" : "成片保留这里填写的文字。"}可在「时间设置」中调整出现时间和时长。</p>
+        </> : <div><h3 className="text-xs font-medium">当前模板参数覆盖</h3><p className="mt-0.5 text-[11px] text-muted-foreground">只影响这次摆放，不改资产默认值，也不影响其他模板。</p></div>}
         {sampleRole && textTrack && (bilingual ? <fieldset className="space-y-1.5">
           <legend className="text-xs">{sampleLines > 1 ? "示例文字（两组中英字幕）" : "示例文字（中文、英文各一行）"}</legend>
           {Array.from({ length: sampleLines }, (_, index) => <div key={index} className="space-y-1.5">
@@ -259,7 +289,7 @@ export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, t
       </fieldset>
     </>}
     {timedText && <div hidden={activeTab !== "timing"} className="border-t"><TrackTiming track={timedText} duration={duration ?? 0} resolved={textResolved} onChange={onTextTiming} /></div>}
-    {asset && (!isText || !clip.text_target) && <div className="space-y-3 border-t px-4 py-3">
+    {asset && (!isText || (!clip.text_target && !fixed)) && <div className="space-y-3 border-t px-4 py-3">
       {isText ? <div className="space-y-2">
         <h3 className="text-xs font-medium">作用对象</h3>
         <ToggleGroup type="single" variant="outline" size="sm" className="w-full flex-wrap" aria-label="字效作用对象" value=""

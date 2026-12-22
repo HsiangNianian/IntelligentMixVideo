@@ -101,6 +101,8 @@ function sprites(options: { clips?: RemotionClip[]; saveStatus?: number; saveDet
       const clips = request.tracks!.tracks.filter((track) => track.target === "remotion")
         .map((track): RemotionClip => ({
           id: track.id, sprite_id: track.spriteId, start: track.start ?? 0, duration: track.duration ?? null,
+          start_mode: track.startMode as RemotionClip["start_mode"],
+          fixed_text: track.editor?.remotion?.fixedText, fixed_text_en: track.editor?.remotion?.fixedTextEn,
           parameters: Object.fromEntries((track.editor?.remotion?.parameters ?? []).map((item) => [item.key, item.stringListValue ? [...item.stringListValue.values] : (item.stringValue ?? item.numberValue ?? item.boolValue)!])),
           transform: { ...(track.editor?.remotion?.transform ?? {}) },
         }));
@@ -393,6 +395,76 @@ test("字效归入所选字幕并随模板保存绑定", async () => {
   fireEvent.submit(screen.getByRole("button", { name: "保存模板" }).closest("form")!);
   await waitFor(() => expect(saved).toHaveLength(1));
   expect(wireClips(saved[0]).map((clip) => [clip.textTarget, clip.transitionBoundary])).toEqual([["subtitle", undefined]]);
+});
+
+/** 通过预览卡片的操作菜单新建一条独立气泡字。 */
+async function addBubble(region: HTMLElement, name: string) {
+  fireEvent.click(await within(region).findByRole("button", { name: `管理资产：${name}` }));
+  fireEvent.click(await screen.findByRole("button", { name: `加为气泡字：${name}` }));
+}
+
+// 场景：在标题选中时独立添加固定字效，按秒和百分比安排两次摆放，预览和保存后读回均保留各自文案与时间。
+test("从 AI 资产添加气泡字，独立预览、计时及保存", async () => {
+  const restore = mockPreviewMedia();
+  try {
+    const { template, saved } = sprites({ catalog: [textAsset()] });
+    render(<TemplateWorkspace selection={{ templateId: template.template_id }} onHome={() => {}} />);
+    fireEvent.click(await screen.findByRole("button", { name: "编辑顶部标题" }));
+    const catalog = await openAssets();
+    await addBubble(catalog, "金色标题");
+    const frame = await screen.findByTitle<HTMLIFrameElement>("AI 资产预览：金色标题");
+    const post = spyOn(frame.contentWindow!, "postMessage");
+    await act(async () => window.dispatchEvent(new MessageEvent("message", { source: frame.contentWindow,
+      data: { type: "imv-preview-ready", channel: new URL(frame.src).hash.slice(1), sync: true, host: true } })));
+    expect(screen.queryByRole("tab", { name: "关键词设置" })).toBeNull();
+    fireEvent.change(screen.getByLabelText("固定文字"), { target: { value: "字".repeat(13) } });
+    expect(screen.getByText("固定文字最多 12 个字符，已保留原文。")).toBeTruthy();
+    expect(screen.getByLabelText<HTMLInputElement>("固定文字").value).toBe("标题");
+    fireEvent.change(screen.getByLabelText("固定文字"), { target: { value: "今日限量！" } });
+    await waitFor(() => expect(post.mock.calls.some(([message]) =>
+      message.type === "imv-preview-update" && message.values.text === "今日限量！" && !message.values.keywords.length)).toBe(true));
+    fireEvent.click(screen.getByRole("tab", { name: "时间设置" }));
+    fireEvent.change(screen.getByLabelText("开始时间 / 秒"), { target: { value: "1.5" } });
+    fireEvent.change(screen.getByLabelText("持续时间 / 秒"), { target: { value: "4" } });
+    expect(screen.getByText("当前预览：第 1.5～5.5 秒")).toBeTruthy();
+
+    await addBubble(catalog, "金色标题");
+    expect(screen.getByLabelText<HTMLInputElement>("固定文字").value).toBe("标题");
+    fireEvent.click(screen.getByRole("tab", { name: "时间设置" }));
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "开始方式" }), { key: "ArrowDown" });
+    fireEvent.click(screen.getByRole("option", { name: "视频时长百分比" }));
+    fireEvent.change(screen.getByLabelText("开始位置 / %"), { target: { value: "75" } });
+    fireEvent.keyDown(screen.getByRole("combobox", { name: "持续方式" }), { key: "ArrowDown" });
+    fireEvent.click(screen.getByRole("option", { name: "持续到视频结束" }));
+    expect(screen.getByText("当前预览：第 22.5～30 秒")).toBeTruthy();
+    fireEvent.submit(screen.getByRole("button", { name: "保存模板" }).closest("form")!);
+    await screen.findByText("已保存");
+    const [first, second] = wireClips(saved[0]);
+    expect(first.id).not.toBe(second.id);
+    expect(first).toMatchObject({ startMode: "seconds", start: 1.5, duration: 4, editor: { remotion: { fixedText: "今日限量！" } } });
+    expect(second).toMatchObject({ startMode: "percent", start: 75, editor: { remotion: { fixedText: "标题" } } });
+    expect([first.textTarget, second.textTarget, second.duration]).toEqual([undefined, undefined, undefined]);
+    expect(saved[0].tracks!.tracks[0].editor?.title).toBe(template.tracks[0].editor.title);
+    expect(screen.getByLabelText<HTMLInputElement>("开始位置 / %").value).toBe("75");
+    fireEvent.click(screen.getByRole("button", { name: "设置 AI 资产：AI 气泡字 · 今日限量！" }));
+    expect(screen.getByLabelText<HTMLInputElement>("固定文字").value).toBe("今日限量！");
+  } finally {
+    restore();
+  }
+});
+
+// 场景：双语气泡的英文手动填写，不自动添加英文标题或字幕。
+test("双语气泡字保存两栏固定文案", async () => {
+  const { template, saved } = sprites({ catalog: [bilingualAsset()] });
+  render(<TemplateWorkspace selection={{ templateId: template.template_id }} onHome={() => {}} />);
+  const catalog = await openAssets();
+  await addBubble(catalog, "中英字幕");
+  fireEvent.change(screen.getByLabelText("固定文字（中文）"), { target: { value: "今日推荐" } });
+  fireEvent.change(screen.getByLabelText("固定文字（英文）"), { target: { value: "Today's pick" } });
+  fireEvent.submit(screen.getByRole("button", { name: "保存模板" }).closest("form")!);
+  await waitFor(() => expect(saved).toHaveLength(1));
+  expect(saved[0].tracks!.tracks.map((item) => item.target)).toEqual(["title", "subtitle", "remotion"]);
+  expect(wireClips(saved[0])[0].editor?.remotion).toMatchObject({ fixedText: "今日推荐", fixedTextEn: "Today's pick" });
 });
 
 // 场景：字效作用的标题在当前预览里没有显示时间，标题被隐藏，列表里的字效也标为未应用，不显示原有区间。

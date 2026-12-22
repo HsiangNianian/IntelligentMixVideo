@@ -1,4 +1,4 @@
-"""模板保存对象时间规则和可信效果快照，视频信息由应用时提供；Remotion 片段只保存对已发布 Sprite 的引用和秒数起点。"""
+"""模板保存对象时间规则和可信效果快照，视频信息由应用时提供；Remotion 片段引用已发布 Sprite。"""
 
 import json
 import math
@@ -128,18 +128,32 @@ class RemotionTransform(_RemotionModel):
 
 
 class RemotionTrackEditor(_RemotionModel):
-    """一次摆放的参数覆盖与宿主变换。"""
+    """一次摆放的参数覆盖与宿主变换；AI 气泡字单独保存成片正文。"""
 
     parameters: list[RemotionParameterOverride] = Field(default_factory=list, max_length=64)
     transform: RemotionTransform | None = None
     business_target: Literal["title", "subtitle", "decoration"] | None = None
+    fixed_text: StrictStr | None = Field(default=None, max_length=OVERRIDE_STRING_MAX_LENGTH)
+    fixed_text_en: StrictStr | None = Field(default=None, max_length=OVERRIDE_STRING_MAX_LENGTH)
+
+    @field_validator("fixed_text", "fixed_text_en")
+    @classmethod
+    def nonempty_text(cls, value: str | None) -> str | None:
+        """保留用户输入的空格，只拒绝没有正文的气泡。"""
+        if value is not None and not value.strip():
+            raise ValueError("AI 气泡字的固定文字不能为空")
+        return value
 
     @model_validator(mode="after")
-    def unique_keys(self) -> "RemotionTrackEditor":
-        """同一参数只能覆盖一次。"""
+    def validate_placement(self) -> "RemotionTrackEditor":
+        """同一参数只能覆盖一次，固定文案和旧业务用途互斥。"""
         keys = [item.key for item in self.parameters]
         if len(keys) != len(set(keys)):
             raise ValueError("参数覆盖的 key 不能重复")
+        if self.fixed_text_en is not None and self.fixed_text is None:
+            raise ValueError("AI 气泡字缺少固定正文")
+        if self.fixed_text is not None and self.business_target is not None:
+            raise ValueError("AI 气泡字不能指定其他合成用途")
         return self
 
 
@@ -299,16 +313,21 @@ class EffectTrack(BaseModel):
                 raise ValueError("转场持续时间必须为 0.1～3 秒")
         elif self.start is None or self.start_mode is None:
             raise ValueError("对象缺少开始时间或方式")
+        elif self.start_mode == "percent" and self.start >= 100:
+            raise ValueError("开始百分比须小于 100")
         if self.text_target is not None and self.target != "remotion":
             raise ValueError("只有 Remotion 字效可以设置作用的文字对象")
         if self.target == "remotion":
             if self.text_target is not None and self.transition_boundary is not None:
                 raise ValueError("Remotion 片段不能同时作用于文字和视频交界处")
-            # 文字和效果规则只适用于 IMS 对象；片段只需要指向 Sprite 的秒数起点，时长缺省取 Sprite 自身。
+            # AI 气泡字拥有自己的时间规则，其他片段仍使用秒数起点。
             if self.sprite_id is None:
                 raise ValueError("Remotion 片段缺少 sprite_id")
-            if self.start_mode != "seconds":
-                raise ValueError("Remotion 片段只能使用秒数起点")
+            if self.editor.remotion and self.editor.remotion.fixed_text is not None:
+                if self.text_target is not None or self.transition_boundary is not None:
+                    raise ValueError("AI 气泡字不能绑定标题、字幕或转场")
+            elif self.start_mode != "seconds":
+                raise ValueError("除 AI 气泡字外，Remotion 片段只能使用秒数起点")
             if self.editor.model_fields_set - {"remotion"}:
                 raise ValueError("Remotion 片段只能携带参数覆盖与宿主变换")
             return self
@@ -316,8 +335,6 @@ class EffectTrack(BaseModel):
             raise ValueError("只有 Remotion 片段可以引用 Sprite")
         if self.editor.remotion is not None:
             raise ValueError("只有 Remotion 片段可以设置参数覆盖与宿主变换")
-        if self.start_mode == "percent" and self.start >= 100:
-            raise ValueError("开始百分比须小于 100")
         text = self.target in ("title", "subtitle", "bubble")
         keys = ({"bubble" if self.target == "bubble" else f"{self.target}_flower"}
                 | {f"{self.target}_{motion}" for motion in ("in", "out", "loop")}) if text else {self.target}

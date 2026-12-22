@@ -37,11 +37,12 @@
 
 ## Remotion 片段
 
-- `target=remotion` 的轨道用 `sprite_id` 引用已发布 Sprite，`id` 在模板内唯一（同一 Sprite 可摆放多次）；`start_mode` 只能是 `seconds`，`duration` 为 `null`（以发布预览长度为默认值）或正秒数。其他对象不能带 `sprite_id`，IMS 对象不能设置 `editor.remotion`，没有覆盖时返回 `{}`。
+- `target=remotion` 的轨道用 `sprite_id` 引用已发布 Sprite，`id` 在模板内唯一（同一 Sprite 可摆放多次）；除 AI 气泡字外，`start_mode` 只能是 `seconds`，`duration` 为 `null`（以发布预览长度为默认值）或正秒数。其他对象不能带 `sprite_id`，IMS 对象不能设置 `editor.remotion`，没有覆盖时返回 `{}`。
 - `editor.remotion.parameters` 每项恰好一个 `stringValue`/`numberValue`/`boolValue`/`stringListValue`；`transform` 只含内容中心 `x`/`y`、`scale`（0.25～4）、`rotation`（-180～180）、`opacity`（0～1），滤镜与转场只能设 `opacity`。
 - 覆盖必须指向可编辑参数，类型、范围、枚举与合并结果都符合发布 Schema，否则 422 并指明片段。没有 `content_box` 的旧发布只接受宿主变换；例外是字效的字体参数（`fontFamily`、双栏的 `line1FontFamily`/`line2FontFamily`），按实时字体库而不是发布时冻结的枚举校验，所以仍可替换（视频合成复核合并配置时同样如此）。其他未采样参数以及其他分类的同名参数保持只读。
 - 所有片段引用的 Sprite 必须已发布且画布宽、高、帧率一致；片段与 IMS 对象共用 100 条上限，不产生 `effect_ids`，按 `tracks` 顺序叠放（先者在下）。
-- 字效必须设 `text_target=title/subtitle`，每个文字对象最多一个，替代对应 IMS 文字、时间跟随该文字；`text`/`keywords` 由文字对象提供，摆放不能覆盖，绑定时清除已有覆盖。
+- AI 气泡字在 `editor.remotion.fixedText` 中保存非空正文，双语资产还须填写逐行配对的 `fixedTextEn`。按发布契约校验内容，禁止通过参数覆盖正文与关键词。仅字效可用，允许重复摆放，与 `text_target`、`businessTarget`、`transition_boundary` 互斥。起点支持秒或百分比，`duration=null` 表示到片尾。覆盖到片尾的气泡包含最后不足一帧的画面。
+- 绑定标题或字幕的字效设 `text_target=title/subtitle`，每个文字对象最多一个，替代对应 IMS 文字、时间跟随该文字；`text`/`keywords` 由文字对象提供，摆放不能覆盖，绑定时清除已有覆盖。
 - 转场片段必须设 `transition_boundary`，与 IMS 转场共用候选列表和选择方式；预览与合成都围绕素材连接位置居中计算，保存保留原有时长。
 - 视频特效（含未指定分类的旧资产）与 IMS VFX 合计最多一个，滤镜可多个；分类不符、缺少或多余的绑定字段返回 422。
 - 兼容旧字效轨道：没有 `text_target` 但带 `editor.remotion.businessTarget=title/subtitle` 时照常保存，替换资产时两套文字共存，仍校验发布资产、画布、参数并禁止覆盖正文与关键词。`businessTarget` 只属于字效，非字效资产带它返回 422；新的 `text_target` 保持 IMS 替代规则。

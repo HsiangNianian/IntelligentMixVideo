@@ -1,20 +1,20 @@
 /**
  * 模板里 Remotion 片段的编辑操作：纯函数，返回新草稿且不修改输入。
- * 片段按资产分类占用模板对象，与 IMS 对象共用名额：字效作用于标题或底部字幕、转场占用视频交界处、视频特效占用唯一的 VFX，滤镜可以多个。
+ * 片段与 IMS 对象共用名额：字效绑定标题或字幕，也能独立作为气泡字；转场占用视频交界处，视频特效占用唯一的 VFX。
  */
 import type { ParameterValue } from "@/components/ParameterControl";
 import { SpriteKind } from "@/generated/imv/sprite/v1/sprite_pb";
 import type { SpriteAsset } from "@/features/sprites/model";
 import { BILINGUAL_PROP, type ClipTransform, type TransformField } from "@/features/sprites/parameters";
-import { boundText, textKey, textRoles, type Draft, type RemotionClip, type TextRole, type TextLanguage } from "./model";
-import { setBilingual, type ResolvedTimeline } from "./tracks";
+import { boundText, defaultEditor, textKey, textRoles, type Draft, type RemotionClip, type TextRole, type TextLanguage } from "./model";
+import { fixedTextTrack, setBilingual, validateTrack, type ResolvedTimeline } from "./tracks";
 import { compactTransitions, nextTransitionBoundary } from "./transitions";
 
 /** 片段与 IMS 对象共用的轨道上限，与服务端和本地文件一致。 */
 const maxTracks = 100;
 
 /** 片段在模板里占用的对象，与 IMS 对象的时间轴行一致。 */
-export type ClipSlot = "title" | "subtitle" | "transition" | "vfx" | "filter";
+export type ClipSlot = TextRole | "transition" | "vfx" | "filter";
 
 /** 字效作用于文字时，这些参数由该文字对象提供（合成时由总线填入），摆放不再单独覆盖；双语字效的英文同样来自它的英文对象。 */
 export const BOUND_TEXT_PARAMETERS = ["text", "keywords", BILINGUAL_PROP];
@@ -26,6 +26,7 @@ function canvasLabel(asset: SpriteAsset): string {
 
 /** 片段占用的对象：已保存的绑定优先，否则按资产分类；字效尚未选择文字对象或目录未读到资产时返回 undefined。 */
 export function clipSlot(clip: RemotionClip, asset?: SpriteAsset): ClipSlot | undefined {
+  if (clip.fixed_text !== undefined) return "bubble";
   if (clip.text_target) return clip.text_target;
   if (clip.transition_boundary !== undefined) return "transition";
   if (!asset || asset.kind === SpriteKind.TEXT) return undefined;
@@ -80,10 +81,20 @@ export function addClip(draft: Draft, asset: SpriteAsset, known: SpriteAsset[], 
     transform: {},
   };
   if (asset.kind === SpriteKind.TEXT) {
-    if (role === "bubble") throw new Error("Remotion 字效只能作用于标题或底部字幕，请先在左侧选择标题或字幕");
-    draft = prepareTextBinding(draft, asset, known, role, language);
-    clip.text_target = role;
-    if (language) clip.language = language;
+    if (role === "bubble") {
+      // 把当前示例复制为独立文案，以后资产改版也不借用新的示例或业务文字。
+      const text = asset.parameters.find((item) => item.field.key === "text")?.defaultValue;
+      clip.fixed_text = typeof text === "string" ? text : defaultEditor.bubbleText;
+      if (asset.bilingual) {
+        const english = asset.parameters.find((item) => item.field.key === BILINGUAL_PROP)?.defaultValue;
+        clip.fixed_text_en = typeof english === "string" ? english : "";
+      }
+      clip.start_mode = "seconds";
+    } else {
+      draft = prepareTextBinding(draft, asset, known, role, language);
+      clip.text_target = role;
+      if (language) clip.language = language;
+    }
   } else if (asset.kind === SpriteKind.TRANSITION_OVERLAY) {
     clip.transition_boundary = nextTransitionBoundary(draft);
   } else if (asset.kind !== SpriteKind.FILTER_OVERLAY && vfxTaken(draft, known)) {
@@ -114,6 +125,12 @@ export function bindClip(draft: Draft, id: string, binding: { text_target: "titl
 export function validateClipSlots(draft: Draft): void {
   const texts = new Set<string>();
   for (const clip of draft.clips) {
+    if (clip.fixed_text !== undefined) {
+      if (clip.text_target || clip.business_target || clip.transition_boundary !== undefined)
+        throw new Error("AI 气泡字不能同时绑定其他对象");
+      if (!clip.fixed_text.trim() || clip.fixed_text_en?.trim() === "") throw new Error("AI 气泡字的固定文字不能为空");
+      validateTrack(fixedTextTrack(clip));
+    }
     if (clip.text_target && clip.transition_boundary !== undefined) throw new Error("Remotion 片段不能同时作用于文字和视频交界处");
     if (clip.text_target) {
       const key = textKey(clip.text_target, clip.language);
@@ -128,6 +145,10 @@ export function validateClipSlots(draft: Draft): void {
 /** 预览中没有有效时间的字效与转场隐藏，列表标为未应用。 */
 export function hiddenTextClips(draft: Draft, resolved: ResolvedTimeline): Set<string> {
   return new Set(draft.clips.filter((clip) => {
+    if (clip.fixed_text !== undefined) {
+      const shown = resolved.tracks[clip.id];
+      return !shown || shown.end <= shown.start;
+    }
     if (clip.transition_boundary !== undefined) {
       const transition = resolved.transitions[clip.transition_boundary - 1];
       return !transition || transition.end <= transition.start;
@@ -145,6 +166,14 @@ export function hiddenTextClips(draft: Draft, resolved: ResolvedTimeline): Set<s
 export function timeClips(draft: Draft, resolved: ResolvedTimeline, purpose: "preview" | "save" = "preview"): Draft {
   const round = (seconds: number) => Math.round(seconds * 1000) / 1000;
   const clips = draft.clips.map((clip) => {
+    // 百分比、到片尾及超出预览的原始规则必须保留，只有本次预览才换算成秒。
+    if (clip.fixed_text !== undefined) {
+      const shown = resolved.tracks[clip.id];
+      if (purpose === "save" || !shown || shown.end <= shown.start) return clip;
+      const duration = shown.end - shown.start;
+      if (clip.start_mode !== "percent" && shown.start === clip.start && duration === clip.duration) return clip;
+      return { ...clip, start_mode: "seconds" as const, start: shown.start, duration };
+    }
     let timing: Pick<RemotionClip, "start" | "duration"> | undefined;
     const text = boundText(draft.tracks, clip);
     const shown = text ? resolved.tracks[text.id] : undefined;

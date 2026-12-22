@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
 from ..template.schema import RemotionTrackEditor
+from ..template.timing import to_frames
 from ..video_composition.media import ffprobe_json
 from ..video_composition.schema import PositiveSeconds
 from .fonts import FontStore
@@ -138,10 +139,10 @@ class OverlayPlacement(BaseModel):
     # Without overrides the stored task keeps the shape it had before placements could carry them.
     editor: PlacementEditor | None = Field(default=None, exclude_if=lambda value: value is None)
 
-    def resolved(self, sprite: pb.PublishedSprite) -> tuple[dict, dict]:
+    def resolved(self, sprite: pb.PublishedSprite, *, frames: int | None = None) -> tuple[dict, dict]:
         """The merged configuration and host layer of this clip; an override outside the contract is `placement_invalid`."""
         try:
-            return resolve(sprite, self.editor.remotion if self.editor else None)
+            return resolve(sprite, self.editor.remotion if self.editor else None, frames=frames)
         except ValueError as exc:
             raise OverlayError("placement_invalid", f"Sprite {self.sprite_id} 的参数覆盖无效：{exc}") from None
 
@@ -224,18 +225,13 @@ def shared_canvas(
     return canvases.pop()
 
 
-def to_frames(seconds: float, fps: int) -> int:
-    """Whole frames for a time, rounding half a frame up like the template timing (`template.timing`)."""
-    return math.floor(seconds * fps + 0.5)
-
-
 def plan_overlay(
     placements: list[OverlayPlacement], sprites: dict[str, pb.PublishedSprite],
     total_seconds: float, max_seconds: float,
 ) -> Overlay:
     """Place every asset on one canvas, in list order; starts past the end are dropped, later ends are cut.
 
-    A clip keeps its full length: a Sprite reads its length from its own Sequence, so shrinking the Sequence
+    Fixed text uses the visible interval. Other clips keep their full length because shrinking a Sprite's Sequence
     would change animations computed from it. The output length does the cutting (`Overlay.span`). A clip is
     never longer than the longest overlay, which keeps a corrupt saved length from growing the composition.
     """
@@ -254,7 +250,14 @@ def plan_overlay(
         if start_frame >= frames:
             continue
         length = max(1, to_frames(min(placement_seconds(sprite, placement), max_seconds), fps))
-        config, host = placement.resolved(sprite)
+        # 模板转发的气泡字在片尾截短，省略时长时显示到结尾。其他摆放保留完整的动画区间。
+        editor = placement.editor.remotion if placement.editor else None
+        if editor and editor.fixed_text is not None:
+            end = total_seconds if placement.duration is None else min(total_seconds, placement.start + placement.duration)
+            length = to_frames(end, fps) - start_frame
+            if length <= 0:
+                continue
+        config, host = placement.resolved(sprite, frames=length)
         instances.append({
             "sprite_id": placement.sprite_id,
             "code": sprite.tsx_code,

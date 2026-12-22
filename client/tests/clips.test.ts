@@ -77,14 +77,39 @@ test("画布不一致的资产不能加入同一模板", () => {
   expect(addClip(first, { ...asset, id: "sprite-z", fps: 60 }, []).clips).toHaveLength(2);
 });
 
-// 场景：字效作用于当前选择的标题或字幕，同一文字对象只能有一个，气泡不能使用 Remotion 字效。
+// 场景：字效作用于当前选择的标题或字幕，同一文字对象只能有一个。
 test("字效作用于所选文字对象且每个对象最多一个", () => {
   const text = { ...asset, id: "text", kind: SpriteKind.TEXT };
   const title = addClip(sampleDraft(), text, [text], "title");
   expect(title.clips[0].text_target).toBe("title");
   expect(() => addClip(title, text, [text], "title")).toThrow("已有 Remotion 字效");
   expect(addClip(title, text, [text], "subtitle").clips.map((clip) => clip.text_target)).toEqual(["title", "subtitle"]);
-  expect(() => addClip(sampleDraft(), text, [text], "bubble")).toThrow("只能作用于标题或底部字幕");
+});
+
+// 场景：标题已用的同一资产仍能重复作为气泡，超出片长时隐藏或截尾，保存沿用原始时间规则。
+test("AI 气泡字单独计时，预览不覆盖原文和时长", () => {
+  const text = { ...asset, id: "text", kind: SpriteKind.TEXT };
+  const title = addClip(sampleDraft(), text, [text], "title");
+  const draft = addClip(addClip(title, text, [text], "bubble"), text, [text], "bubble");
+  const [, first, second] = draft.clips;
+  const trimmed = setTrackTiming(draft, first.id, { start_mode: "seconds", start: 29, duration: 4 });
+  const late = setTrackTiming(trimmed, second.id, { start_mode: "seconds", start: 30, duration: null });
+  const resolved = resolveTemplate(late, previewContext(sampleMedia));
+  expect([...hiddenTextClips(late, resolved)]).toEqual([second.id]);
+  expect(timeClips(late, resolved).clips[1].duration).toBe(1);
+  expect(timeClips(late, resolved, "save").clips.slice(1)).toEqual(late.clips.slice(1));
+  expect(late.tracks).toBe(title.tracks);
+  expect(() => validateClipSlots(late)).not.toThrow();
+  expect(() => validateClipSlots({ ...late, clips: [{ ...first, fixed_text: "  " }] })).toThrow("固定文字不能为空");
+  expect(() => setTrackTiming(late, first.id, { start_mode: "percent", start: 100, duration: null })).toThrow("百分比");
+});
+
+// 场景：8.2 秒的 25% 为 2.05 秒，对应 61.5 帧。二进制小数误差不能让气泡提前一帧出现。
+test("百分比气泡的起止时间落在半帧时均进位", () => {
+  const clip = { id: "offer", sprite_id: "text", fixed_text: "限量", start_mode: "percent" as const,
+    start: 25, duration: 1, parameters: {}, transform: {} };
+  const timeline = resolveTemplate({ tracks: [], clips: [clip] }, { layout: "sequence", clips: [{ duration: 8.2 }], fps: 30 });
+  expect(timeline.tracks.offer).toMatchObject({ start: 62 / 30, end: 92 / 30 });
 });
 
 // 场景：Remotion 和 IMS 转场共用有序列表，支持添加超过两个候选，每个序号仅有一个效果。

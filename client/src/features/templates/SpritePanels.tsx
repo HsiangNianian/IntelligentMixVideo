@@ -27,7 +27,7 @@ type Catalog = ReturnType<typeof useSpriteCatalog>;
  * `placed` 是当前草稿（含未保存的修改）摆放的资产：它们不能删除，否则之后保存模板会因资产未发布被拒绝；重命名不受影响，
  * 模板只保存资产 ID，名称都从目录读取，改名后刷新目录即可。
  */
-export function SpriteCatalog({ catalog, placed, onAdd }: { catalog: Catalog; placed: ReadonlySet<string>; onAdd: (asset: SpriteAsset) => void }) {
+export function SpriteCatalog({ catalog, placed, onAdd }: { catalog: Catalog; placed: ReadonlySet<string>; onAdd: (asset: SpriteAsset, as?: "bubble") => void }) {
   const [deleting, setDeleting] = useState<SpriteAsset | null>(null);
   const [removing, setRemoving] = useState(false);
   const [removeError, setRemoveError] = useState("");
@@ -85,7 +85,9 @@ export function SpriteCatalog({ catalog, placed, onAdd }: { catalog: Catalog; pl
       <div className="flex items-center justify-between gap-2">
         <h2 className="flex items-center gap-1.5 text-[13px] font-semibold"><Wand2 className="size-3.5" aria-hidden="true" />AI 资产</h2>
       </div>
-      <p className="text-[11px] text-muted-foreground">资产画面以透明层叠加在预览上。字效作用于当前选择的标题或字幕，转场加入统一列表，视频特效与画面特效共用一个名额。</p>
+      <p className="text-[11px] text-muted-foreground">{category === "title" || category === "subtitle" || category === "bilingual"
+        ? "点击字效应用到所选标题或字幕。要固定文案和显示时间，请点卡片右上角的「⋯」，选择「加为气泡字」。"
+        : "资产画面以透明层叠加在预览上。转场加入统一列表，视频特效与画面特效共用一个名额。"}</p>
       {catalog.error && <p role="alert" className="text-[11px] text-destructive">{catalog.error}</p>}
       {catalog.assets && !catalog.assets.length && <p role="status" className="text-[11px] text-muted-foreground">还没有资产，请在字效工作区预览成功版本后点击右上角「保存资产」。</p>}
       {!!catalog.assets?.length && shown && (
@@ -110,6 +112,7 @@ export function SpriteCatalog({ catalog, placed, onAdd }: { catalog: Catalog; pl
               onSelect: () => onAdd(asset),
               // 在用资产的删除按钮保留读屏说明，悬停在禁用按钮外层时也能看到原因。
               actions: <>
+                {asset.kind === SpriteKind.TEXT && <Button type="button" variant="secondary" size="sm" className="h-6 px-1.5 text-[11px]" aria-label={`加为气泡字：${asset.name}`} onClick={() => onAdd(asset, "bubble")}>加为气泡字</Button>}
                 <Hint label="重命名资产"><Button type="button" variant="secondary" size="icon" className="size-6" aria-label={`重命名 AI 资产：${asset.name}`} onClick={() => { setRenaming(asset); setNewName(asset.name); setNewTextCategory(textCategoryOf(asset)); setRenameError(""); }}><Pencil className="size-3.5" aria-hidden="true" /></Button></Hint>
                 <Hint label={inUse ? "当前模板正在使用，移除片段后才能删除" : "删除资产"}><span className="inline-flex"><Button type="button" variant="secondary" size="icon" className="size-6" disabled={inUse} aria-describedby={inUse ? `sprite-in-use-${asset.id}` : undefined} aria-label={`删除 AI 资产：${asset.name}`} onClick={() => { setDeleting(asset); setRemoveError(""); }}><Trash2 className="size-3.5" aria-hidden="true" /></Button></span></Hint>
               </>,
@@ -169,13 +172,20 @@ export function SpriteClips({ clips, catalog, duration, hidden, selected, onSele
         {clips.map((clip) => {
           const asset = assets?.find((item) => item.id === clip.sprite_id);
           const name = asset?.name ?? (assets ? "未找到的资产" : "读取中…");
+          const label = clip.fixed_text !== undefined ? `AI 气泡字 · ${clip.fixed_text || "待填写"}` : name;
           const end = duration === undefined ? undefined : Math.min(duration, clip.start + (clip.duration ?? asset?.seconds ?? 0));
           const timing = end === undefined ? "等待预览时间" : end <= clip.start || hidden?.has(clip.id) ? "当前视频未应用" : `${Number(clip.start.toFixed(1))}～${Number(end.toFixed(1))} 秒`;
           const edited = Object.keys(clip.parameters).length + Object.keys(clip.transform).length > 0;
           const slot = clipSlot(clip, asset);
-          const place = slot === "title" || slot === "subtitle" ? `${clip.language === "en" ? slot === "title" ? "英文标题" : "英文字幕" : `${textRoles[slot]}${asset?.bilingual ? "（中英双语）" : ""}`}字效` : slot === "transition" ? `镜头转场 ${clip.transition_boundary ?? ""}`.trim() : slot ? effectTargets[slot] : asset ? "未选择作用对象" : "";
-          return <li key={clip.id} aria-label={`AI 资产：${name}`} className={cn("rounded-md border", selected === clip.id && "border-primary ring-1 ring-primary/20")}>
-            <button type="button" className="block w-full min-w-0 px-2 py-1.5 text-left" aria-pressed={selected === clip.id} aria-label={`设置 AI 资产：${name}`} onClick={() => onSelect(clip.id)}><span className="block truncate text-[12px] font-medium">{name}</span><span className="block text-[11px] tabular-nums text-muted-foreground">{place && `${place} · `}{timing}{edited && " · 已调整参数"}{assets && !asset && " · 资产已不可用，保存前请移除"}</span></button>
+          let place = slot ? effectTargets[slot] : asset ? "未选择作用对象" : "";
+          if (slot === "bubble") place = name;
+          else if (slot === "transition") place = `镜头转场 ${clip.transition_boundary ?? ""}`.trim();
+          else if (slot === "title" || slot === "subtitle") {
+            const english = slot === "title" ? "英文标题" : "英文字幕";
+            place = clip.language === "en" ? `${english}字效` : `${textRoles[slot]}${asset?.bilingual ? "（中英双语）" : ""}字效`;
+          }
+          return <li key={clip.id} aria-label={`AI 资产：${label}`} className={cn("rounded-md border", selected === clip.id && "border-primary ring-1 ring-primary/20")}>
+            <button type="button" className="block w-full min-w-0 px-2 py-1.5 text-left" aria-pressed={selected === clip.id} aria-label={`设置 AI 资产：${label}`} onClick={() => onSelect(clip.id)}><span className="block truncate text-[12px] font-medium">{label}</span><span className="block text-[11px] tabular-nums text-muted-foreground">{place && `${place} · `}{timing}{edited && " · 已调整参数"}{assets && !asset && " · 资产已不可用，保存前请移除"}</span></button>
           </li>;
         })}
       </ul>
