@@ -12,8 +12,9 @@ from server.remotion_templates.agent import Layer
 from server.remotion_templates.context import AssistantMessage
 from server.remotion_templates.planning import PlanAction, default_plan
 from server.remotion_templates.provider import ExecutionFailure
+from server.remotion_templates.tools.contracts import EffectProblem
 from server.remotion_templates.tools.registry import ToolFault
-from server.remotion_templates.tools.workspace import CODE
+from server.remotion_templates.tools.workspace import CODE, MANIFEST, starter_files
 from .test_remotion_free_effects import ScriptEnd, call, free_run, needs_bundler, report
 
 
@@ -208,3 +209,80 @@ def test_no_progress_counts_rounds_instead_of_calls(monkeypatch, tmp_path):
         asyncio.run(run.plan_execute())
     assert stopped.value.code == "no_progress" and run.stalled_turns == 6
     assert harness.roles.count("executor") == 7
+
+
+@needs_bundler
+def test_same_jump_across_checks_and_saves_stops_after_distinct_rounds(monkeypatch, tmp_path):
+    """检查与保存合批只计一轮，像素数和附带问题变化不能掩盖同一行反复跳动。"""
+    run, harness, budget = free_run(monkeypatch, tmp_path, [
+        delegate(),
+        AssistantMessage(tool_calls=[call("check1", "validate_check", {}).tool_calls[0], call("save1", "effect_save", {}).tool_calls[0]]),
+        call("check2", "validate_check", {}), call("save3", "effect_save", {}),
+    ])
+    harness.settings.enforce_no_progress = True
+    harness.settings.max_no_progress_turns = 3
+    rounds = []
+    budget.on_round = rounds.append
+    distances = iter([128, 128, 90, 103])
+
+    async def jumping(draft, notes, capture=None):
+        """同一处跳动，第二轮还存在一个独立问题。"""
+        distance = next(distances)
+        problems = [EffectProblem(
+            check="text_fit",
+            message=f"When line 3 of the default text appears (lineStartFrames [0,37,74]), line 2 jumps {distance}px between frames 73 and 74.",
+        )]
+        if distance == 90:
+            problems.append(EffectProblem(check="effect_contract", message="missing keyword"))
+        return problems, None
+
+    monkeypatch.setattr(run.session, "_gate", jumping)
+    with pytest.raises(ExecutionFailure) as stopped:
+        asyncio.run(run.plan_execute())
+    assert stopped.value.code == "no_progress" and "累计出现 3 轮" in str(stopped.value)
+    assert harness.roles == ["outer", "executor", "executor", "executor"]
+    assert "line 2 jumps 103px" in rounds[-1]["calls"][0]["detail"]
+    assert not harness.published and not run.session.latest_sprite_id
+
+
+def test_workspace_changes_do_not_reset_repeated_manifest_failures(monkeypatch, tmp_path):
+    """工作区行数一直变化，但四行任务反复提交两行清单，跨批次也必须停止。"""
+    manifest = starter_files("text", {"two_tier"}, "Noto Sans CJK SC")[MANIFEST]
+    responses = [delegate()]
+    for index in range(6):
+        write = call(f"write-{index}", "workspace_write", {"path": MANIFEST, "content": manifest + "\n" * index})
+        check = call(f"gate-{index}", "validate_check" if index % 2 == 0 else "effect_save", {})
+        responses.append(AssistantMessage(tool_calls=[write.tool_calls[0], check.tool_calls[0]]))
+    run, harness, _ = free_run(monkeypatch, tmp_path, responses, intent={"original_request": {"description": "四行标题", "line_count": 4}})
+    harness.settings.enforce_no_progress = True
+    with pytest.raises(ExecutionFailure) as stopped:
+        asyncio.run(run.plan_execute())
+    assert stopped.value.code == "no_progress"
+    assert harness.roles.count("executor") == 6 and run.state.batches > 1
+    assert "4 physical lines" in run.round_calls[-1]["detail"]
+    assert not harness.published
+
+
+@needs_bundler
+@pytest.mark.parametrize("success", ["validate_check", "effect_save"])
+def test_different_validation_problems_and_passing_gate_allow_recovery(monkeypatch, tmp_path, success):
+    """不同问题分别计数，检查或保存通过后再遇到旧问题，仍能修复并发布。"""
+    run, harness, _ = free_run(monkeypatch, tmp_path, [
+        delegate(), call("first", "validate_check", {}), call("second", "validate_check", {}),
+        call("passed", success, {}), call("again", "validate_check", {}), call("save", "effect_save", {}), report("done"),
+    ])
+    harness.settings.enforce_no_progress = True
+    harness.settings.max_no_progress_turns = 2
+    measurements = iter([(1, 32), (2, 32), None, (1, 36), None])
+
+    async def transient(draft, notes, capture=None):
+        """按顺序模拟不同物理行的跳动和通过的门禁。"""
+        measurement = next(measurements)
+        if measurement is None:
+            return [], draft
+        line, distance = measurement
+        return [EffectProblem(check="text_fit", message=f"line {line} jumps {distance}px between frames 73 and 74.")], None
+
+    monkeypatch.setattr(run.session, "_gate", transient)
+    result = asyncio.run(run.plan_execute())
+    assert harness.published == [result["published"]]

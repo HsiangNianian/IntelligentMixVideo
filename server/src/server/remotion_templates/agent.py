@@ -192,6 +192,8 @@ class AgentRun:
             for call in message.get("tool_calls", [])
         }
         self.observations = set()
+        # Failed checks and saves share a gate. Count each blocker once per model turn until that gate passes.
+        self._validation_failures: dict[tuple[str, str], set[int]] = {}
         # Outputs each step produced itself, by plan position: the host reports them, not the model.
         self.step_sprites: dict[int, list[str]] = {}
         # New observations in the current Executor batch; a batch with none is not continued automatically.
@@ -308,6 +310,30 @@ class AgentRun:
         if self.layer is Layer.EXECUTOR and tool_name != "handoff":
             self.batch_evidence += 1
         return True
+
+    def _observe_validation(self, result):
+        """Track individual blockers across edits and batches, keeping the original diagnostics in receipts."""
+        data = result.get("data", {})
+        if data.get("passed") or data.get("sprite_id"):
+            self._validation_failures.clear()
+            return
+        # validate.check returns problems as data, while effect.save rejects the same draft with a tool error.
+        error = result.get("error", {})
+        problems = data.get("problems") or error.get("details", {}).get("problems", [])
+        if error.get("code") in {"INVALID_ARGUMENT", "COMPOSITION_FAILED"}:
+            check = "manifest" if error["code"] == "INVALID_ARGUMENT" else "code"
+            field = f" (at {error['field']})" if error.get("field") else ""
+            problems = [{"check": check, "message": (error["message"] + field)[:3000]}]
+        for problem in problems:
+            check = problem["check"]
+            message = _POSITION.sub("", problem["message"])
+            # Moving diagnostics and changing measurements alone do not resolve a blocker. Keep physical line IDs.
+            if check == "code":
+                message = re.sub(r"^(\S+) line \d+: ", r"\1: ", message)
+            elif check == "text_fit":
+                message = re.sub(r"\bjumps \d+px\b", "jumps", message)
+                message = re.sub(r" \(text box -?\d+,-?\d+ to -?\d+,-?\d+\)", "", message)
+            self._validation_failures.setdefault((check, message), set()).add(self.turn)
 
     def _observe_handoff(self, destination, status):
         """Count repeated handoffs without treating prose or budget counters as progress.
@@ -824,6 +850,8 @@ class AgentRun:
                 finally:
                     handled.add(call.id)
                     result = result or tool_receipt("fail", error="INTERRUPTED", data={"detail": "Action did not finish"})
+                    if resolved.get(call.id) in {"validate.check", "effect.save"} and self.harness.settings.enforce_no_progress:
+                        self._observe_validation(result)
                     exchange.append({"role": "tool", "tool_call_id": call.id, "content": json.dumps(result, ensure_ascii=False)})
                     self.budget.record("tool_result", role=self.layer.value, turn=self.turn, tool=name, call_id=call.id, arguments=call.function.arguments, result=result, actual_tooluse=self.state.calls)
                     # A crash between calls in a batch must keep earlier successful edits. Store only paired
@@ -913,11 +941,12 @@ class AgentRun:
             self.turn += 1
             if getattr(self.harness.settings, "enforce_model_budget", False) and self.turn > 50:
                 raise ModelFailure("Agent turn budget exhausted without verified completion.")
-            if (
-                self.harness.settings.enforce_no_progress
-                and self.stalled_turns >= self.harness.settings.max_no_progress_turns
-            ):
-                raise ExecutionFailure("no_progress", "Agent produced no new action evidence after bounded steering")
+            if self.harness.settings.enforce_no_progress:
+                limit = self.harness.settings.max_no_progress_turns
+                if any(len(turns) >= limit for turns in self._validation_failures.values()):
+                    raise ExecutionFailure("no_progress", f"同一校验问题已累计出现 {limit} 轮，已停止自动重试。")
+                if self.stalled_turns >= limit:
+                    raise ExecutionFailure("no_progress", "Agent produced no new action evidence after bounded steering")
             if self.layer is Layer.EXECUTOR:
                 self._prepare_executor_turn()
             snapshot, images = self.snapshot()

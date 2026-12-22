@@ -542,10 +542,11 @@ function visibleWindow(canvas, output) {
  * `collectLines` it also names the top and bottom visual line (their canvas centre and their text), which `fitTexts`
  * uses to find where that line would sit as a single line. Render preflight (`mode: fit`) also counts laid-out
  * transparent text toward completeness: an operator may set one tier's opacity to zero. Only painted text contributes
- * geometry; generation still requires visible text.
+ * geometry; generation still requires visible text. A per-line probe supplies the physical `tierIndex` so that
+ * matching text on a different line cannot contribute to this line's visibility or bounds.
  */
-function textFitProblems(page, needle, placement, collectLines = false) {
-  return page.evaluate((needle, minLine, tolerance, placement, countTransparentText, collectLines) => {
+function textFitProblems(page, needle, placement, { collectLines = false, tierIndex = null } = {}) {
+  return page.evaluate((needle, minLine, tolerance, placement, countTransparentText, collectLines, tierIndex) => {
     const canvasNode = document.querySelector("[data-imv-validation-canvas]");
     const layer = document.querySelector("[data-imv-host-layer]")?.firstElementChild;
     if (!canvasNode || !layer) return null;
@@ -636,6 +637,8 @@ function textFitProblems(page, needle, placement, collectLines = false) {
       }
       return at === wanted.length;
     };
+    // Legacy components have no tier markers. With markers, keep every painted copy in the requested tier only.
+    const tier = tierIndex !== null && layer.querySelector("[data-imv-tier]") ? String(tierIndex) : null;
     const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
     const problems = new Set();
     const parts = []; // each text node's text, in document order, for the completeness check below
@@ -647,6 +650,7 @@ function textFitProblems(page, needle, placement, collectLines = false) {
     // `segments` holds the line's text pieces, ordered by their left edge when the top and bottom lines are needed.
     const rows = [];
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (tier !== null && node.parentElement?.closest("[data-imv-tier]")?.getAttribute("data-imv-tier") !== tier) continue;
       const shown = compact(node.nodeValue);
       if (!shown || !(wanted.includes(shown) || shown.includes(wanted)) || !node.parentElement || getComputedStyle(node.parentElement).visibility !== "visible") continue;
       const isPainted = painted(node.parentElement);
@@ -723,7 +727,7 @@ function textFitProblems(page, needle, placement, collectLines = false) {
       problems: [...problems], readable, area, extent, view, lines: rows.length,
       ...(collectLines ? { first: describe(ordered[0]), last: describe(ordered.at(-1)) } : {}),
     };
-  }, needle, MIN_LINE_HEIGHT, FIT_TOLERANCE, placement, ["fit", "capacity"].includes(request.mode), collectLines);
+  }, needle, MIN_LINE_HEIGHT, FIT_TOLERANCE, placement, ["fit", "capacity"].includes(request.mode), collectLines, tierIndex);
 }
 
 /** No host transform: generation checks mount the Sprite over the whole canvas where it was laid out. */
@@ -753,7 +757,7 @@ async function measureTextFit(page, needle, frames = sampleFrames(request.compos
     await page.evaluate((target) => window.__imvTool.setFrame(target), frame);
     const error = await page.evaluate(() => window.__imvRuntimeError ?? null);
     if (error) return { error, frame, shown: verdicts.length, full: 0, fits: false, readable: false, lines: 0, extent: null, first: null, last: null, problems: [] };
-    const verdict = await textFitProblems(page, needle, placement, collectLines);
+    const verdict = await textFitProblems(page, needle, placement, { collectLines });
     if (verdict) verdicts.push({ ...verdict, frame });
   }
   const largest = Math.max(0, ...verdicts.map((verdict) => verdict.area));
@@ -1037,7 +1041,7 @@ async function lineSyncProblem(page, lines) {
       await page.evaluate((target) => window.__imvTool.setFrame(target), frame);
       if (await page.evaluate(() => window.__imvRuntimeError ?? null)) return null; // the fit measurement reports it
       const shown = [];
-      for (const line of lines) shown.push((await textFitProblems(page, line, UNPLACED)) !== null);
+      for (const [tierIndex, line] of lines.entries()) shown.push((await textFitProblems(page, line, UNPLACED, { tierIndex })) !== null);
       // The composed instance (`data-imv-instance`) each text node of a line belongs to.
       for (const owner of await page.evaluate((lines) => {
         const layer = document.querySelector("[data-imv-host-layer]")?.firstElementChild;
@@ -1093,7 +1097,7 @@ async function cueHoldProblem(page, line, lineCount = 2) {
       if (frame < 0 || frame > last) continue;
       await page.evaluate((target) => window.__imvTool.setFrame(target), frame);
       if (await page.evaluate(() => window.__imvRuntimeError ?? null)) return null; // the fit measurement reports it
-      const verdict = await textFitProblems(page, line, UNPLACED);
+      const verdict = await textFitProblems(page, line, UNPLACED, { tierIndex: 0 });
       if (verdict && !verdict.problems.length) return null;
     }
     return `With every later line starting on the last frame, so a cue effect stays at its start for the whole hold, the first line `
@@ -1127,7 +1131,10 @@ async function lineJumpProblem(page, lines, layout = {}) {
         await page.evaluate((target) => window.__imvTool.setFrame(target), frame);
         if (await page.evaluate(() => window.__imvRuntimeError ?? null)) return null; // the fit measurement reports it
         const shown = [];
-        for (const line of lines.slice(0, index)) shown.push((await textFitProblems(page, line, UNPLACED))?.extent ?? null);
+        for (let tierIndex = 0; tierIndex < index; tierIndex++) {
+          const verdict = await textFitProblems(page, lines[tierIndex], UNPLACED, { tierIndex });
+          shown.push(verdict?.extent ?? null);
+        }
         boxes.push(shown);
       }
       for (let earlier = 0; earlier < index; earlier++) {
@@ -1221,7 +1228,7 @@ async function effectContractCheck(page) {
       if (failure) problems.push(`The effect throws on its middle frame ${middle}: ${failure}`);
       else for (const [index, line] of spec.lines.entries()) {
         if (!line) continue;
-        const verdict = await textFitProblems(page, line, UNPLACED);
+        const verdict = await textFitProblems(page, line, UNPLACED, { tierIndex: index });
         if (!verdict || verdict.problems.length) {
           problems.push(`On the middle frame ${middle} of the ${total}-frame preview line ${index + 1} "${line}" is not shown in full${verdict ? `: ${verdict.problems.join("; ")}` : ""}. `
             + (Object.keys(spec.layout ?? {}).length
@@ -1230,10 +1237,11 @@ async function effectContractCheck(page) {
           break;
         }
       }
-      if (!failure && spec.font_size && spec.font_size.min < spec.font_size.max) {
+      const first = spec.lines.findIndex(Boolean);
+      if (!failure && first >= 0 && spec.font_size && spec.font_size.min < spec.font_size.max) {
         const area = async (size) => {
           await mount({ ...spec.sample, keywords: [], fontSize: size, ...layout }, middle);
-          const verdict = await textFitProblems(page, spec.lines.find(Boolean), UNPLACED);
+          const verdict = await textFitProblems(page, spec.lines[first], UNPLACED, { tierIndex: first });
           return verdict?.extent ? (verdict.extent.right - verdict.extent.left) * (verdict.extent.bottom - verdict.extent.top) : null;
         };
         const [large, small] = [await area(spec.font_size.max), await area(spec.font_size.min)];
