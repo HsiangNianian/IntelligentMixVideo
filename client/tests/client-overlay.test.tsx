@@ -22,6 +22,12 @@ import {
   type LoadedCloudTrack,
 } from "@/features/client_overlay/cloudSpriteLoader";
 import { loadOverlayState, saveOverlayState } from "@/features/client_overlay/overlayState";
+import {
+  mergeUniqueUrls,
+  sha256Buffer,
+  sha256Pure,
+  uploadLocalMaterials,
+} from "@/features/client_overlay/materialUploader";
 import { MAX_SHARED_PLANS, buildSubtitleCues, parseAssetUrls, planShots } from "@/features/client_overlay/shotArrange";
 import { randomPlan, samePlan } from "@/features/client_overlay/shotPlans";
 import { resolveBatchScope } from "@/features/client_overlay/useOverlayBatch";
@@ -1126,4 +1132,121 @@ test("422 确定性拒绝可清理且重载保持状态，禁用 localStorage �
   } finally {
     if (originalStorage) Object.defineProperty(window, "localStorage", originalStorage);
   }
+});
+
+// 场景：纯 TS SHA-256 回退实现与标准 FIPS 180-4 向量一致，mergeUniqueUrls 去重合并地址。
+test("sha256Pure 与 sha256Buffer 输出标准摘要，mergeUniqueUrls 去重追加直链", async () => {
+  const enc = new TextEncoder();
+  const abcBytes = enc.encode("abc");
+  expect(sha256Pure(new Uint8Array(0))).toBe("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+  expect(sha256Pure(abcBytes)).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+  expect(await sha256Buffer(abcBytes.buffer)).toBe("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+
+  expect(
+    mergeUniqueUrls("https://oss.example.com/a.mp4\n", [
+      "https://oss.example.com/a.mp4",
+      "https://oss.example.com/b.mp4",
+    ]),
+  ).toBe("https://oss.example.com/a.mp4\nhttps://oss.example.com/b.mp4");
+});
+
+// 场景：uploadLocalMaterials 先批量 POST /materials/check 秒传查重，命中项零字节跳过，仅上传未命中文件。
+test("uploadLocalMaterials 秒传命中跳过上传，仅上传未命中文件", async () => {
+  const hitFile = new File([new Uint8Array([1, 2, 3, 4])], "clip1.mp4", { type: "video/mp4", lastModified: 1001 });
+  const missFile = new File([new Uint8Array([5, 6, 7, 8])], "cover.jpeg", { type: "image/jpeg", lastModified: 1002 });
+  const hitSha = await sha256Buffer(await hitFile.arrayBuffer());
+  const missSha = await sha256Buffer(await missFile.arrayBuffer());
+
+  const checkBodies: unknown[] = [];
+  const uploadedFilenames: string[] = [];
+
+  fetchMock.mockImplementation((async (url, init) => {
+    const href = String(url);
+    if (href.endsWith("/api/v1/video-compositions/materials/check")) {
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      checkBodies.push(body);
+      return Response.json({
+        items: [
+          {
+            sha256: hitSha,
+            exists: true,
+            fileUrl: `https://oss.example.com/imv/video_composition/materials/${hitSha.slice(0, 2)}/${hitSha}.mp4`,
+            type: "video",
+          },
+          {
+            sha256: missSha,
+            exists: false,
+            fileUrl: null,
+            type: "image",
+          },
+        ],
+      });
+    }
+    if (href.endsWith("/api/v1/video-compositions/materials")) {
+      const form = init?.body as FormData;
+      const uploaded = form.get("file") as File;
+      uploadedFilenames.push(uploaded.name);
+      expect(form.get("sha256")).toBe(missSha);
+      return Response.json(
+        {
+          fileUrl: `https://oss.example.com/imv/video_composition/materials/${missSha.slice(0, 2)}/${missSha}.jpg`,
+          type: "image",
+          sha256: missSha,
+          bytes: 4,
+          reused: false,
+        },
+        { status: 201 },
+      );
+    }
+    throw new Error(`unexpected fetch: ${href}`);
+  }) as typeof fetch);
+
+  const batch = await uploadLocalMaterials([hitFile, missFile], "https://api.example.com");
+  expect(checkBodies).toHaveLength(1);
+  expect(uploadedFilenames).toEqual(["cover.jpeg"]);
+  expect(batch.stats).toEqual({ total: 2, reused: 1, uploaded: 1 });
+  expect(batch.urls).toEqual([
+    `https://oss.example.com/imv/video_composition/materials/${hitSha.slice(0, 2)}/${hitSha}.mp4`,
+    `https://oss.example.com/imv/video_composition/materials/${missSha.slice(0, 2)}/${missSha}.jpg`,
+  ]);
+});
+
+// 场景：分镜素材组点击本地上传选择文件后自动秒传查重并填入 ZOS 公网链接。
+test("分镜素材组本地上传自动秒传去重并写入素材直链列表", async () => {
+  const fileA = new File([new Uint8Array([11, 12, 13])], "a.mp4", { type: "video/mp4", lastModified: 2001 });
+  const fileB = new File([new Uint8Array([21, 22, 23])], "b.mp4", { type: "video/mp4", lastModified: 2002 });
+  const shaA = await sha256Buffer(await fileA.arrayBuffer());
+  const shaB = await sha256Buffer(await fileB.arrayBuffer());
+  let uploadCount = 0;
+
+  fetchMock.mockImplementation((async (url, init) => {
+    const href = String(url);
+    if (href.endsWith("/template")) return jsonListResponse([savedTemplate()]);
+    if (href.endsWith("/api/v1/video-compositions/materials/check")) {
+      return Response.json({
+        items: [
+          { sha256: shaA, exists: true, fileUrl: "https://oss.example.com/m/a.mp4", type: "video" },
+          { sha256: shaB, exists: false, fileUrl: null, type: "video" },
+        ],
+      });
+    }
+    if (href.endsWith("/api/v1/video-compositions/materials") && init?.method === "POST") {
+      uploadCount += 1;
+      return Response.json(
+        { fileUrl: "https://oss.example.com/m/b.mp4", type: "video", sha256: shaB, bytes: 3, reused: false },
+        { status: 201 },
+      );
+    }
+    return Response.json({});
+  }) as typeof fetch);
+
+  render(<ClientOverlayWorkspace />);
+  fireEvent.click(screen.getByRole("button", { name: "开启分镜排序模式" }));
+  const input = screen.getByLabelText("上传素材组 1 本地素材") as HTMLInputElement;
+  fireEvent.change(input, { target: { files: [fileA, fileB] } });
+
+  await waitFor(() => expect(screen.getByText("已处理 2 个素材：秒传复用 1 个，新上传 1 个")).toBeTruthy());
+  expect(uploadCount).toBe(1);
+  const textarea = screen.getByLabelText("素材组 1 链接") as HTMLTextAreaElement;
+  expect(textarea.value).toBe("https://oss.example.com/m/a.mp4\nhttps://oss.example.com/m/b.mp4");
 });

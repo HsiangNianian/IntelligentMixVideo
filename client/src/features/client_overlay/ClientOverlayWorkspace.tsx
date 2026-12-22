@@ -8,7 +8,7 @@ import {
   type RenderMediaOnWebProgress,
   type WebRendererHardwareAcceleration,
 } from "@remotion/web-renderer";
-import { CheckCircle2, Cloud, CloudUpload, Download, Film, Loader2, RefreshCw, Send, Square, XCircle } from "lucide-react";
+import { CheckCircle2, Cloud, CloudUpload, Download, Film, Loader2, RefreshCw, Send, Square, Upload, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -40,6 +40,7 @@ import {
   type OutputFormatPreset,
 } from "./overlayConfig";
 import { loadOverlayState, saveOverlayState } from "./overlayState";
+import { SUPPORTED_MATERIAL_ACCEPT, uploadLocalMaterials } from "./materialUploader";
 import { useOverlayBatch } from "./useOverlayBatch";
 import { buildSubtitleCues, type ShotAsset, type StoryboardShot } from "./shotArrange";
 import { StoryboardPanel, type RawAssetGroup } from "./StoryboardPanel";
@@ -131,6 +132,9 @@ export function ClientOverlayWorkspace() {
   const [overlayUrl, setOverlayUrl] = useState("");
   const [materialUrl, setMaterialUrl] = useState("");
   const [materialType, setMaterialType] = useState<"video" | "image">("video");
+  const [uploadingMaterial, setUploadingMaterial] = useState(false);
+  const [materialUploadStatus, setMaterialUploadStatus] = useState("");
+  const singleMaterialInputRef = useRef<HTMLInputElement | null>(null);
   const [audioUrl, setAudioUrl] = useState("");
   const [compositionTitle, setCompositionTitle] = useState("");
   const [overlaySubtitle, setOverlaySubtitle] = useState("");
@@ -354,6 +358,35 @@ export function ClientOverlayWorkspace() {
         uploadRef.current = null;
         setUploadingOverlay(false);
       }
+    }
+  }
+
+  /** 单底片模式下选择本地视频/图片：走 SHA-256 秒传查重与 ZOS 上传，自动填入底片地址与类型。 */
+  async function handleSingleMaterialFile(fileList: FileList | null) {
+    if (!fileList || fileList.length === 0 || uploadingMaterial) return;
+    setUploadingMaterial(true);
+    setMaterialUploadStatus("正在计算文件 SHA-256...");
+    setImsError("");
+    try {
+      const batch = await uploadLocalMaterials([fileList[0]], serviceBase, (statusText) => {
+        setMaterialUploadStatus(statusText);
+      });
+      const first = batch.items[0];
+      if (first) {
+        setMaterialUrl(first.fileUrl);
+        setMaterialType(first.type);
+        const msg = `${first.reused ? "命中 ZOS 秒传复用" : "已上传至 ZOS"}: ${first.filename}`;
+        setMaterialUploadStatus(msg);
+        appendLog(`本地底片${msg} -> ${first.fileUrl}`);
+      }
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      setMaterialUploadStatus("");
+      setImsError(msg);
+      appendLog(`本地底片上传失败: ${msg}`);
+    } finally {
+      setUploadingMaterial(false);
+      if (singleMaterialInputRef.current) singleMaterialInputRef.current.value = "";
     }
   }
 
@@ -870,6 +903,7 @@ export function ClientOverlayWorkspace() {
 
       {useStoryboard ? (
         <StoryboardPanel
+          serviceBase={serviceBase}
           shots={shots}
           onChangeShots={setShots}
           rawGroups={rawGroups}
@@ -879,6 +913,7 @@ export function ClientOverlayWorkspace() {
           timingError={storyboardPlan.error}
           totalSeconds={seconds}
           disabled={rendering}
+          onLog={appendLog}
         />
       ) : null}
 
@@ -998,13 +1033,36 @@ export function ClientOverlayWorkspace() {
           </div>
           {!useStoryboard ? (
             <div className="space-y-1 sm:col-span-2">
-              <Label htmlFor={materialUrlId} className="text-xs text-fg-muted">底片素材公网直链（materials[0].fileUrl）</Label>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <Label htmlFor={materialUrlId} className="text-xs text-fg-muted">底片素材公网直链（materials[0].fileUrl）</Label>
+                <div className="flex items-center gap-2">
+                  <input
+                    ref={singleMaterialInputRef}
+                    type="file"
+                    accept={SUPPORTED_MATERIAL_ACCEPT}
+                    aria-label="上传本地底片素材"
+                    className="hidden"
+                    onChange={(e) => void handleSingleMaterialFile(e.target.files)}
+                  />
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={uploadingMaterial || submittingIms}
+                    onClick={() => singleMaterialInputRef.current?.click()}
+                  >
+                    {uploadingMaterial ? <Loader2 className="size-3.5 animate-spin" /> : <Upload className="size-3.5" />}
+                    上传本地底片（秒传）
+                  </Button>
+                </div>
+              </div>
               <Input
                 id={materialUrlId}
                 placeholder="https://oss.joyfile.net/.../background.mp4"
                 value={materialUrl}
                 onChange={(e) => setMaterialUrl(e.target.value)}
               />
+              {materialUploadStatus ? <p className="text-[11px] text-fg-muted">{materialUploadStatus}</p> : null}
             </div>
           ) : null}
           <div className="flex flex-wrap items-end gap-2 sm:col-span-2">

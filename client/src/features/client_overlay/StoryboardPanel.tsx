@@ -1,11 +1,16 @@
-/** 分镜口播、自由时长与端侧镜头排序面板：管理分镜文案/秒数、公网素材分组，生成并勾选多套排序方案。 */
-import { useMemo, useState } from "react";
+/** 分镜口播、自由时长与端侧镜头排序面板：管理分镜文案/秒数、公网/本地秒传素材分组，生成并勾选多套排序方案。 */
+import { useMemo, useRef, useState } from "react";
 import { toast } from "sonner";
-import { Plus, Shuffle, Trash2 } from "lucide-react";
+import { Loader2, Plus, Shuffle, Trash2, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  SUPPORTED_MATERIAL_ACCEPT,
+  mergeUniqueUrls,
+  uploadLocalMaterials,
+} from "./materialUploader";
 import {
   parseAssetUrls,
   planShots,
@@ -23,6 +28,7 @@ export interface RawAssetGroup {
 }
 
 interface StoryboardPanelProps {
+  serviceBase: string;
   shots: StoryboardShot[];
   onChangeShots: (next: StoryboardShot[]) => void;
   rawGroups: RawAssetGroup[];
@@ -32,6 +38,7 @@ interface StoryboardPanelProps {
   timingError: string;
   totalSeconds: number;
   disabled?: boolean;
+  onLog?: (line: string) => void;
 }
 
 const PAGE_SIZE = 6n;
@@ -41,6 +48,7 @@ const assetKey = (item: ShotAsset) => item.url;
 
 /** 端侧分镜排序交互区：不固定镜数与时长，全部在客户端本地计算排列并供批量复用同一 overlayUrl。 */
 export function StoryboardPanel({
+  serviceBase,
   shots,
   onChangeShots,
   rawGroups,
@@ -50,9 +58,42 @@ export function StoryboardPanel({
   timingError,
   totalSeconds,
   disabled = false,
+  onLog,
 }: StoryboardPanelProps) {
   const [mode, setMode] = useState<"balanced" | "all">("balanced");
   const [pageStart, setPageStart] = useState(0n);
+  const [uploadingGroupId, setUploadingGroupId] = useState<string | null>(null);
+  const [groupNotice, setGroupNotice] = useState<Record<string, { text: string; isError?: boolean }>>({});
+  const fileInputsRef = useRef<Record<string, HTMLInputElement | null>>({});
+
+  /** 处理单个素材组的本地视频/图片选择：先 SHA-256 秒传查重再上传未命中项，并追加 ZOS 直链到该组。 */
+  async function handleLocalFiles(groupId: string, groupName: string, fileList: FileList | null) {
+    if (!fileList || fileList.length === 0 || uploadingGroupId) return;
+    const files = Array.from(fileList);
+    setUploadingGroupId(groupId);
+    setGroupNotice((prev) => ({ ...prev, [groupId]: { text: `准备处理 ${files.length} 个本地素材...` } }));
+    try {
+      const batch = await uploadLocalMaterials(files, serviceBase, (statusText) => {
+        setGroupNotice((prev) => ({ ...prev, [groupId]: { text: statusText } }));
+      });
+      const nextGroups = rawGroups.map((item) =>
+        item.id === groupId ? { ...item, urlsText: mergeUniqueUrls(item.urlsText, batch.urls) } : item,
+      );
+      onChangeRawGroups(nextGroups);
+      if (selectedPlans.length > 0) onChangeSelectedPlans([]);
+      const summaryText = `已处理 ${batch.stats.total} 个素材：秒传复用 ${batch.stats.reused} 个，新上传 ${batch.stats.uploaded} 个`;
+      setGroupNotice((prev) => ({ ...prev, [groupId]: { text: summaryText } }));
+      onLog?.(`「${groupName}」${summaryText}`);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      setGroupNotice((prev) => ({ ...prev, [groupId]: { text: msg, isError: true } }));
+      onLog?.(`「${groupName}」本地素材上传失败: ${msg}`);
+    } finally {
+      setUploadingGroupId(null);
+      const input = fileInputsRef.current[groupId];
+      if (input) input.value = "";
+    }
+  }
 
   const groups = useMemo<ShotGroup<ShotAsset>[]>(
     () => rawGroups.map((item) => ({ name: item.name, items: parseAssetUrls(item.urlsText) })),
@@ -249,6 +290,25 @@ export function StoryboardPanel({
                 }}
               />
               <span className="shrink-0 text-xs text-fg-muted">{groups[gIdx]?.items.length ?? 0} 条</span>
+              <input
+                ref={(el) => { fileInputsRef.current[raw.id] = el; }}
+                type="file"
+                multiple
+                accept={SUPPORTED_MATERIAL_ACCEPT}
+                aria-label={`上传素材组 ${gIdx + 1} 本地素材`}
+                className="hidden"
+                onChange={(e) => void handleLocalFiles(raw.id, raw.name, e.target.files)}
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={disabled || uploadingGroupId !== null}
+                onClick={() => fileInputsRef.current[raw.id]?.click()}
+              >
+                {uploadingGroupId === raw.id ? <Loader2 className="size-3.5 animate-spin" /> : <Upload className="size-3.5" />}
+                本地上传
+              </Button>
               <Button
                 type="button"
                 size="sm"
@@ -278,9 +338,9 @@ export function StoryboardPanel({
             <Textarea
               aria-label={`素材组 ${gIdx + 1} 链接`}
               rows={3}
-              placeholder={"每行粘贴一个公网视频或图片直链：\nhttps://oss.joyfile.net/.../clip1.mp4"}
+              placeholder={"支持点击上方「本地上传」（自动 SHA-256 秒传去重），或每行粘贴公网直链：\nhttps://oss.joyfile.net/.../clip1.mp4"}
               value={raw.urlsText}
-              disabled={disabled}
+              disabled={disabled || uploadingGroupId === raw.id}
               onChange={(e) => {
                 const nextText = e.target.value;
                 const oldItems = groups[gIdx]?.items ?? [];
@@ -303,6 +363,11 @@ export function StoryboardPanel({
                 if (selectedPlans.length > 0) onChangeSelectedPlans([]);
               }}
             />
+            {groupNotice[raw.id] ? (
+              <p className={`text-[11px] ${groupNotice[raw.id].isError ? "text-destructive" : "text-fg-muted"}`}>
+                {groupNotice[raw.id].text}
+              </p>
+            ) : null}
           </div>
         ))}
       </div>
