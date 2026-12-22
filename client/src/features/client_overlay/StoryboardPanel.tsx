@@ -1,0 +1,362 @@
+/** 分镜口播、自由时长与端侧镜头排序面板：管理分镜文案/秒数、公网素材分组，生成并勾选多套排序方案。 */
+import { useMemo, useState } from "react";
+import { Plus, Shuffle, Trash2 } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Textarea } from "@/components/ui/textarea";
+import {
+  parseAssetUrls,
+  planShots,
+  type ShotAsset,
+  type ShotGroup,
+  type StoryboardShot,
+} from "./shotArrange";
+import { randomPlan, samePlan } from "./shotPlans";
+
+export interface RawAssetGroup {
+  id: string;
+  name: string;
+  urlsText: string;
+}
+
+interface StoryboardPanelProps {
+  shots: StoryboardShot[];
+  onChangeShots: (next: StoryboardShot[]) => void;
+  rawGroups: RawAssetGroup[];
+  onChangeRawGroups: (next: RawAssetGroup[]) => void;
+  selectedPlans: ShotAsset[][];
+  onChangeSelectedPlans: (next: ShotAsset[][]) => void;
+  timingError: string;
+  totalSeconds: number;
+  disabled?: boolean;
+}
+
+const PAGE_SIZE = 6n;
+
+/** 识别资产在方案比对中的唯一键。 */
+const assetKey = (item: ShotAsset) => item.url;
+
+/** 端侧分镜排序交互区：不固定镜数与时长，全部在客户端本地计算排列并供批量复用同一 overlayUrl。 */
+export function StoryboardPanel({
+  shots,
+  onChangeShots,
+  rawGroups,
+  onChangeRawGroups,
+  selectedPlans,
+  onChangeSelectedPlans,
+  timingError,
+  totalSeconds,
+  disabled = false,
+}: StoryboardPanelProps) {
+  const [mode, setMode] = useState<"balanced" | "all">("balanced");
+  const [pageStart, setPageStart] = useState(0n);
+
+  const groups = useMemo<ShotGroup<ShotAsset>[]>(
+    () => rawGroups.map((item) => ({ name: item.name, items: parseAssetUrls(item.urlsText) })),
+    [rawGroups],
+  );
+
+  const planState = useMemo(() => {
+    try {
+      const planner = planShots(
+        groups,
+        shots.map((s) => s.match),
+        mode,
+      );
+      return { planner, error: "" };
+    } catch (error) {
+      return { planner: null, error: error instanceof Error ? error.message : String(error) };
+    }
+  }, [groups, shots, mode]);
+
+  const planner = planState.planner;
+  const effectiveStart = planner && pageStart < planner.total ? pageStart : 0n;
+  const visibleRows = useMemo(() => {
+    if (!planner) return [] as { index: bigint; items: ShotAsset[] }[];
+    const rows: { index: bigint; items: ShotAsset[] }[] = [];
+    for (let i = 0n; i < PAGE_SIZE && effectiveStart + i < planner.total; i += 1n) {
+      const idx = effectiveStart + i;
+      rows.push({ index: idx, items: planner.at(idx) });
+    }
+    return rows;
+  }, [planner, effectiveStart]);
+
+  /** 新增一个自由分镜行，并清空与新镜数不再匹配的已选方案。 */
+  function addShot() {
+    const nextGroup = groups.length > 0 ? Math.min(shots.length, groups.length - 1) : -1;
+    onChangeShots([
+      ...shots,
+      { id: crypto.randomUUID(), text: "", seconds: "2", match: { group: nextGroup } },
+    ]);
+    if (selectedPlans.length > 0) onChangeSelectedPlans([]);
+  }
+
+  /** 新增一个公网素材分组。 */
+  function addGroup() {
+    onChangeRawGroups([
+      ...rawGroups,
+      { id: crypto.randomUUID(), name: `镜头组 ${rawGroups.length + 1}`, urlsText: "" },
+    ]);
+  }
+
+  /** 勾选或取消勾选一套排序方案进入待提交批次。 */
+  function togglePlan(plan: ShotAsset[]) {
+    const exists = selectedPlans.some((item) => samePlan(item, plan, assetKey));
+    if (exists) {
+      onChangeSelectedPlans(selectedPlans.filter((item) => !samePlan(item, plan, assetKey)));
+    } else {
+      onChangeSelectedPlans([...selectedPlans, plan]);
+    }
+  }
+
+  /** 随机抽取一套与当前已选批次重合度最低的新方案并加入待提交列表。 */
+  function pickRandomPlan() {
+    if (!planner || planner.total === 0n) return;
+    const current = visibleRows[0]?.items ?? [];
+    const chosenIndex = randomPlan(planner, current, selectedPlans, assetKey);
+    const chosen = planner.at(chosenIndex);
+    setPageStart((chosenIndex / PAGE_SIZE) * PAGE_SIZE);
+    if (!selectedPlans.some((item) => samePlan(item, chosen, assetKey))) {
+      onChangeSelectedPlans([...selectedPlans, chosen]);
+    }
+  }
+
+  return (
+    <div className="space-y-4 rounded-lg border border-line bg-surface p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-sm font-medium text-fg">分镜口播、自由时长与端侧镜头排序</h2>
+          <p className="text-xs text-fg-muted">
+            用户自由定义镜数、每镜口播与秒数（当前总时长 {totalSeconds.toFixed(1)}s），驱动端侧逐镜字幕渲染并本地生成多套镜头排列方案。
+          </p>
+        </div>
+        <div className="flex gap-2">
+          <Button type="button" size="sm" variant="outline" onClick={addShot} disabled={disabled}>
+            <Plus className="size-3.5" />
+            添加分镜
+          </Button>
+          <Button type="button" size="sm" variant="outline" onClick={addGroup} disabled={disabled}>
+            <Plus className="size-3.5" />
+            添加素材组
+          </Button>
+        </div>
+      </div>
+
+      <div className="space-y-2">
+        <Label className="text-xs text-fg-muted">分镜列表（每镜口播将按对应秒数区间动态驱动端侧字幕）</Label>
+        {shots.map((shot, idx) => {
+          const boundGroup = groups[shot.match.group];
+          return (
+            <div key={shot.id} className="grid gap-2 rounded-md border border-line bg-canvas p-2.5 sm:grid-cols-[44px_1fr_84px_140px_140px_36px]">
+              <span className="flex items-center text-xs font-medium text-fg-muted">镜 {idx + 1}</span>
+              <Input
+                aria-label={`第 ${idx + 1} 镜口播`}
+                placeholder="输入本镜字幕口播（可留空）"
+                value={shot.text}
+                disabled={disabled}
+                onChange={(e) => {
+                  const next = shots.slice();
+                  next[idx] = { ...shot, text: e.target.value };
+                  onChangeShots(next);
+                }}
+              />
+              <Input
+                aria-label={`第 ${idx + 1} 镜时长`}
+                placeholder="秒"
+                value={shot.seconds}
+                disabled={disabled}
+                onChange={(e) => {
+                  const next = shots.slice();
+                  next[idx] = { ...shot, seconds: e.target.value };
+                  onChangeShots(next);
+                }}
+              />
+              <select
+                aria-label={`第 ${idx + 1} 镜素材组`}
+                className="h-9 rounded-md border border-input bg-canvas px-2 text-xs text-fg"
+                value={shot.match.group}
+                disabled={disabled}
+                onChange={(e) => {
+                  const next = shots.slice();
+                  next[idx] = { ...shot, match: { group: Number(e.target.value) } };
+                  onChangeShots(next);
+                  if (selectedPlans.length > 0) onChangeSelectedPlans([]);
+                }}
+              >
+                <option value={-1}>未绑定素材组</option>
+                {groups.map((g, gIdx) => (
+                  <option key={rawGroups[gIdx].id} value={gIdx}>
+                    {g.name}（{g.items.length}）
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label={`第 ${idx + 1} 镜锁定素材`}
+                className="h-9 rounded-md border border-input bg-canvas px-2 text-xs text-fg"
+                value={shot.match.fixed ?? -1}
+                disabled={disabled || !boundGroup || boundGroup.items.length === 0}
+                onChange={(e) => {
+                  const val = Number(e.target.value);
+                  const next = shots.slice();
+                  next[idx] = { ...shot, match: { group: shot.match.group, ...(val >= 0 ? { fixed: val } : {}) } };
+                  onChangeShots(next);
+                  if (selectedPlans.length > 0) onChangeSelectedPlans([]);
+                }}
+              >
+                <option value={-1}>自动轮换</option>
+                {(boundGroup?.items ?? []).map((asset, aIdx) => (
+                  <option key={asset.id} value={aIdx}>
+                    锁定：{asset.label}
+                  </option>
+                ))}
+              </select>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                aria-label={`删除第 ${idx + 1} 镜`}
+                disabled={disabled || shots.length <= 1}
+                onClick={() => {
+                  onChangeShots(shots.filter((_, i) => i !== idx));
+                  if (selectedPlans.length > 0) onChangeSelectedPlans([]);
+                }}
+              >
+                <Trash2 className="size-3.5" />
+              </Button>
+            </div>
+          );
+        })}
+        {timingError ? <p className="text-xs text-destructive">{timingError}</p> : null}
+      </div>
+
+      <div className="grid gap-3 md:grid-cols-2">
+        {rawGroups.map((raw, gIdx) => (
+          <div key={raw.id} className="space-y-1.5 rounded-md border border-line bg-canvas p-3">
+            <div className="flex items-center gap-2">
+              <Input
+                aria-label={`素材组 ${gIdx + 1} 名称`}
+                value={raw.name}
+                disabled={disabled}
+                onChange={(e) => {
+                  const next = rawGroups.slice();
+                  next[gIdx] = { ...raw, name: e.target.value };
+                  onChangeRawGroups(next);
+                }}
+              />
+              <span className="shrink-0 text-xs text-fg-muted">{groups[gIdx]?.items.length ?? 0} 条</span>
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                aria-label={`删除素材组 ${gIdx + 1}`}
+                disabled={disabled || rawGroups.length <= 1}
+                onClick={() => {
+                  const nextGroups = rawGroups.filter((_, i) => i !== gIdx);
+                  onChangeRawGroups(nextGroups);
+                  onChangeShots(
+                    shots.map((shot) => ({
+                      ...shot,
+                      match:
+                        shot.match.group === gIdx
+                          ? { group: -1 }
+                          : shot.match.group > gIdx
+                            ? { ...shot.match, group: shot.match.group - 1 }
+                            : shot.match,
+                    })),
+                  );
+                  if (selectedPlans.length > 0) onChangeSelectedPlans([]);
+                }}
+              >
+                <Trash2 className="size-3.5" />
+              </Button>
+            </div>
+            <Textarea
+              aria-label={`素材组 ${gIdx + 1} 链接`}
+              rows={3}
+              placeholder={"每行粘贴一个公网视频或图片直链：\nhttps://oss.joyfile.net/.../clip1.mp4"}
+              value={raw.urlsText}
+              disabled={disabled}
+              onChange={(e) => {
+                const next = rawGroups.slice();
+                next[gIdx] = { ...raw, urlsText: e.target.value };
+                onChangeRawGroups(next);
+                if (selectedPlans.length > 0) onChangeSelectedPlans([]);
+              }}
+            />
+          </div>
+        ))}
+      </div>
+
+      <div className="space-y-2 border-t border-line pt-3">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              type="button"
+              size="sm"
+              variant={mode === "balanced" ? "default" : "outline"}
+              onClick={() => { setMode("balanced"); setPageStart(0n); }}
+            >
+              均衡轮换
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={mode === "all" ? "default" : "outline"}
+              onClick={() => { setMode("all"); setPageStart(0n); }}
+            >
+              去重全组合
+            </Button>
+            <Button type="button" size="sm" variant="outline" onClick={pickRandomPlan} disabled={!planner || planner.total === 0n}>
+              <Shuffle className="size-3.5" />
+              随机低重合方案
+            </Button>
+          </div>
+          <span className="text-fg-muted">
+            {planner ? `可生成 ${planner.total.toString()} 套方案 · 已选 ${selectedPlans.length} 套` : planState.error}
+          </span>
+        </div>
+
+        {visibleRows.length > 0 ? (
+          <div className="space-y-1.5">
+            {visibleRows.map(({ index, items }) => {
+              const checked = selectedPlans.some((item) => samePlan(item, items, assetKey));
+              return (
+                <label
+                  key={index.toString()}
+                  className="flex cursor-pointer flex-wrap items-center gap-2 rounded-md border border-line bg-canvas px-3 py-2 text-xs"
+                >
+                  <input type="checkbox" checked={checked} onChange={() => togglePlan(items)} />
+                  <span className="font-mono text-fg-muted">方案 #{(index + 1n).toString()}</span>
+                  <span className="text-fg">{items.map((item, i) => `镜${i + 1}:${item.label}`).join(" → ")}</span>
+                </label>
+              );
+            })}
+            {planner && planner.total > PAGE_SIZE ? (
+              <div className="flex items-center justify-end gap-2 text-xs">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={effectiveStart === 0n}
+                  onClick={() => setPageStart(effectiveStart >= PAGE_SIZE ? effectiveStart - PAGE_SIZE : 0n)}
+                >
+                  上一页
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={effectiveStart + PAGE_SIZE >= planner.total}
+                  onClick={() => setPageStart(effectiveStart + PAGE_SIZE)}
+                >
+                  下一页
+                </Button>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+    </div>
+  );
+}

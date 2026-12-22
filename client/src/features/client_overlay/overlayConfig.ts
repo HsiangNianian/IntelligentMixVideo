@@ -108,36 +108,59 @@ export function buildWebRenderOptions(params: {
   };
 }
 
+export interface OverlayMaterialInput {
+  fileUrl: string;
+  type: "video" | "image";
+}
+
 export interface OverlayCompositionInput {
   requestId?: string;
   styleId: string;
   overlayUrl: string;
-  materialUrl: string;
-  materialType: "video" | "image";
+  materialUrl?: string;
+  materialType?: "video" | "image";
+  materials?: OverlayMaterialInput[];
   durationSeconds: number;
   title?: string;
+  audioUrl?: string;
+  copy?: string;
 }
 
-/** 校验并构造携带 overlayUrl 与可选幂等 requestId 的纯素材无声合成请求体，用于触发端云协同 IMS 叠加渲染。 */
+/** 校验并构造携带 overlayUrl、排好序素材列表及可选配音/幂等键的 IMS 合成请求体。 */
 export function buildOverlayCompositionPayload(input: OverlayCompositionInput): Record<string, unknown> {
   const styleId = input.styleId.trim();
   const overlayUrl = input.overlayUrl.trim();
-  const materialUrl = input.materialUrl.trim();
   if (!styleId) throw new Error("请先选择云端模板（styleId）");
   if (!/^https?:\/\/\S+$/i.test(overlayUrl)) throw new Error("请填写有效的公网透明叠加视频地址（overlayUrl）");
-  if (!/^https?:\/\/\S+$/i.test(materialUrl)) throw new Error("请填写有效的底片素材地址（materialUrl）");
-  if (!Number.isFinite(input.durationSeconds) || input.durationSeconds <= 0) {
+
+  const resolvedMaterials: OverlayMaterialInput[] =
+    input.materials && input.materials.length > 0
+      ? input.materials.map((item) => ({ fileUrl: item.fileUrl.trim(), type: item.type }))
+      : input.materialUrl
+        ? [{ fileUrl: input.materialUrl.trim(), type: input.materialType ?? "video" }]
+        : [];
+  if (resolvedMaterials.length === 0 || resolvedMaterials.some((item) => !/^https?:\/\/\S+$/i.test(item.fileUrl))) {
+    throw new Error("请填写有效的底片素材地址（materialUrl）");
+  }
+
+  const audioUrl = input.audioUrl?.trim();
+  if (audioUrl && !/^https:\/\/\S+$/i.test(audioUrl)) {
+    throw new Error("配音地址（audioUrl）必须是 HTTPS 公网直链");
+  }
+  if (!audioUrl && (!Number.isFinite(input.durationSeconds) || input.durationSeconds <= 0)) {
     throw new Error("成片时长必须为正数");
   }
+
   const title = input.title?.trim();
+  const copy = input.copy?.trim();
   const requestId = input.requestId?.trim();
   return {
     ...(requestId ? { requestId } : {}),
     styleId,
     overlayUrl,
     ...(title ? { title } : {}),
-    materials: [{ fileUrl: materialUrl, type: input.materialType }],
-    processRules: { videoDuration: input.durationSeconds },
+    ...(audioUrl ? { audioUrl, ...(copy ? { copy } : {}) } : { processRules: { videoDuration: input.durationSeconds } }),
+    materials: resolvedMaterials,
     packRules: { backgroundMusic: { audioSwitch: false } },
   };
 }

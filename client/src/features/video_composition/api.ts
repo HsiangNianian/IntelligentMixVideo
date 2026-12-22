@@ -53,9 +53,47 @@ export function getComposition(taskId: string, signal?: AbortSignal, base?: stri
   return request<CompositionTask>(`/${encodeURIComponent(taskId)}`, undefined, signal, base);
 }
 
+export type UploadedOverlayResult = {
+  overlayUrl: string;
+  duration: number;
+  width: number;
+  height: number;
+  fps: number;
+  frames: number;
+  bytes: number;
+  sha256?: string;
+  reused?: boolean;
+};
+
 /** 固定内容由服务端读取；同一提交的手动重试沿用 requestId，不自动重发。 */
 export async function createPlayground(mode: CompositionMode, styleId: string, base?: string, requestId?: string): Promise<string> {
   const result = await request<{ data: string }>("/playground", { mode, styleId, ...(requestId ? { requestId } : {}) }, undefined, base);
   if (typeof result?.data !== "string" || !result.data) throw new Error("操练场响应缺少任务 ID，请重试提交");
   return result.data;
+}
+
+/** 直传端侧渲染的透明 WebM 到服务端无损重封装并发布至 ZOS，返回可复用的公开 overlayUrl。 */
+export async function uploadClientOverlay(
+  blob: Blob,
+  filename: string,
+  base = apiBase(),
+  signal?: AbortSignal,
+): Promise<UploadedOverlayResult> {
+  return diagnosticTask("前端合成", "POST /video-compositions/overlays", async (trace) => {
+    const form = new FormData();
+    form.append("file", blob, filename);
+    const response = await trace.run(() =>
+      fetch(`${base}/api/v1/video-compositions/overlays`, {
+        method: "POST",
+        body: form,
+        signal,
+      }),
+    );
+    if (!response.ok) {
+      const error = await response.json().catch(() => null);
+      const detail = typeof error?.detail === "string" ? error.detail : typeof error?.message === "string" ? error.message : "透明叠加视频上传失败";
+      throw Object.assign(new Error(`${detail}（${response.status}）`), { status: response.status });
+    }
+    return (await response.json()) as UploadedOverlayResult;
+  });
 }

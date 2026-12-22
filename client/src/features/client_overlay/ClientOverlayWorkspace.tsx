@@ -1,4 +1,4 @@
-/** 端侧透明叠加与云端 IMS 合成工作区：拉取云端模板注入请求文案后渲染 3 Mbps VP9+Alpha WebM，并通过幂等 requestId + overlayUrl 提交云端 IMS 合成。 */
+/** 端侧透明叠加与分镜排序工作区：自由配置分镜口播与时长、本地镜头排序、渲染 3 Mbps VP9+Alpha WebM 并自动上传 ZOS 批量提交云端 IMS 合成。 */
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Player } from "@remotion/player";
 import {
@@ -8,12 +8,17 @@ import {
   type RenderMediaOnWebProgress,
   type WebRendererHardwareAcceleration,
 } from "@remotion/web-renderer";
-import { CheckCircle2, Cloud, Download, Film, Loader2, RefreshCw, Send, Square, XCircle } from "lucide-react";
+import { CheckCircle2, Cloud, CloudUpload, Download, Film, Loader2, RefreshCw, Send, Square, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { apiBase } from "@/lib/api-base";
-import { createComposition, getComposition, type CompositionTask } from "@/features/video_composition/api";
+import {
+  createComposition,
+  getComposition,
+  uploadClientOverlay,
+  type CompositionTask,
+} from "@/features/video_composition/api";
 import {
   CloudTemplateStage,
   applyRequestedText,
@@ -35,8 +40,11 @@ import {
   type OutputFormatPreset,
 } from "./overlayConfig";
 import { loadOverlayState, saveOverlayState } from "./overlayState";
+import { buildSubtitleCues, type ShotAsset, type StoryboardShot } from "./shotArrange";
+import { StoryboardPanel, type RawAssetGroup } from "./StoryboardPanel";
 
 interface RenderSummary {
+  blob: Blob;
   url: string;
   sizeBytes: number;
   elapsedMs: number;
@@ -49,12 +57,26 @@ interface RenderSummary {
   signature: string;
 }
 
+interface BatchJobItem {
+  id: string;
+  label: string;
+  requestId: string;
+  materials: ShotAsset[];
+  taskId: string | null;
+  status: "pending" | "submitting" | "queued" | "processing" | "succeeded" | "failed" | "error";
+  stage: string;
+  videoUrl: string | null;
+  error: string | null;
+}
+
 /** 透明底纹样式：用于区分真实透明通道与黑色画面。 */
 const CHECKERBOARD_STYLE = {
   backgroundColor: "#25252b",
   backgroundImage: "conic-gradient(#35353d 25%, transparent 0 50%, #35353d 0 75%, transparent 0)",
   backgroundSize: "24px 24px",
 };
+
+const BATCH_CONCURRENCY = 3;
 
 /** 合并任务状态：防止迟到的非终态响应回退同一任务的已完成/已失败状态。 */
 export function mergeTaskStatus(previous: CompositionTask | null, next: CompositionTask): CompositionTask {
@@ -70,10 +92,11 @@ export function mergeTaskStatus(previous: CompositionTask | null, next: Composit
   return next;
 }
 
-/** 端侧透明叠加工作区：支持云端模板文案替换、端侧高码率渲染及幂等 overlayUrl 提交至云端 IMS 合成。 */
+/** 端侧透明叠加工作区：支持分镜口播时长与镜头排序、端侧高码率渲染、自动上传 ZOS 及复用 overlayUrl 批量提交云端 IMS。 */
 export function ClientOverlayWorkspace() {
   const overlayUrlId = useId();
   const materialUrlId = useId();
+  const audioUrlId = useId();
   const titleId = useId();
   const subtitleId = useId();
 
@@ -86,11 +109,24 @@ export function ClientOverlayWorkspace() {
   const [loopToFill, setLoopToFill] = useState(false);
   const [useCloudResolution, setUseCloudResolution] = useState(true);
 
+  // 分镜排序模式（默认关闭以保持单字幕快速调试兼容，点击顶部按钮可展开分镜与批量排序面板）。
+  const [useStoryboard, setUseStoryboard] = useState(false);
+  const [shots, setShots] = useState<StoryboardShot[]>([
+    { id: "shot-1", text: "", seconds: "2", match: { group: 0 } },
+    { id: "shot-2", text: "", seconds: "3", match: { group: 1 } },
+  ]);
+  const [rawGroups, setRawGroups] = useState<RawAssetGroup[]>([
+    { id: "grp-1", name: "镜头组 1", urlsText: "" },
+    { id: "grp-2", name: "镜头组 2", urlsText: "" },
+  ]);
+  const [selectedPlans, setSelectedPlans] = useState<ShotAsset[][]>([]);
+
   const [formatId, setFormatId] = useState<OutputFormatPreset["id"]>("webm-vp9");
   const [resolutionId, setResolutionId] = useState(RESOLUTION_PRESETS[0].id);
-  const [seconds, setSeconds] = useState<number>(5);
+  const [manualSeconds, setManualSeconds] = useState<number>(5);
   const [bitrateBps, setBitrateBps] = useState<number>(DEFAULT_OVERLAY_BITRATE);
   const [hwAccel, setHwAccel] = useState<WebRendererHardwareAcceleration>("no-preference");
+  const [autoUpload, setAutoUpload] = useState(true);
 
   const [checking, setChecking] = useState(false);
   const [capability, setCapability] = useState<CanRenderMediaOnWebResult | null>(null);
@@ -100,22 +136,31 @@ export function ClientOverlayWorkspace() {
   const [progress, setProgress] = useState<RenderMediaOnWebProgress | null>(null);
   const [renderError, setRenderError] = useState("");
   const [summary, setSummary] = useState<RenderSummary | null>(null);
+  const [uploadingOverlay, setUploadingOverlay] = useState(false);
+  const [uploadError, setUploadError] = useState("");
+  const [uploadedSignature, setUploadedSignature] = useState<string | null>(null);
   const [logs, setLogs] = useState<string[]>([]);
 
   const [overlayUrl, setOverlayUrl] = useState("");
   const [materialUrl, setMaterialUrl] = useState("");
   const [materialType, setMaterialType] = useState<"video" | "image">("video");
+  const [audioUrl, setAudioUrl] = useState("");
   const [compositionTitle, setCompositionTitle] = useState("");
   const [overlaySubtitle, setOverlaySubtitle] = useState("");
   const [submittingIms, setSubmittingIms] = useState(false);
   const [imsError, setImsError] = useState("");
   const [imsTask, setImsTask] = useState<CompositionTask | null>(() => loadOverlayState(serviceBase).activeTask);
+  const [batchJobs, setBatchJobs] = useState<BatchJobItem[]>([]);
+  const [submittingBatch, setSubmittingBatch] = useState(false);
 
   const outputUrlRef = useRef("");
   const abortRef = useRef<AbortController | null>(null);
   const pollTimerRef = useRef<number | null>(null);
+  const batchPollTimerRef = useRef<number | null>(null);
   const templateLoadSeqRef = useRef(0);
   const capabilitySeqRef = useRef(0);
+  const uploadSeqRef = useRef(0);
+  const batchSeqRef = useRef(0);
   const restoredState = useMemo(() => loadOverlayState(serviceBase), [serviceBase]);
   const pendingRequestIdRef = useRef<string | null>(restoredState.pendingRequestId);
   const pendingSignatureRef = useRef<string | null>(restoredState.pendingSignature);
@@ -130,6 +175,15 @@ export function ClientOverlayWorkspace() {
     () => RESOLUTION_PRESETS.find((item) => item.id === resolutionId) ?? RESOLUTION_PRESETS[0],
     [resolutionId],
   );
+  const storyboardPlan = useMemo(() => {
+    try {
+      return { ...buildSubtitleCues(shots), error: "" };
+    } catch (error) {
+      return { cues: [], totalSeconds: manualSeconds, fullCopy: "", error: error instanceof Error ? error.message : String(error) };
+    }
+  }, [shots, manualSeconds]);
+
+  const seconds = useStoryboard ? storyboardPlan.totalSeconds : manualSeconds;
   const templateMatchesSelection =
     loadedTemplate !== null && loadedTemplate.templateId === selectedTemplateId;
   const compositionWidth = templateMatchesSelection && useCloudResolution ? loadedTemplate.width : resolution.width;
@@ -137,13 +191,13 @@ export function ClientOverlayWorkspace() {
   const fps = templateMatchesSelection ? loadedTemplate.fps : 30;
   const durationInFrames = Math.max(1, Math.round(seconds * fps));
 
-  /** 当前渲染输入指纹：用于判断已导出产物是否仍匹配当前模板、文案与画布设置。 */
+  /** 当前渲染输入指纹：用于判断已导出产物及自动上传的 overlayUrl 是否仍匹配当前配置。 */
   const renderSignature = useMemo(
     () =>
       JSON.stringify([
         selectedTemplateId,
         compositionTitle.trim(),
-        overlaySubtitle.trim(),
+        useStoryboard ? storyboardPlan.cues : overlaySubtitle.trim(),
         compositionWidth,
         compositionHeight,
         seconds,
@@ -151,24 +205,50 @@ export function ClientOverlayWorkspace() {
         bitrateBps,
         loopToFill,
       ]),
-    [selectedTemplateId, compositionTitle, overlaySubtitle, compositionWidth, compositionHeight, seconds, formatId, bitrateBps, loopToFill],
+    [
+      selectedTemplateId,
+      compositionTitle,
+      useStoryboard,
+      storyboardPlan.cues,
+      overlaySubtitle,
+      compositionWidth,
+      compositionHeight,
+      seconds,
+      formatId,
+      bitrateBps,
+      loopToFill,
+    ],
   );
-  /** 当前提交输入指纹：与待确认幂等 requestId 绑定，防止重载后换参数仍复用旧键。 */
   const submissionSignature = useMemo(
-    () => JSON.stringify([selectedTemplateId, overlayUrl.trim(), materialUrl.trim(), materialType, seconds, compositionTitle.trim()]),
-    [selectedTemplateId, overlayUrl, materialUrl, materialType, seconds, compositionTitle],
+    () =>
+      JSON.stringify([
+        selectedTemplateId,
+        overlayUrl.trim(),
+        materialUrl.trim(),
+        materialType,
+        audioUrl.trim(),
+        seconds,
+        compositionTitle.trim(),
+      ]),
+    [selectedTemplateId, overlayUrl, materialUrl, materialType, audioUrl, seconds, compositionTitle],
   );
   const summaryStale = summary !== null && summary.signature !== renderSignature;
+  const uploadedStale = uploadedSignature !== null && uploadedSignature !== renderSignature;
 
-  // 将用户输入的标题与字幕实时替换到对应 textTarget 的 Sprite 参数副本中，确保预览与导出内容一致。
+  // 将用户输入的标题、单段字幕或分镜时间轴字幕实时替换到 Sprite 参数副本中。
   const effectiveTracks = useMemo(
     () =>
       templateMatchesSelection
         ? loadedTemplate.tracks.map((track) =>
-            applyRequestedText(track, { title: compositionTitle, subtitle: overlaySubtitle }),
+            applyRequestedText(track, {
+              title: compositionTitle,
+              ...(useStoryboard && storyboardPlan.cues.length > 0
+                ? { subtitleCues: storyboardPlan.cues }
+                : { subtitle: overlaySubtitle }),
+            }),
           )
         : [],
-    [templateMatchesSelection, loadedTemplate, compositionTitle, overlaySubtitle],
+    [templateMatchesSelection, loadedTemplate, compositionTitle, useStoryboard, storyboardPlan.cues, overlaySubtitle],
   );
 
   const stageProps = useMemo<CloudTemplateStageProps>(
@@ -180,10 +260,10 @@ export function ClientOverlayWorkspace() {
     [effectiveTracks, loopToFill, outputFormat.transparent],
   );
 
-  /** 追加带时间戳的诊断日志，便于真机或桌面端排查编码与提交流程。 */
+  /** 追加带时间戳的诊断日志，便于真机或桌面端排查编码、上传与批量提交流程。 */
   function appendLog(line: string) {
     const stamp = new Date().toLocaleTimeString("zh-CN", { hour12: false });
-    setLogs((prev) => [`[${stamp}] ${line}`, ...prev].slice(0, 60));
+    setLogs((prev) => [`[${stamp}] ${line}`, ...prev].slice(0, 80));
   }
 
   /** 拉取当前服务上的云端模板列表。 */
@@ -207,11 +287,14 @@ export function ClientOverlayWorkspace() {
   async function handleSelectTemplate(templateId: string) {
     abortRef.current?.abort();
     const seq = ++templateLoadSeqRef.current;
+    uploadSeqRef.current += 1;
     setSelectedTemplateId(templateId);
     setLoadedTemplate(null);
     setSummary(null);
     setOverlayUrl("");
+    setUploadedSignature(null);
     setRenderError("");
+    setUploadError("");
     setCloudError("");
     if (!templateId) {
       setLoadingCloud(false);
@@ -264,13 +347,47 @@ export function ClientOverlayWorkspace() {
     }
   }
 
-  /** 使用 @remotion/web-renderer 在端侧编码透明 WebM，仅当所选模板与已加载模板一致时允许启动。 */
+  /** 将已导出的透明 WebM 上传到服务端无损重封装并发布至 ZOS，自动填入 overlayUrl。 */
+  async function handleUploadOverlay(target: RenderSummary | null = summary) {
+    if (!target || uploadingOverlay) return;
+    if (!target.transparent) {
+      setUploadError("仅透明 WebM (VP9/VP8+Alpha) 可上传为云端叠加层");
+      return;
+    }
+    const seq = ++uploadSeqRef.current;
+    setUploadingOverlay(true);
+    setUploadError("");
+    appendLog(`开始上传透明叠加层至 ZOS (${(target.sizeBytes / 1024).toFixed(1)} KB)...`);
+    try {
+      const uploaded = await uploadClientOverlay(target.blob, target.filename, serviceBase);
+      if (seq !== uploadSeqRef.current) return;
+      setOverlayUrl(uploaded.overlayUrl);
+      setUploadedSignature(target.signature);
+      appendLog(
+        `透明层${uploaded.reused ? "命中 ZOS 去重复用" : "上传并无损重封装成功"}: ${uploaded.overlayUrl} (${uploaded.width}×${uploaded.height}, ${uploaded.duration}s)`,
+      );
+    } catch (error) {
+      if (seq !== uploadSeqRef.current) return;
+      const msg = error instanceof Error ? error.message : String(error);
+      setUploadError(msg);
+      appendLog(`透明层上传失败: ${msg}`);
+    } finally {
+      if (seq === uploadSeqRef.current) setUploadingOverlay(false);
+    }
+  }
+
+  /** 使用 @remotion/web-renderer 在端侧编码透明 WebM，可选渲染完成后自动上传 ZOS。 */
   async function handleRender() {
     if (rendering || !templateMatchesSelection || !loadedTemplate) return;
+    if (useStoryboard && storyboardPlan.error) {
+      setRenderError(storyboardPlan.error);
+      return;
+    }
     const renderTemplateId = loadedTemplate.templateId;
     const capturedSignature = renderSignature;
     setRendering(true);
     setRenderError("");
+    setUploadError("");
     setProgress(null);
     const controller = new AbortController();
     abortRef.current = controller;
@@ -283,9 +400,10 @@ export function ClientOverlayWorkspace() {
       hardwareAcceleration: hwAccel,
     });
     appendLog(
-      `开始端侧合成「${loadedTemplate.name}」: ${outputFormat.id}, ${compositionWidth}×${compositionHeight}, ${durationInFrames}帧, ${(bitrateBps / 1_000_000).toFixed(1)}Mbps`,
+      `开始端侧合成「${loadedTemplate.name}」: ${outputFormat.id}, ${compositionWidth}×${compositionHeight}, ${durationInFrames}帧 (${seconds}s), ${(bitrateBps / 1_000_000).toFixed(1)}Mbps`,
     );
 
+    let finishedSummary: RenderSummary | null = null;
     try {
       const { getBlob } = await renderMediaOnWeb({
         composition: {
@@ -318,7 +436,8 @@ export function ClientOverlayWorkspace() {
       const url = URL.createObjectURL(blob);
       outputUrlRef.current = url;
       const filename = `overlay-${renderTemplateId.slice(0, 8)}-${compositionWidth}x${compositionHeight}-${seconds}s.${outputFormat.ext}`;
-      setSummary({
+      finishedSummary = {
+        blob,
         url,
         sizeBytes: blob.size,
         elapsedMs,
@@ -329,7 +448,8 @@ export function ClientOverlayWorkspace() {
         filename,
         transparent: outputFormat.transparent,
         signature: capturedSignature,
-      });
+      };
+      setSummary(finishedSummary);
       appendLog(
         `端侧合成完成: ${(blob.size / 1024).toFixed(1)} KB, 耗时 ${(elapsedMs / 1000).toFixed(2)}s (${(durationInFrames / (elapsedMs / 1000)).toFixed(1)} fps)`,
       );
@@ -342,9 +462,13 @@ export function ClientOverlayWorkspace() {
       if (abortRef.current === controller) abortRef.current = null;
       setRendering(false);
     }
+
+    if (finishedSummary && finishedSummary.transparent && autoUpload) {
+      await handleUploadOverlay(finishedSummary);
+    }
   }
 
-  /** 拉取指定任务最新状态，按请求序号与任务 ID 过滤迟到响应，不覆盖已终态结果。 */
+  /** 拉取指定单任务最新状态，按请求序号与任务 ID 过滤迟到响应，不覆盖已终态结果。 */
   async function refreshImsTask(targetTaskId = activeTaskIdRef.current): Promise<"terminal" | "active" | "missing" | "error"> {
     if (!targetTaskId) return "terminal";
     const seq = ++pollSeqRef.current;
@@ -373,7 +497,7 @@ export function ClientOverlayWorkspace() {
     }
   }
 
-  /** 提交携带稳定幂等键 requestId 与 overlayUrl 的云端 IMS 任务；创建前先持久化 requestId，创建成功后立即持久化 taskId 并持续跟踪。 */
+  /** 提交单条携带稳定幂等键 requestId 与 overlayUrl 的云端 IMS 任务。 */
   async function handleSubmitIms() {
     setImsError("");
     setSubmittingIms(true);
@@ -394,11 +518,12 @@ export function ClientOverlayWorkspace() {
         overlayUrl,
         materialUrl,
         materialType,
+        audioUrl,
+        copy: useStoryboard ? storyboardPlan.fullCopy : overlaySubtitle,
         durationSeconds: seconds,
         title: compositionTitle,
       });
       const taskId = await createComposition(payload, serviceBase);
-      // 受理成功后立即清除本次幂等键并持久化 taskId，即使首次 GET 失败或页面重载也不丢失任务跟踪。
       pendingRequestIdRef.current = null;
       pendingSignatureRef.current = null;
       activeTaskIdRef.current = taskId;
@@ -429,6 +554,103 @@ export function ClientOverlayWorkspace() {
     }
   }
 
+  /** 批量并发（上限 3）提交已选排序方案，全部复用同一份 overlayUrl 与可选 audioUrl。 */
+  async function handleSubmitBatch() {
+    if (submittingBatch || selectedPlans.length === 0) return;
+    setImsError("");
+    if (!selectedTemplateId) {
+      setImsError("请先选择一个云端模板");
+      return;
+    }
+    if (!overlayUrl.trim()) {
+      setImsError("请先渲染并上传透明叠加层获取 overlayUrl");
+      return;
+    }
+    const batchSeq = ++batchSeqRef.current;
+    setSubmittingBatch(true);
+    const items: BatchJobItem[] = selectedPlans.map((plan, index) => ({
+      id: `${batchSeq}-${index}`,
+      label: `方案 ${index + 1} (${plan.map((item) => item.label).join(" → ")})`,
+      requestId: crypto.randomUUID(),
+      materials: plan,
+      taskId: null,
+      status: "pending",
+      stage: "pending",
+      videoUrl: null,
+      error: null,
+    }));
+    setBatchJobs(items);
+    appendLog(`开始批量提交 ${items.length} 套镜头排序方案（共用同一 overlayUrl，并发上限 ${BATCH_CONCURRENCY}）`);
+
+    let cursor = 0;
+    async function worker() {
+      while (cursor < items.length) {
+        if (batchSeq !== batchSeqRef.current) return;
+        const current = items[cursor++];
+        setBatchJobs((prev) =>
+          prev.map((row) => (row.id === current.id ? { ...row, status: "submitting", stage: "submitting" } : row)),
+        );
+        try {
+          const payload = buildOverlayCompositionPayload({
+            requestId: current.requestId,
+            styleId: selectedTemplateId,
+            overlayUrl,
+            materials: current.materials.map((asset) => ({ fileUrl: asset.url, type: asset.type })),
+            audioUrl,
+            copy: storyboardPlan.fullCopy,
+            durationSeconds: seconds,
+            title: compositionTitle,
+          });
+          const taskId = await createComposition(payload, serviceBase);
+          if (batchSeq !== batchSeqRef.current) return;
+          setBatchJobs((prev) =>
+            prev.map((row) => (row.id === current.id ? { ...row, taskId, status: "queued", stage: "queued" } : row)),
+          );
+          appendLog(`${current.label} 已受理: ${taskId}`);
+        } catch (error) {
+          if (batchSeq !== batchSeqRef.current) return;
+          const msg = error instanceof Error ? error.message : String(error);
+          setBatchJobs((prev) =>
+            prev.map((row) => (row.id === current.id ? { ...row, status: "error", stage: "failed", error: msg } : row)),
+          );
+          appendLog(`${current.label} 提交失败: ${msg}`);
+        }
+      }
+    }
+
+    await Promise.all(Array.from({ length: Math.min(BATCH_CONCURRENCY, items.length) }, () => worker()));
+    if (batchSeq === batchSeqRef.current) setSubmittingBatch(false);
+  }
+
+  /** 刷新批量列表中所有未达终态的 IMS 任务。 */
+  async function refreshBatchJobs(targets: BatchJobItem[]) {
+    const batchSeq = batchSeqRef.current;
+    const active = targets.filter((row) => row.taskId && (row.status === "queued" || row.status === "processing"));
+    await Promise.all(
+      active.map(async (row) => {
+        try {
+          const next = await getComposition(row.taskId!, undefined, serviceBase);
+          if (batchSeq !== batchSeqRef.current) return;
+          setBatchJobs((prev) =>
+            prev.map((item) => {
+              if (item.id !== row.id) return item;
+              if (item.status === "succeeded" || item.status === "failed") return item;
+              return {
+                ...item,
+                status: next.status,
+                stage: next.stage,
+                videoUrl: next.result?.videoUrl ?? item.videoUrl,
+                error: next.error ? `${next.error.code}: ${next.error.message}` : null,
+              };
+            }),
+          );
+        } catch {
+          // 单条轮询瞬态失败等待下个周期继续查询。
+        }
+      }),
+    );
+  }
+
   // 服务地址变化时按新服务恢复持久化的幂等键与活跃任务。
   useEffect(() => {
     const saved = loadOverlayState(serviceBase);
@@ -438,7 +660,7 @@ export function ClientOverlayWorkspace() {
     setImsTask(saved.activeTask);
   }, [serviceBase]);
 
-  // 提交输入相对已保存签名变化时清除旧的待确认幂等键，避免改参后复用旧 requestId。
+  // 提交输入变化时清除旧的待确认幂等键，避免改参后复用旧 requestId。
   useEffect(() => {
     if (pendingSignatureRef.current && pendingSignatureRef.current !== submissionSignature) {
       pendingRequestIdRef.current = null;
@@ -459,7 +681,7 @@ export function ClientOverlayWorkspace() {
     void runCapabilityCheck();
   }, [outputFormat.id, compositionWidth, compositionHeight, bitrateBps, hwAccel]);
 
-  // 任务未达终态时持续轮询，瞬态 GET 失败后自动重试，直到成功、失败或 404。
+  // 单任务未达终态时持续轮询。
   const pollingTaskId = imsTask && imsTask.status !== "succeeded" && imsTask.status !== "failed" ? imsTask.taskId : null;
   useEffect(() => {
     if (!pollingTaskId) return;
@@ -483,10 +705,26 @@ export function ClientOverlayWorkspace() {
     };
   }, [pollingTaskId, serviceBase]);
 
+  // 批量任务中存在活跃任务时每 5 秒轮询进度。
+  const hasActiveBatch = batchJobs.some((row) => row.taskId && (row.status === "queued" || row.status === "processing"));
+  useEffect(() => {
+    if (!hasActiveBatch) return;
+    batchPollTimerRef.current = window.setTimeout(() => {
+      void refreshBatchJobs(batchJobs);
+    }, 5000);
+    return () => {
+      if (batchPollTimerRef.current !== null) {
+        window.clearTimeout(batchPollTimerRef.current);
+        batchPollTimerRef.current = null;
+      }
+    };
+  }, [hasActiveBatch, batchJobs, serviceBase]);
+
   useEffect(() => {
     return () => {
       abortRef.current?.abort();
       if (pollTimerRef.current !== null) window.clearTimeout(pollTimerRef.current);
+      if (batchPollTimerRef.current !== null) window.clearTimeout(batchPollTimerRef.current);
       if (outputUrlRef.current) URL.revokeObjectURL(outputUrlRef.current);
     };
   }, []);
@@ -501,13 +739,24 @@ export function ClientOverlayWorkspace() {
         <div>
           <h1 className="font-serif text-lg font-medium text-fg">端侧透明叠加与云端协同合成</h1>
           <p className="mt-1 text-xs text-fg-muted">
-            端侧使用 WebCodecs 渲染透明 VP9+Alpha WebM（默认 3 Mbps 高清描边），上传后通过 overlayUrl 直提服务端无损重封装并交由阿里云 IMS 叠加。
+            端侧本地完成镜头排序与 3 Mbps VP9+Alpha 透明字效渲染，自动上传 ZOS 后由同一份 overlayUrl 批量提交阿里云 IMS 合成。
           </p>
         </div>
-        <Button type="button" variant="outline" size="sm" onClick={() => void loadTemplates()} disabled={loadingCloud}>
-          {loadingCloud ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
-          刷新模板
-        </Button>
+        <div className="flex gap-2">
+          <Button
+            type="button"
+            variant={useStoryboard ? "default" : "outline"}
+            size="sm"
+            onClick={() => setUseStoryboard((v) => !v)}
+            disabled={rendering}
+          >
+            {useStoryboard ? "分镜排序模式：开启" : "开启分镜排序模式"}
+          </Button>
+          <Button type="button" variant="outline" size="sm" onClick={() => void loadTemplates()} disabled={loadingCloud}>
+            {loadingCloud ? <Loader2 className="size-4 animate-spin" /> : <RefreshCw className="size-4" />}
+            刷新模板
+          </Button>
+        </div>
       </header>
 
       <section className="grid gap-4 rounded-lg border border-line bg-surface p-4">
@@ -552,16 +801,22 @@ export function ClientOverlayWorkspace() {
               disabled={rendering}
             />
           </div>
-          <div className="space-y-1">
-            <Label htmlFor={subtitleId} className="text-xs text-fg-muted">字幕文案（注入字幕字效；留空使用模板默认文案）</Label>
-            <Input
-              id={subtitleId}
-              placeholder="输入本次端侧叠加的字幕内容"
-              value={overlaySubtitle}
-              onChange={(e) => setOverlaySubtitle(e.target.value)}
-              disabled={rendering}
-            />
-          </div>
+          {!useStoryboard ? (
+            <div className="space-y-1">
+              <Label htmlFor={subtitleId} className="text-xs text-fg-muted">字幕文案（注入字幕字效；留空使用模板默认文案）</Label>
+              <Input
+                id={subtitleId}
+                placeholder="输入本次端侧叠加的字幕内容"
+                value={overlaySubtitle}
+                onChange={(e) => setOverlaySubtitle(e.target.value)}
+                disabled={rendering}
+              />
+            </div>
+          ) : (
+            <div className="flex items-end text-xs text-fg-muted">
+              当前由下方分镜列表的各镜口播与秒数动态驱动端侧字幕（总长 {seconds.toFixed(1)}s）。
+            </div>
+          )}
         </div>
 
         <div className="grid gap-3 pt-2 sm:grid-cols-2 lg:grid-cols-4">
@@ -602,25 +857,29 @@ export function ClientOverlayWorkspace() {
           </div>
 
           <div className="space-y-1.5">
-            <Label className="text-xs text-fg-muted">时长</Label>
-            <div className="flex flex-wrap gap-1.5">
-              {DURATION_PRESETS.map((item) => (
-                <Button
-                  key={item.value}
-                  type="button"
-                  size="sm"
-                  variant={seconds === item.value ? "default" : "outline"}
-                  onClick={() => setSeconds(item.value)}
-                  disabled={rendering}
-                >
-                  {item.label}
-                </Button>
-              ))}
-            </div>
+            <Label className="text-xs text-fg-muted">时长{useStoryboard ? "（由分镜累加决定）" : ""}</Label>
+            {useStoryboard ? (
+              <p className="text-xs font-medium text-fg">{seconds.toFixed(1)} 秒（{shots.length} 镜）</p>
+            ) : (
+              <div className="flex flex-wrap gap-1.5">
+                {DURATION_PRESETS.map((item) => (
+                  <Button
+                    key={item.value}
+                    type="button"
+                    size="sm"
+                    variant={manualSeconds === item.value ? "default" : "outline"}
+                    onClick={() => setManualSeconds(item.value)}
+                    disabled={rendering}
+                  >
+                    {item.label}
+                  </Button>
+                ))}
+              </div>
+            )}
           </div>
 
           <div className="space-y-1.5">
-            <Label className="text-xs text-fg-muted">分辨率与硬件加速</Label>
+            <Label className="text-xs text-fg-muted">分辨率、硬件加速与上传</Label>
             <div className="flex flex-wrap gap-1.5">
               <Button
                 type="button"
@@ -666,6 +925,15 @@ export function ClientOverlayWorkspace() {
               >
                 {loopToFill ? "区间内循环动画" : "按原轨道时序"}
               </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={autoUpload ? "default" : "outline"}
+                onClick={() => setAutoUpload((v) => !v)}
+                disabled={rendering}
+              >
+                {autoUpload ? "渲染后自动上传 ZOS" : "仅本地导出"}
+              </Button>
             </div>
           </div>
         </div>
@@ -690,7 +958,7 @@ export function ClientOverlayWorkspace() {
               type="button"
               size="sm"
               onClick={() => void handleRender()}
-              disabled={rendering || !templateMatchesSelection || checking || capability?.canRender !== true}
+              disabled={rendering || !templateMatchesSelection || checking || capability?.canRender !== true || (useStoryboard && Boolean(storyboardPlan.error))}
             >
               {rendering ? <Loader2 className="size-4 animate-spin" /> : <Film className="size-4" />}
               开始端侧渲染 {outputFormat.ext.toUpperCase()}
@@ -716,7 +984,22 @@ export function ClientOverlayWorkspace() {
           </div>
         ) : null}
         {renderError ? <p className="text-xs text-destructive">{renderError}</p> : null}
+        {uploadError ? <p className="text-xs text-destructive">{uploadError}</p> : null}
       </section>
+
+      {useStoryboard ? (
+        <StoryboardPanel
+          shots={shots}
+          onChangeShots={setShots}
+          rawGroups={rawGroups}
+          onChangeRawGroups={setRawGroups}
+          selectedPlans={selectedPlans}
+          onChangeSelectedPlans={setSelectedPlans}
+          timingError={storyboardPlan.error}
+          totalSeconds={seconds}
+          disabled={rendering}
+        />
+      ) : null}
 
       <section className="grid gap-4 md:grid-cols-2">
         <div className="flex flex-col gap-2 rounded-lg border border-line bg-surface p-4">
@@ -746,16 +1029,30 @@ export function ClientOverlayWorkspace() {
         <div className="flex flex-col gap-2 rounded-lg border border-line bg-surface p-4">
           <div className="flex items-center justify-between gap-2">
             <span className="text-sm font-medium text-fg">2B. 端侧合成输出</span>
-            {summary ? (
-              <a
-                href={summary.url}
-                download={summary.filename}
-                className="inline-flex items-center gap-1 text-xs text-primary underline"
-              >
-                <Download className="size-3.5" />
-                下载 {outputFormat.ext}
-              </a>
-            ) : null}
+            <div className="flex items-center gap-2">
+              {summary && summary.transparent ? (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={uploadingOverlay}
+                  onClick={() => void handleUploadOverlay(summary)}
+                >
+                  {uploadingOverlay ? <Loader2 className="size-3.5 animate-spin" /> : <CloudUpload className="size-3.5" />}
+                  上传透明层至 ZOS
+                </Button>
+              ) : null}
+              {summary ? (
+                <a
+                  href={summary.url}
+                  download={summary.filename}
+                  className="inline-flex items-center gap-1 text-xs text-primary underline"
+                >
+                  <Download className="size-3.5" />
+                  下载 {outputFormat.ext}
+                </a>
+              ) : null}
+            </div>
           </div>
           <div
             className="mx-auto flex w-full max-w-[280px] items-center justify-center overflow-hidden rounded-md border border-line"
@@ -775,7 +1072,7 @@ export function ClientOverlayWorkspace() {
               </p>
               {summaryStale ? (
                 <p className="text-amber-500">
-                  模板文案或渲染参数已变更，上方导出文件已过期；请重新点击「开始端侧渲染」并上传新文件后再提交。
+                  模板文案、分镜或渲染参数已变更，上方导出文件已过期；请重新点击「开始端侧渲染」并上传新文件后再提交。
                 </p>
               ) : null}
             </div>
@@ -784,51 +1081,87 @@ export function ClientOverlayWorkspace() {
       </section>
 
       <section className="grid gap-3 rounded-lg border border-line bg-surface p-4">
-        <div className="text-sm font-medium text-fg">3. 提交云端 IMS 叠加合成（overlayUrl）</div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-sm font-medium text-fg">3. 提交云端 IMS 叠加合成（overlayUrl）</div>
+          {uploadedSignature && !uploadedStale ? (
+            <span className="text-xs text-emerald-500">已绑定本次渲染并自动上传的 ZOS overlayUrl</span>
+          ) : uploadedStale ? (
+            <span className="text-xs text-amber-500">当前 overlayUrl 对应旧文案/分镜，建议重新渲染上传</span>
+          ) : null}
+        </div>
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="space-y-1">
-            <Label htmlFor={overlayUrlId} className="text-xs text-fg-muted">透明叠加视频公网直链（overlayUrl）</Label>
+            <Label htmlFor={overlayUrlId} className="text-xs text-fg-muted">透明叠加视频公网直链（overlayUrl，自动上传后自动填充）</Label>
             <Input
               id={overlayUrlId}
               placeholder="https://oss.joyfile.net/.../overlay.webm"
               value={overlayUrl}
-              onChange={(e) => setOverlayUrl(e.target.value)}
+              onChange={(e) => {
+                setOverlayUrl(e.target.value);
+                setUploadedSignature(null);
+              }}
             />
           </div>
           <div className="space-y-1">
-            <Label htmlFor={materialUrlId} className="text-xs text-fg-muted">底片素材公网直链（materials[0].fileUrl）</Label>
+            <Label htmlFor={audioUrlId} className="text-xs text-fg-muted">可选配音 HTTPS 直链（audioUrl，留空走无声模式）</Label>
             <Input
-              id={materialUrlId}
-              placeholder="https://oss.joyfile.net/.../background.mp4"
-              value={materialUrl}
-              onChange={(e) => setMaterialUrl(e.target.value)}
+              id={audioUrlId}
+              placeholder="https://oss.joyfile.net/.../voice.wav（可选）"
+              value={audioUrl}
+              onChange={(e) => setAudioUrl(e.target.value)}
             />
           </div>
+          {!useStoryboard ? (
+            <div className="space-y-1 sm:col-span-2">
+              <Label htmlFor={materialUrlId} className="text-xs text-fg-muted">底片素材公网直链（materials[0].fileUrl）</Label>
+              <Input
+                id={materialUrlId}
+                placeholder="https://oss.joyfile.net/.../background.mp4"
+                value={materialUrl}
+                onChange={(e) => setMaterialUrl(e.target.value)}
+              />
+            </div>
+          ) : null}
           <div className="flex flex-wrap items-end gap-2 sm:col-span-2">
-            <Button
-              type="button"
-              size="sm"
-              variant={materialType === "video" ? "default" : "outline"}
-              onClick={() => setMaterialType("video")}
-            >
-              视频底片
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant={materialType === "image" ? "default" : "outline"}
-              onClick={() => setMaterialType("image")}
-            >
-              图片底片（自动延长至成片时长）
-            </Button>
-            <Button type="button" size="sm" onClick={() => void handleSubmitIms()} disabled={submittingIms}>
-              {submittingIms ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />}
-              提交云端 IMS 叠加
-            </Button>
+            {!useStoryboard ? (
+              <>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={materialType === "video" ? "default" : "outline"}
+                  onClick={() => setMaterialType("video")}
+                >
+                  视频底片
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={materialType === "image" ? "default" : "outline"}
+                  onClick={() => setMaterialType("image")}
+                >
+                  图片底片（自动延长至成片时长）
+                </Button>
+                <Button type="button" size="sm" onClick={() => void handleSubmitIms()} disabled={submittingIms}>
+                  {submittingIms ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />}
+                  提交云端 IMS 叠加
+                </Button>
+              </>
+            ) : (
+              <Button
+                type="button"
+                size="sm"
+                onClick={() => void handleSubmitBatch()}
+                disabled={submittingBatch || selectedPlans.length === 0}
+              >
+                {submittingBatch ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />}
+                批量提交已选 {selectedPlans.length} 套方案至 IMS（复用同一 overlayUrl）
+              </Button>
+            )}
           </div>
         </div>
         {imsError ? <p className="text-xs text-destructive">{imsError}</p> : null}
-        {imsTask ? (
+
+        {imsTask && !useStoryboard ? (
           <div className="space-y-2 rounded-md border border-line bg-canvas p-3 text-xs">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-mono text-fg">
@@ -851,6 +1184,34 @@ export function ClientOverlayWorkspace() {
                 <video src={imsTask.result.videoUrl} controls playsInline className="max-h-72 rounded border border-line" />
               </div>
             ) : null}
+          </div>
+        ) : null}
+
+        {batchJobs.length > 0 ? (
+          <div className="space-y-2 rounded-md border border-line bg-canvas p-3 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="font-medium text-fg">批量 IMS 合成任务（共 {batchJobs.length} 条）</span>
+              <Button type="button" size="sm" variant="outline" onClick={() => void refreshBatchJobs(batchJobs)}>
+                刷新全部进度
+              </Button>
+            </div>
+            {batchJobs.map((job) => (
+              <div key={job.id} className="space-y-1 rounded border border-line p-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-fg">{job.label}</span>
+                  <span className="font-mono text-fg-muted">
+                    {job.taskId ? `${job.taskId.slice(0, 8)} · ` : ""}
+                    {job.status} / {job.stage}
+                  </span>
+                </div>
+                {job.error ? <p className="text-destructive">{job.error}</p> : null}
+                {job.videoUrl ? (
+                  <a href={job.videoUrl} target="_blank" rel="noreferrer" className="block break-all text-primary underline">
+                    {job.videoUrl}
+                  </a>
+                ) : null}
+              </div>
+            ))}
           </div>
         ) : null}
       </section>

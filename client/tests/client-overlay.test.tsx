@@ -15,13 +15,16 @@ import {
   loadCloudTemplateBundle,
   mergeValues,
   parsePreviewBundle,
+  resolveTrackCueFrame,
   resolveTrackFrame,
   selectActiveRemotionTracks,
   type LoadedCloudTrack,
 } from "@/features/client_overlay/cloudSpriteLoader";
 import { loadOverlayState, saveOverlayState } from "@/features/client_overlay/overlayState";
+import { buildSubtitleCues, parseAssetUrls, planShots } from "@/features/client_overlay/shotArrange";
+import { randomPlan, samePlan } from "@/features/client_overlay/shotPlans";
 import { ClientOverlayWorkspace, mergeTaskStatus } from "@/features/client_overlay/ClientOverlayWorkspace";
-import { createComposition } from "@/features/video_composition/api";
+import { createComposition, uploadClientOverlay } from "@/features/video_composition/api";
 import { isClientOverlayEnabled } from "@/components/studio/Rail";
 import HomePage from "@/pages/HomePage";
 import { fetchMock } from "./setup";
@@ -474,4 +477,289 @@ test("overlayState 按服务地址持久化并恢复幂等键与活跃任务", (
     pendingSignature: null,
     activeTask: null,
   });
+});
+
+// 场景：解析公网直链自动区分视频/图片，分镜时长支持 0.1 秒精度并校验越界输入。
+test("parseAssetUrls 与 buildSubtitleCues 解析公网素材与自由分镜时长", () => {
+  const assets = parseAssetUrls(
+    "https://oss.example.com/clips/intro.mp4\n不是链接\nhttps://oss.example.com/pics/cover.jpg?x=1\n",
+  );
+  expect(assets).toHaveLength(2);
+  expect(assets[0]).toMatchObject({ label: "intro.mp4", type: "video" });
+  expect(assets[1]).toMatchObject({ label: "cover.jpg", type: "image" });
+
+  const built = buildSubtitleCues([
+    { text: "第一镜开场", seconds: "1.5" },
+    { text: "   ", seconds: "0.5" },
+    { text: "第三镜收尾", seconds: "2.3" },
+  ]);
+  expect(built.totalSeconds).toBe(4.3);
+  expect(built.fullCopy).toBe("第一镜开场\n第三镜收尾");
+  expect(built.cues).toEqual([
+    { text: "第一镜开场", startSeconds: 0, endSeconds: 1.5 },
+    { text: "第三镜收尾", startSeconds: 2, endSeconds: 4.3 },
+  ]);
+
+  expect(() => buildSubtitleCues([{ text: "异常精度", seconds: "1.25" }])).toThrow(/十分之一秒/);
+  expect(() => buildSubtitleCues([{ text: "超长", seconds: "600.1" }])).toThrow(/600 秒/);
+});
+
+// 场景：planShots 支持均衡轮换、四镜及以上连续三镜去重、共享组不重复、单镜锁定，randomPlan 避开已选方案。
+test("planShots 与 randomPlan 正确执行均衡轮换、三镜去重与低重合抽样", () => {
+  const groups = [
+    { name: "组A", items: ["a1", "a2", "a3"] },
+    { name: "组B", items: ["b1", "b2", "b3"] },
+    { name: "组C", items: ["c1", "c2", "c3"] },
+    { name: "组D", items: ["d1", "d2", "d3"] },
+  ];
+
+  // 均衡模式按最大组长度轮换。
+  const balanced = planShots(groups, [{ group: 0 }, { group: 1 }, { group: 2 }], "balanced");
+  expect(balanced.total).toBe(3n);
+  expect(balanced.at(0n)).toEqual(["a1", "b1", "c1"]);
+  expect(balanced.at(2n)).toEqual(["a3", "b3", "c3"]);
+
+  // 4 镜全组合触发 uniqueTriples：每个连续三镜窗口在全部方案中绝不重复。
+  const all = planShots(groups, [{ group: 0 }, { group: 1 }, { group: 2 }, { group: 3 }], "all");
+  expect(all.total).toBe(27n);
+  const win0 = new Set<string>();
+  const win1 = new Set<string>();
+  for (let i = 0n; i < all.total; i += 1n) {
+    const plan = all.at(i);
+    win0.add(plan.slice(0, 3).join("|"));
+    win1.add(plan.slice(1, 4).join("|"));
+  }
+  expect(win0.size).toBe(27);
+  expect(win1.size).toBe(27);
+
+  // 共享同一素材组时同一方案内不出现重复素材，且支持单镜锁定。
+  const shared = planShots(
+    [{ name: "共享组", items: ["s1", "s2", "s3", "s4", "s5"] }],
+    [{ group: 0, fixed: 0 }, { group: 0 }, { group: 0 }, { group: 0 }],
+    "all",
+  );
+  expect(shared.total > 0n).toBe(true);
+  for (let i = 0n; i < shared.total; i += 1n) {
+    const row = shared.at(i);
+    expect(row[0]).toBe("s1");
+    expect(new Set(row).size).toBe(4);
+  }
+
+  // randomPlan 优先避开当前与已选方案。
+  const first = balanced.at(0n);
+  const second = balanced.at(1n);
+  const pickedIdx = randomPlan(balanced, first, [second], (x) => x);
+  const picked = balanced.at(pickedIdx);
+  expect(samePlan(picked, first, (x) => x)).toBe(false);
+  expect(samePlan(picked, second, (x) => x)).toBe(false);
+  expect(picked).toEqual(["a3", "b3", "c3"]);
+});
+
+// 场景：resolveTrackCueFrame 在分镜字幕时间轴跨镜切换文案并归零局部帧，空白间隔隐藏字幕。
+test("resolveTrackCueFrame 跨镜切换分镜字幕并按每镜起点重置动画帧", () => {
+  const baseTrack: LoadedCloudTrack = {
+    id: "t-sub",
+    spriteId: "sp-sub",
+    textTarget: "subtitle",
+    language: "zh",
+    textProp: "text",
+    keywordsProp: "keywords",
+    startSeconds: 0,
+    durationSeconds: null,
+    width: 1080,
+    height: 1920,
+    fps: 30,
+    nativeDurationInFrames: 90,
+    values: { text: "旧模板示例", keywords: ["旧"] },
+    transform: {},
+    hostRaw: "{}",
+    patchedBundleJs: "{}",
+    fonts: [],
+  };
+  const cues = [
+    { text: "第一镜口播", startSeconds: 0, endSeconds: 1.5 },
+    { text: "第二镜口播", startSeconds: 2.0, endSeconds: 3.5 },
+    { text: "第三镜口播", startSeconds: 3.5, endSeconds: 5.0 },
+  ];
+  const track = applyRequestedText(baseTrack, { subtitleCues: cues });
+  expect(track.values.text).toBe("第一镜口播");
+  expect(track.values.keywords).toEqual([]);
+  expect(track.subtitleCues).toEqual(cues);
+
+  // 0.5s -> 第一镜第 15 帧。
+  const shot1 = resolveTrackCueFrame({ frame: 15, compositionFps: 30, compositionDurationInFrames: 150, track, loopToFill: false });
+  expect(shot1).toMatchObject({ visible: true, activeText: "第一镜口播", localFrame: 15 });
+
+  // 1.7s -> 处于第一镜与第二镜之间的空档，隐藏字幕。
+  const gap = resolveTrackCueFrame({ frame: 51, compositionFps: 30, compositionDurationInFrames: 150, track, loopToFill: false });
+  expect(gap.visible).toBe(false);
+  expect(gap.activeText).toBeNull();
+
+  // 2.0s -> 第二镜起点，localFrame 归零为 0。
+  const shot2Start = resolveTrackCueFrame({ frame: 60, compositionFps: 30, compositionDurationInFrames: 150, track, loopToFill: false });
+  expect(shot2Start).toMatchObject({ visible: true, activeText: "第二镜口播", localFrame: 0 });
+
+  // 4.0s -> 第三镜已过 0.5s，localFrame 为 15。
+  const shot3Mid = resolveTrackCueFrame({ frame: 120, compositionFps: 30, compositionDurationInFrames: 150, track, loopToFill: false });
+  expect(shot3Mid).toMatchObject({ visible: true, activeText: "第三镜口播", localFrame: 15 });
+});
+
+// 场景：buildOverlayCompositionPayload 支持多镜头素材与可选 HTTPS audioUrl（有配音走 materials_voice，无配音走 materials_silent）。
+test("buildOverlayCompositionPayload 支持多镜头素材数组与可选 HTTPS audioUrl", () => {
+  const materials = [
+    { fileUrl: "https://oss.example.com/a1.mp4", type: "video" as const },
+    { fileUrl: "https://oss.example.com/b1.mp4", type: "video" as const },
+  ];
+  const voiced = buildOverlayCompositionPayload({
+    styleId: "tpl-1",
+    overlayUrl: "https://oss.example.com/overlay.webm",
+    materials,
+    audioUrl: "https://oss.example.com/voice.wav",
+    copy: "第一镜\n第二镜",
+    durationSeconds: 5,
+    title: "标题",
+  });
+  expect(voiced).toEqual({
+    styleId: "tpl-1",
+    overlayUrl: "https://oss.example.com/overlay.webm",
+    audioUrl: "https://oss.example.com/voice.wav",
+    copy: "第一镜\n第二镜",
+    title: "标题",
+    materials,
+    packRules: { backgroundMusic: { audioSwitch: false } },
+  });
+
+  const silent = buildOverlayCompositionPayload({
+    styleId: "tpl-1",
+    overlayUrl: "https://oss.example.com/overlay.webm",
+    materials,
+    durationSeconds: 4.5,
+  });
+  expect(silent).toEqual({
+    styleId: "tpl-1",
+    overlayUrl: "https://oss.example.com/overlay.webm",
+    materials,
+    processRules: { videoDuration: 4.5 },
+    packRules: { backgroundMusic: { audioSwitch: false } },
+  });
+
+  expect(() =>
+    buildOverlayCompositionPayload({
+      styleId: "tpl-1",
+      overlayUrl: "https://oss.example.com/overlay.webm",
+      materials,
+      audioUrl: "http://insecure.example.com/voice.wav",
+      durationSeconds: 5,
+    }),
+  ).toThrow(/HTTPS/);
+});
+
+// 场景：uploadClientOverlay 以 multipart/form-data 上传透明 WebM 至服务端并返回 ZOS overlayUrl。
+test("uploadClientOverlay 上传透明 WebM 并解析服务端返回的 overlayUrl", async () => {
+  let capturedUrl = "";
+  let capturedBody: BodyInit | null | undefined;
+  fetchMock.mockImplementation((async (url, init) => {
+    capturedUrl = String(url);
+    capturedBody = init?.body;
+    return Response.json(
+      {
+        overlayUrl: "https://oss.joyfile.net/imv/video_composition/overlays/u1/overlay.webm",
+        duration: 5.0,
+        width: 1080,
+        height: 1920,
+        fps: 30,
+        frames: 150,
+        bytes: 4096,
+      },
+      { status: 201 },
+    );
+  }) as typeof fetch);
+
+  const blob = new Blob([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3])], { type: "video/webm" });
+  const uploaded = await uploadClientOverlay(blob, "overlay.webm", "https://api.example.com");
+  expect(capturedUrl).toBe("https://api.example.com/api/v1/video-compositions/overlays");
+  expect(capturedBody instanceof FormData).toBe(true);
+  expect((capturedBody as FormData).get("file")).toBeTruthy();
+  expect(uploaded.overlayUrl).toBe("https://oss.joyfile.net/imv/video_composition/overlays/u1/overlay.webm");
+  expect(uploaded.frames).toBe(150);
+});
+
+// 场景：分镜排序模式下勾选多套方案并批量提交 IMS，全部复用同一 overlayUrl 但按方案携带不同顺序的 materials 与独立 requestId。
+test("分镜排序模式批量提交复用同一 overlayUrl 并按方案提交不同镜头序列", async () => {
+  const submittedPayloads: Record<string, unknown>[] = [];
+  let seq = 0;
+
+  fetchMock.mockImplementation((async (url, init) => {
+    const href = String(url);
+    if (href.endsWith("/template")) return jsonListResponse([savedTemplate()]);
+    if (href.includes(`/template/${savedTemplate().template_id}`)) {
+      return Response.json({
+        template: {
+          name: savedTemplate().name,
+          tracks: {
+            tracks: [
+              { id: "sub-zh", target: "subtitle", language: "zh", enabled: true },
+              { id: "t1", target: "remotion", spriteId: "sp-1", textTarget: "subtitle", language: "zh", start: 0 },
+            ],
+          },
+        },
+      });
+    }
+    if (href.endsWith("/api/sprites/sp-1/preview")) {
+      return new Response(
+        '<!doctype html><html><body><div id="root"></div><script type="application/json" id="imv-preview-host">{"config":{"text":"示例"}}</script><script>/* imv-preview-protocol 3 */ (()=>{var init={composition:{width:1080,height:1920,fps:30,duration_in_frames:90}};function App(){return (0,j.jsx)(P,{ref:r,component:C,inputProps:{}});}function m(){(0,d.createRoot)(document.getElementById("root")).render((0,j.jsx)(App,{}));}m();})();</script></body></html>',
+        { status: 200, headers: { "content-type": "text/html" } },
+      );
+    }
+    if (href.endsWith("/api/v1/video-compositions") && init?.method === "POST") {
+      seq += 1;
+      submittedPayloads.push(JSON.parse(String(init.body)));
+      return Response.json({ code: 200, message: "操作成功", data: `33333333-3333-4333-8333-33333333333${seq}` });
+    }
+    return Response.json({});
+  }) as typeof fetch);
+
+  render(<ClientOverlayWorkspace />);
+  fireEvent.click(screen.getByRole("button", { name: "开启分镜排序模式" }));
+  fireEvent.click(await screen.findByRole("button", { name: savedTemplate().name }));
+  await waitFor(() => expect(screen.getByText(/已加载「/)).toBeTruthy());
+
+  // 填写两镜口播与秒数（1.5 + 2.5 = 4.0s）。
+  fireEvent.change(screen.getByLabelText("第 1 镜口播"), { target: { value: "开场第一镜" } });
+  fireEvent.change(screen.getByLabelText("第 1 镜时长"), { target: { value: "1.5" } });
+  fireEvent.change(screen.getByLabelText("第 2 镜口播"), { target: { value: "第二镜特写" } });
+  fireEvent.change(screen.getByLabelText("第 2 镜时长"), { target: { value: "2.5" } });
+
+  // 粘贴两组公网视频直链，本地自动生成 2 套均衡方案。
+  fireEvent.change(screen.getByLabelText("素材组 1 链接"), {
+    target: { value: "https://oss.example.com/g1_a.mp4\nhttps://oss.example.com/g1_b.mp4" },
+  });
+  fireEvent.change(screen.getByLabelText("素材组 2 链接"), {
+    target: { value: "https://oss.example.com/g2_a.mp4\nhttps://oss.example.com/g2_b.mp4" },
+  });
+
+  // 勾选两套排序方案，填入同一 overlayUrl 与可选 HTTPS audioUrl。
+  const checkboxes = screen.getAllByRole("checkbox");
+  expect(checkboxes).toHaveLength(2);
+  fireEvent.click(checkboxes[0]);
+  fireEvent.click(checkboxes[1]);
+
+  fireEvent.change(screen.getByLabelText(/透明叠加视频公网直链/), {
+    target: { value: "https://oss.joyfile.net/imv/video_composition/overlays/shared/overlay.webm" },
+  });
+  fireEvent.change(screen.getByLabelText(/可选配音 HTTPS 直链/), {
+    target: { value: "https://oss.joyfile.net/imv/voice/demo.wav" },
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: /批量提交已选 2 套方案至 IMS/ }));
+  await waitFor(() => expect(submittedPayloads).toHaveLength(2));
+
+  expect(submittedPayloads[0].overlayUrl).toBe("https://oss.joyfile.net/imv/video_composition/overlays/shared/overlay.webm");
+  expect(submittedPayloads[1].overlayUrl).toBe("https://oss.joyfile.net/imv/video_composition/overlays/shared/overlay.webm");
+  expect(submittedPayloads[0].audioUrl).toBe("https://oss.joyfile.net/imv/voice/demo.wav");
+  expect(submittedPayloads[0].copy).toBe("开场第一镜\n第二镜特写");
+  expect(submittedPayloads[0].requestId).not.toBe(submittedPayloads[1].requestId);
+  const materialSets = submittedPayloads.map((p) => (p.materials as { fileUrl: string }[]).map((m) => m.fileUrl));
+  expect(materialSets).toContainEqual(["https://oss.example.com/g1_a.mp4", "https://oss.example.com/g2_a.mp4"]);
+  expect(materialSets).toContainEqual(["https://oss.example.com/g1_b.mp4", "https://oss.example.com/g2_b.mp4"]);
 });
