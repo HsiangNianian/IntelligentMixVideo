@@ -115,15 +115,13 @@ test("createComposition 携带 overlayUrl 提交至指定服务端地址", async
   expect(JSON.parse(calls[0].body)).toEqual(payload);
 });
 
-// 场景：仅移动端（Android/iOS 含 iPadOS）及开发调试模式（DEV / IMV_DEBUG=true）显示「端侧叠加」入口，桌面正式版隐藏。
-test("端侧叠加入口按移动端与开发调试模式控制可见性，正式桌面端隐藏", async () => {
-  expect(isClientOverlayEnabled({ dev: false, imvDebug: "", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", platform: "MacIntel", maxTouchPoints: 0 })).toBe(false);
-  expect(isClientOverlayEnabled({ dev: false, imvDebug: "false", userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", platform: "Win32", maxTouchPoints: 0 })).toBe(false);
-  expect(isClientOverlayEnabled({ dev: false, imvDebug: "", userAgent: "Mozilla/5.0 (Linux; Android 15; PLU110)", platform: "Linux armv8l", maxTouchPoints: 5 })).toBe(true);
-  expect(isClientOverlayEnabled({ dev: false, imvDebug: "", userAgent: "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X)", platform: "iPhone", maxTouchPoints: 5 })).toBe(true);
-  expect(isClientOverlayEnabled({ dev: false, imvDebug: "", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", platform: "MacIntel", maxTouchPoints: 5 })).toBe(true);
-  expect(isClientOverlayEnabled({ dev: false, imvDebug: "true", userAgent: "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)", platform: "MacIntel", maxTouchPoints: 0 })).toBe(true);
-  expect(isClientOverlayEnabled({ dev: true, imvDebug: "", userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64)", platform: "Win32", maxTouchPoints: 0 })).toBe(true);
+// 场景：仅 Debug 模式（IMV_DEBUG=true）显示「端侧叠加」入口，普通桌面端与移动端正式版均隐藏。
+test("端侧叠加入口仅在 Debug 模式显示，非 Debug 模式隐藏", async () => {
+  expect(isClientOverlayEnabled(undefined)).toBe(false);
+  expect(isClientOverlayEnabled("")).toBe(false);
+  expect(isClientOverlayEnabled("false")).toBe(false);
+  expect(isClientOverlayEnabled("1")).toBe(false);
+  expect(isClientOverlayEnabled("true")).toBe(true);
 
   fetchMock.mockImplementation((async (url) => {
     if (String(url).endsWith("/template")) return jsonListResponse([savedTemplate()]);
