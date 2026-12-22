@@ -3,6 +3,22 @@
 本项目的版本变更由发布工作流根据 Conventional Commits 自动生成。
 推送正式版本 tag 后，成功发布的版本记录会自动写入此文件。
 
+## [v0.9.26] - 2026-12-21
+### New Features
+- [`6c931e8`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/6c931e8c387b65594b4ba2b4a0700ec2cc825aad) - **composition**: support client-rendered overlayUrl with lossless WebM remux and 3 Mbps VP9 client renderer *(PR [#361](https://github.com/HsiangNianian/IntelligentMixVideo/pull/361) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+
+### Bug Fixes
+- [`72db7fe`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/72db7fe9854c02355d23caf981299de8068f75bc) - **composition**: fill short ME and TC clips without trimming narration *(PR [#360](https://github.com/HsiangNianian/IntelligentMixVideo/pull/360) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`4ecaee3`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/4ecaee3f8bdb9a8cf2efb0c778f55c99c421fb02) - **templates**: let users crop frame mask images before upload *(PR [#362](https://github.com/HsiangNianian/IntelligentMixVideo/pull/362) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+
+### Documentation Changes
+- [`cbbdfd0`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/cbbdfd004ea12462517bf074ba3ba82b5229f6e1) - update CHANGELOG.md for v0.9.25 [skip ci] *(commit by [@github-actions[bot]](https://github.com/apps/github-actions))*
+
+### Chores
+- [`584feca`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/584fecadd7547f390574934549e95b0b45ced9b7) - **release**: sync main into dev before v0.9.26 *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`3223621`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/3223621ffa61798f7445dccce6eb1db5d8081553) - **release**: prepare v0.9.26 *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`37047f7`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/37047f7884229ae118fee810781a1f50d0a39bf1) - **release**: promote dev to main for v0.9.26 *(PR [#363](https://github.com/HsiangNianian/IntelligentMixVideo/pull/363) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+
 ## [v0.9.25] - 2026-12-18
 ### New Features
 - [`2769649`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/2769649301d57dbc87a821b4b7ad40d03a8b1047) - **composition**: add a segmented endpoint for ME and TC mixes *(PR [#357](https://github.com/HsiangNianian/IntelligentMixVideo/pull/357) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
@@ -2107,3 +2123,5 @@ feat(client): 在模板工作区页头添加时钟 *(commit by [@HsiangNianian](
 [v0.9.24]: https://github.com/HsiangNianian/IntelligentMixVideo/compare/v0.9.23...v0.9.24
 
 [v0.9.25]: https://github.com/HsiangNianian/IntelligentMixVideo/compare/v0.9.24...v0.9.25
+
+[v0.9.26]: https://github.com/HsiangNianian/IntelligentMixVideo/compare/v0.9.25...v0.9.26
