@@ -86,6 +86,32 @@ export type UploadedMaterialResult = {
   reused: boolean;
 };
 
+export type QwenTtsVoice = "Cherry" | "Serena" | "Ethan" | "Chelsie" | "Dylan" | "Jada" | "Sunny";
+
+export const QWEN_TTS_VOICES: { value: QwenTtsVoice; label: string }[] = [
+  { value: "Cherry", label: "Cherry · 芊悦（默认女声）" },
+  { value: "Serena", label: "Serena · 苏瑶（温柔女声）" },
+  { value: "Ethan", label: "Ethan · 晨煦（阳光男声）" },
+  { value: "Chelsie", label: "Chelsie · 千雪（甜美女声）" },
+  { value: "Dylan", label: "Dylan · 晓东（北京男声）" },
+  { value: "Jada", label: "Jada · 阿珍（上海女声）" },
+  { value: "Sunny", label: "Sunny · 晴儿（四川女声）" },
+];
+
+export type TtsShotInput = {
+  text: string;
+  durationSeconds: number;
+};
+
+export type SynthesizedAudioResult = {
+  audioUrl: string;
+  duration: number;
+  bytes: number;
+  sha256: string;
+  voice: string;
+  reused: boolean;
+};
+
 /** 固定内容由服务端读取；同一提交的手动重试沿用 requestId，不自动重发。 */
 export async function createPlayground(mode: CompositionMode, styleId: string, base?: string, requestId?: string): Promise<string> {
   const result = await request<{ data: string }>("/playground", { mode, styleId, ...(requestId ? { requestId } : {}) }, undefined, base);
@@ -169,5 +195,29 @@ export async function uploadClientMaterial(
       throw Object.assign(new Error(`${detail}（${response.status}）`), { status: response.status });
     }
     return (await response.json()) as UploadedMaterialResult;
+  });
+}
+
+/** 调用服务端千问 TTS 合成精确对齐每镜时长的配音并发布至 ZOS，返回可直接回填的 HTTPS audioUrl。 */
+export async function synthesizeQwenTts(
+  payload: { shots: TtsShotInput[]; voice: QwenTtsVoice; languageType?: "Chinese" | "English" | "Auto" },
+  base = apiBase(),
+  signal?: AbortSignal,
+): Promise<SynthesizedAudioResult> {
+  return diagnosticTask("前端合成", "POST /video-compositions/tts", async (trace) => {
+    const response = await trace.run(() =>
+      fetch(`${base}/api/v1/video-compositions/tts`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+        signal,
+      }),
+    );
+    if (!response.ok) {
+      const error = await response.json().catch(() => null);
+      const detail = typeof error?.detail === "string" ? error.detail : typeof error?.message === "string" ? error.message : "千问配音合成失败";
+      throw Object.assign(new Error(`${detail}（${response.status}）`), { status: response.status });
+    }
+    return (await response.json()) as SynthesizedAudioResult;
   });
 }
