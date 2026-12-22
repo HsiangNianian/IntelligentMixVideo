@@ -432,6 +432,41 @@ def test_save_runs_the_whole_gate_and_attaches_the_acceptance_sheet(tmp_path, du
 
 
 @needs_bundler
+def test_repeated_save_reuses_only_current_intact_review(tmp_path):
+    """同一执行内重复保存不重渲染，仍给新候选回看。截帧丢失或文件变化必须重新验收。"""
+    current = free_session(tmp_path)
+    first = asyncio.run(current.execute("effect.save", {}, available()))
+    shot = current.observations[0][0]
+    current.sheet_seen = first["sprite_id"]
+    current.observations = []
+    again = asyncio.run(current.execute("effect.save", {}, available()))
+    assert len(current.calls) == 1 and current.observations[0][0] == shot
+    assert current.observations_fresh and current.pending_sheet == again["sprite_id"] != current.sheet_seen
+    shot.unlink()
+    asyncio.run(current.execute("effect.save", {}, available()))
+    assert len(current.calls) == 2 and current.observations[0][0].is_file()
+    current.files[MANIFEST] = current.files[MANIFEST].replace("#FFFFFF", "#AA0000")
+    updated = asyncio.run(current.execute("effect.save", {}, available()))
+    assert len(current.calls) == 3 and current.saved_sprite(updated["sprite_id"]).default_parameters["color"] == "#AA0000"
+
+
+@needs_bundler
+def test_a_missing_middle_frame_cannot_create_a_reviewable_candidate(tmp_path):
+    """校验器只回传通过状态却没有中间帧时，不把空观察记为已经回看。"""
+    current = free_session(tmp_path)
+
+    async def no_frame(request, **_options):
+        """Simulate a successful worker response with missing capture output."""
+        return passing_report(request.duration_frames)
+
+    current.validate_render = no_frame
+    with pytest.raises(ToolFault) as error:
+        asyncio.run(current.execute("effect.save", {}, available()))
+    assert error.value.error.code == "VALIDATION_UNAVAILABLE"
+    assert not current.saved_sprites and current.pending_sheet is None
+
+
+@needs_bundler
 @pytest.mark.parametrize("kind", ["number", "integer"])
 @pytest.mark.parametrize("bounds", [{}, {"minimum": 1}, {"maximum": 3}, {"minimum": 1, "maximum": 3}])
 def test_numeric_enums_preserve_optional_bounds_when_checked_and_saved(tmp_path, kind, bounds):
@@ -566,6 +601,41 @@ def test_long_preview_preserves_line_shape_within_the_text_limit(tmp_path, shape
         assert all(line for line in values[key].split("\n"))
     assert shown["frames"] and current.files == files
     assert current.validation_reports == {}
+
+
+@needs_bundler
+def test_reference_review_reports_sizes_and_stops_steering_after_edits(monkeypatch, tmp_path):
+    """参考图按原顺序给出尺寸，回看排除灰底，只有看到本步骤未改动的候选时才提示汇报。"""
+    run, harness, _ = free_run(monkeypatch, tmp_path, [
+        call("start", "tools_plan_execute", {"action": "delegate"}),
+        call("save", "effect_save", {}),
+        call("edit", "workspace_edit", {"path": MANIFEST, "edits": [{"old_str": "#FFFFFF", "new_str": "#112233"}]}),
+        call("corrected", "effect_save", {}),
+        report("done"),
+    ])
+    for index, size in enumerate([(480, 160), (300, 200)]):
+        path = tmp_path / f"ref-{index}.png"
+        Image.new("RGB", size).save(path)
+        run.session.images.append(path)
+    mounted = run.session.validate_render
+
+    async def draw(request, capture, **kwargs):
+        """Draw one wide rectangle against the worker's neutral background, with asymmetric margins."""
+        result = await mounted(request, capture=capture, **kwargs)
+        shot = Image.new("RGB", (240, 120), "#808080")
+        shot.paste("white", (10, 24, 190, 84))
+        shot.save(capture.directory / f"frame-{capture.frames[0]}.png")
+        return result
+
+    run.session.validate_render = draw
+    result = asyncio.run(run.plan_execute())
+    refs = harness.windows[1][1]["content"]
+    assert "1: 480x160" in refs[0]["text"] and "2: 300x200" in refs[0]["text"]
+    assert [item["path"] for item in refs[1:]] == [str(path) for path in run.session.images]
+    assert "180x60" in harness.windows[2][-1]["content"][0]["text"]
+    snapshots = [json.loads(options["data"].split("\n", 1)[1]) for options in harness.options[1:]]
+    assert [state.get("next_action") for state in snapshots] == [None, "review_then_report", None, "review_then_report"]
+    assert harness.published == [result["published"]] and run.session.saved_sprite(result["published"]).default_parameters["color"] == "#112233"
 
 
 @needs_bundler

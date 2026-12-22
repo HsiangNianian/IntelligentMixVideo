@@ -66,6 +66,13 @@ all historical versions open through `restore_version_files` in the same task-lo
   (`accepted_version_images`) when it designs or recovers an edit. This baseline always uses the accepted source and
   saved parameters, including after checkpoint recovery; unfinished workspace edits never become baseline evidence.
   Long-text previews preserve the line/language shape and count inserted newlines within their 100-character budget.
+- **Reference review.** The Executor receives the source dimensions alongside each reference. For text effects the
+  middle frame also states the bounds of pixels that differ from the neutral background, in preview pixels. These
+  dimensions guide visual comparison only. The host signals `review_then_report` when the current save step has
+  delivered its middle frame and the files still match. The Executor can still correct a visible mismatch.
+  Repeating a save within one execution can reuse the last successful review when the files and assembled draft
+  match and the frame exists. Each save still needs its own review before completion. Edits, explicit checks and
+  checkpoint recovery discard this reuse.
 - **Motion from the running code, pictures as the fallback.** Each capture also measures every line and keyword hit on the
   trial frames (`measureSubjects` in the validation worker: text box centre and width with transforms applied, painted
   opacity, share of characters painted), and `tools/workspace.motion_facts` turns that into sentences in `motion` on the

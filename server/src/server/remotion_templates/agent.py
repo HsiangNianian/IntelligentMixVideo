@@ -8,6 +8,8 @@ import json
 import re
 from enum import StrEnum
 
+from PIL import Image
+
 from .context import OUTCOME_PREFIX, Conversation, StepWindow, image_message
 from .models import DialogueOutput
 from .planning import WORKSPACE_TOOL_MODULES, ExecutionState, PlanAction, PlanResult, StepResult, default_plan
@@ -81,7 +83,7 @@ How to work:
 3. Judge motion from code and numbers first. Work out from your code where each subject starts and ends (screen x grows to the right, y downwards: an element that starts left of its place has a negative translateX at the start). effect_save and preview_render reply with motion: what each line and keyword actually does, measured from your running code, such as "first painted 700 px to the right of its resting position". Compare those sentences with the request word by word; a direction or an order that disagrees is wrong, however the code reads.
 Pictures are the fallback, for what numbers cannot tell: colours, fills, strokes, clipping, doubled or ghosted text, and how close the look is to a reference image. preview_render shows keyframes the host picks where the picture changes most, or the frames you name; your observation images arrive as messages, on neutral #808080 gray (the gray is not content), and each message numbers its own images from 1. Render when you need to see something, not by routine.
 4. effect_save runs the same checks as validate_check, saves the candidate when they pass, replies with its motion and sends its middle frame, which you see in your next turn; when you do not need extra preview frames first, batch workspace_write/workspace_edit and effect_save in one reply instead of running validate_check and effect_save in separate turns. Use validate_check only when you want to check without saving, and any change afterwards needs another save.
-5. Before reporting a save step done, check each requested motion against the reply's motion, then look at the middle frame for defects: doubled, ghosted or overlapping glyphs, text cut off or missing, colours or fills that do not show, and for how close it is to the references. In the summary state what motion says each subject does, in its own terms. Passing the checks is not a match with the request. Close is enough: do not chase small differences.
+5. When next_action is review_then_report, check each requested motion against the reply's motion and the saved middle frame against the request. Check for missing, clipped, doubled or overlapping glyphs and wrong colours or fills. If the result is close, call tools_report_step with step_done now. Describe the measured motion in the summary. Avoid new library searches, checks and saves for minor differences. If a specific requirement is missing or visibly wrong, fix just that defect, save and review again.
 Edits (the handoff has base): change only what user_intent.instruction asks, editing the lines involved; keep names, structure, parameters and everything else as they are. An older work is already opened as complete Effect.tsx source with contract.parameter_schema and contract.default_parameters in effect.json; edit those values directly, preserving nested props and existing drawing, instead of adding text/params or rebuilding it. Its code already draws on the whole canvas: keep layout at the full canvas and update contract.content_box if the drawing's content region changes. It uses exactly the same workspace, preview, check and save tools. base.motion in the handoff and the first observation image show the accepted version as it is now; earlier_turns in the handoff list what the user asked before and how it ended. To go back to an earlier version, workspace_read each file with its number (versions in the handoff) and write it into the workspace, then make the requested change.
 Build first: choose what the request leaves open (colours, fonts, motion, timing, layout) sensibly from the request and the references. Report how you read anything ambiguous in choices and other directions in suggestions; report needs_input only when the request cannot lead to any effect at all, never once you saved a candidate.
 tools_report_step {status, summary (for the user, in Chinese: what the effect shows and does), choices, suggestions}. tool_calls_left_in_batch counts this batch; at 0 the host gives the step another batch by itself while it makes progress, so never report blocked because the batch ran out: keep working on the step.
@@ -221,7 +223,10 @@ class AgentRun:
         session = self.session
         if self.layer is Layer.EXECUTOR:
             # Everything else, images included, is already in the window; only what changes each turn follows it.
-            return {**session.turn_state(), "step_id": self.state.step.id if self.state.step else None, "stalled_turns": self.stalled_turns,
+            step = self.state.step
+            ready = step and "effect" in step.tool_modules and not self._missing_output()
+            return {**session.turn_state(), "step_id": step.id if step else None, "stalled_turns": self.stalled_turns,
+                    **({"next_action": "review_then_report"} if ready else {}),
                     "tool_calls_left_in_batch": self.state.snapshot()["tool_calls_left_in_batch"],
                     "tool_calls_left_in_task": self.state.snapshot()["tool_calls_left_in_task"]}, []
         data = {"user_intent": session.intent, **session.snapshot(), "execution": self.state.snapshot(),
@@ -501,9 +506,17 @@ class AgentRun:
     def _append_references(self):
         """Put the reference images right after the step's handoff, where they stay in the cached prefix instead of being re-sent after the window."""
         if self.session.images:
+            sizes = []
+            for index, path in enumerate(self.session.images, 1):
+                with Image.open(path) as image:
+                    sizes.append(f"{index}: {image.width}x{image.height}")
             self.executor_context.append([image_message(
                 "The user's reference images, in order with user_intent.reference_images; each entry's source and meaning say where it came from. "
-                "Interpret only the requested effect's appearance, not application chrome or scenery.", self.session.images)])
+                f"Source sizes in pixels ({', '.join(sizes)}). Interpret only the requested effect's appearance, not application chrome or scenery. "
+                "For a cropped text design, compare the visible artwork at equal width before drawing and at review. Match its proportions, "
+                "padding, exposed edges of each backing layer on all four sides and the shape and placement of attached decorations. "
+                "Draw those shapes with SVG or CSS instead of emoji. Keep text wrappable and let its backing grow with it.",
+                self.session.images)])
 
     def _prepare_executor_turn(self):
         """Keep a free-form step's window append-only: compact it only when it outgrew its budget, then add new observation images once."""
