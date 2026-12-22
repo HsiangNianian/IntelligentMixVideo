@@ -1,0 +1,162 @@
+"""千问 TTS 分镜配音合成与 ZOS 预检去重测试；执行 uv run --project server --locked pytest server/tests/test_video_composition_qwen_tts.py -v。"""
+
+from io import BytesIO
+import math
+from pathlib import Path
+import shutil
+import struct
+from types import SimpleNamespace
+import wave
+
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+import httpx
+from pydantic import SecretStr
+import pytest
+
+from server.video_composition import qwen_tts, zos
+from server.video_composition.router import router
+
+
+def _make_sine_wav(duration_seconds: float, sample_rate: int = 24000) -> bytes:
+    """生成带有效非零波形的标准单声道 WAV，供离线模拟千问返回音频。"""
+    count = int(round(duration_seconds * sample_rate))
+    samples = bytearray()
+    for i in range(count):
+        val = int(12000 * math.sin(2 * math.pi * 440 * i / sample_rate))
+        samples.extend(struct.pack("<h", val))
+    buf = BytesIO()
+    with wave.open(buf, "wb") as wav:
+        wav.setparams((1, 2, sample_rate, 0, "NONE", ""))
+        wav.writeframesraw(bytes(samples))
+    return buf.getvalue()
+
+
+def _test_client() -> TestClient:
+    """构建仅挂载视频合成路由的轻量测试客户端。"""
+    app = FastAPI()
+    app.include_router(router)
+    return TestClient(app)
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None, reason="需要本机 ffmpeg")
+def test_qwen_tts_synthesizes_exact_duration_wav_with_silent_shot_and_precheck_dedup(monkeypatch):
+    """POST /tts 合成精确时长 WAV（含空镜静音与长音频加速），二次同脚本命中 ZOS 预检零调用千问。"""
+    client = _test_client()
+    short_wav = _make_sine_wav(0.6)
+    long_wav = _make_sine_wav(2.4)
+    dashscope_calls: list[dict] = []
+    stored_bucket: dict[str, bytes] = {}
+
+    def mock_handler(request: httpx.Request) -> httpx.Response:
+        if str(request.url) == qwen_tts.ENDPOINT:
+            payload = request.read()
+            import json
+            body = json.loads(payload)
+            dashscope_calls.append(body)
+            tag = "short" if "第一镜" in body["input"]["text"] else "long"
+            return httpx.Response(200, json={"output": {"audio": {"url": f"http://dashscope-result.oss-cn-beijing.aliyuncs.com/{tag}.wav"}}})
+        if request.url.host == "dashscope-result.oss-cn-beijing.aliyuncs.com":
+            assert request.url.scheme == "https"
+            return httpx.Response(200, content=short_wav if request.url.path == "/short.wav" else long_wav)
+        raise AssertionError(f"意外外网请求: {request.url}")
+
+    real_httpx_client = httpx.Client
+    monkeypatch.setattr(
+        qwen_tts.httpx,
+        "Client",
+        lambda **kwargs: real_httpx_client(transport=httpx.MockTransport(mock_handler)),
+    )
+    monkeypatch.setattr(qwen_tts, "ASRSettings", lambda: SimpleNamespace(dashscope_api_key=SecretStr("sk-test")))
+    monkeypatch.setattr(qwen_tts, "ZosSettings", lambda: object())
+    monkeypatch.setattr(
+        zos,
+        "check_public_object",
+        lambda key, size, cfg, timeout: f"https://oss.example.com/{key}" if key in stored_bucket and len(stored_bucket[key]) == size else None,
+    )
+
+    def fake_upload_if_absent(path: Path, key: str, content_type: str, cfg, timeout: float):
+        assert content_type == "audio/wav"
+        raw = path.read_bytes()
+        reused = key in stored_bucket and len(stored_bucket[key]) == len(raw)
+        stored_bucket[key] = raw
+        return f"https://oss.example.com/{key}", reused
+
+    monkeypatch.setattr(zos, "upload_public_if_absent", fake_upload_if_absent)
+
+    req_body = {
+        "voice": "Serena",
+        "languageType": "Chinese",
+        "shots": [
+            {"text": "第一镜开场", "durationSeconds": 1.5},
+            {"text": "", "durationSeconds": 0.5},
+            {"text": "第三镜加速收尾", "durationSeconds": 1.0},
+        ],
+    }
+
+    # 第 1 次调用：2 镜有效口播调 2 次千问（空镜不调千问），输出精确 3.0s 48kHz 单声道 WAV。
+    resp1 = client.post("/api/v1/video-compositions/tts", json=req_body)
+    assert resp1.status_code == 201
+    body1 = resp1.json()
+    assert len(dashscope_calls) == 2
+    assert dashscope_calls[0]["input"]["voice"] == "Serena"
+    assert body1["reused"] is False
+    assert body1["duration"] == 3.0
+    assert body1["voice"] == "Serena"
+    expected_bytes = 44 + 30 * 9600
+    assert body1["bytes"] == expected_bytes
+    assert body1["audioUrl"] == f"https://oss.example.com/imv/video_composition/tts/{body1['sha256'][:2]}/{body1['sha256']}.wav"
+
+    # 校验生成的 WAV 头文件与采样数严格等于 3.0 秒 @ 48 kHz 单声道。
+    saved_wav = next(iter(stored_bucket.values()))
+    with wave.open(BytesIO(saved_wav), "rb") as reader:
+        assert reader.getnchannels() == 1
+        assert reader.getsampwidth() == 2
+        assert reader.getframerate() == 48000
+        assert reader.getnframes() == 30 * 4800
+
+    # 第 2 次相同请求：命中 ZOS 预检，零次调用千问，返回同一 audioUrl 且 reused=True。
+    resp2 = client.post("/api/v1/video-compositions/tts", json=req_body)
+    assert resp2.status_code == 201
+    body2 = resp2.json()
+    assert len(dashscope_calls) == 2
+    assert body2["audioUrl"] == body1["audioUrl"]
+    assert body2["reused"] is True
+
+
+def test_qwen_tts_validation_ssrf_and_missing_credentials(monkeypatch):
+    """非法脚本、非阿里云音频地址、缺少百炼密钥或权限失败分别返回 422/502/503。"""
+    client = _test_client()
+
+    # 全部为空口播、非十分之一秒、非法音色均返回 422。
+    assert client.post("/api/v1/video-compositions/tts", json={"shots": [{"text": "", "durationSeconds": 1.0}]}).status_code == 422
+    assert client.post("/api/v1/video-compositions/tts", json={"shots": [{"text": "正常文案", "durationSeconds": 1.25}]}).status_code == 422
+    assert client.post("/api/v1/video-compositions/tts", json={"shots": [{"text": "正常文案", "durationSeconds": 1.0}], "voice": "UnknownVoice"}).status_code == 422
+
+    # 缺少百炼密钥 -> 503。
+    monkeypatch.setattr(qwen_tts, "ASRSettings", lambda: SimpleNamespace(dashscope_api_key=SecretStr("")))
+    assert client.post("/api/v1/video-compositions/tts", json={"shots": [{"text": "测试", "durationSeconds": 1.0}]}).status_code == 503
+
+    # 千问返回非阿里云域名 URL -> 502（阻断 SSRF）。
+    monkeypatch.setattr(qwen_tts, "ASRSettings", lambda: SimpleNamespace(dashscope_api_key=SecretStr("sk-test")))
+    monkeypatch.setattr(qwen_tts, "ZosSettings", lambda: object())
+    monkeypatch.setattr(zos, "check_public_object", lambda *args, **kwargs: None)
+    real_httpx_client = httpx.Client
+    monkeypatch.setattr(
+        qwen_tts.httpx,
+        "Client",
+        lambda **kwargs: real_httpx_client(
+            transport=httpx.MockTransport(
+                lambda req: httpx.Response(200, json={"output": {"audio": {"url": "http://169.254.169.254/latest.wav"}}}),
+            ),
+        ),
+    )
+    assert client.post("/api/v1/video-compositions/tts", json={"shots": [{"text": "测试", "durationSeconds": 1.0}]}).status_code == 502
+
+    # 百炼返回 401 -> 503 提示检查权限。
+    monkeypatch.setattr(
+        qwen_tts.httpx,
+        "Client",
+        lambda **kwargs: real_httpx_client(transport=httpx.MockTransport(lambda req: httpx.Response(401))),
+    )
+    assert client.post("/api/v1/video-compositions/tts", json={"shots": [{"text": "测试", "durationSeconds": 1.0}]}).status_code == 503

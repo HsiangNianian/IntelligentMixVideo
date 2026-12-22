@@ -78,3 +78,4 @@
 - 操练场可选 `requestId` UUID 标识一次提交；同键同样本/模板返回已持久化任务，不重新准备或渲染，同键不同输入返回 409。数据库任务主键约束并发受理，重启保留去重；不带键的旧客户端仍每次创建新任务。请求头凭据不参与幂等比较，也不替换原任务绑定的凭据。
 - 共享的 ZOS S3 客户端遵循 `HTTP(S)_PROXY`/`NO_PROXY`，大文件串行分片上传，保持 TLS 校验。
 - 本地镜头素材秒传与上传（`material_upload.py`）：`POST /api/v1/video-compositions/materials/check` 与 `POST /api/v1/video-compositions/materials` 统一按文件内容 SHA-256 写入 `imv/video_composition/materials/{sha256[:2]}/{sha256}.{ext}`，复用 `zos.check_public_object` 与 `zos.upload_public_if_absent` 在客户端上传前零流量秒传、上传时兜底去重，并校验扩展名白名单、体积上限（200 MiB）与媒体有效性。图片通过像素上限检查后必须实际解码。视频时长规则与合成探测一致，仅确认单流后可回退容器时长。
+- 千问 TTS 配音合成（`qwen_tts.py`）：`POST /api/v1/video-compositions/tts` 复用 `ASRSettings.dashscope_api_key` 调用百炼 `qwen3-tts-flash`，按每镜 0.1 秒格（48 kHz 单声道 PCM，超长双级 `atempo` 保音高加速、不足/空镜补静音）拼接标准 WAV，并以脚本内容哈希先查 ZOS `imv/video_composition/tts/{sha256[:2]}/{sha256}.wav` 实现零计费秒传复用。

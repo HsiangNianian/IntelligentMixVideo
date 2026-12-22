@@ -8,7 +8,7 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from ..client_config import parse_config
 from .settings import ClientSettings
-from . import client_overlay, execution_log, material_upload, store
+from . import client_overlay, execution_log, material_upload, qwen_tts, store
 from .schema import (
     AcceptedResponse,
     CompositionRequest,
@@ -19,6 +19,8 @@ from .schema import (
     OverlayUploadResponse,
     PlaygroundRequest,
     TaskResponse,
+    TtsSynthesizeRequest,
+    TtsSynthesizeResponse,
 )
 from .segmented import SegmentedRequest
 
@@ -183,6 +185,14 @@ async def upload_material(request: Request) -> MaterialUploadResponse:
         )
     finally:
         await form.close()
+
+
+@router.post("/tts", status_code=201, response_model=TtsSynthesizeResponse)
+async def synthesize_tts(payload: TtsSynthesizeRequest) -> TtsSynthesizeResponse:
+    """调用千问 qwen3-tts-flash 按分镜时长合成配音 WAV 并去重发布至 ZOS，返回可直接回填的 audioUrl。"""
+    shots = [(item.text, round(item.duration_seconds * 10)) for item in payload.shots]
+    result = await qwen_tts.synthesize_to_zos(shots, voice=payload.voice, language_type=payload.language_type)
+    return TtsSynthesizeResponse.model_validate(result)
 
 
 @router.post("/{task_id}/segment-match-callback")

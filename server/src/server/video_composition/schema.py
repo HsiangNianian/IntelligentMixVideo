@@ -221,6 +221,66 @@ class MaterialUploadResponse(APIModel):
     reused: bool = False
 
 
+class TtsShotItem(APIModel):
+    """单镜千问配音输入：支持 0.1 秒精度时长，空口播镜自动补齐等长静音。"""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid", str_strip_whitespace=True)
+    text: str = Field(default="", max_length=600)
+    duration_seconds: PositiveSeconds
+
+    @field_validator("text")
+    @classmethod
+    def single_line_or_empty(cls, value: str) -> str:
+        """非空口播保持单行有效文字，便于与对应分镜字幕一一对齐。"""
+        if not value:
+            return ""
+        if len(value.splitlines()) != 1 or not any(ch.isalnum() for ch in value):
+            raise ValueError("非空口播必须为单行有效文字")
+        return value
+
+    @field_validator("duration_seconds")
+    @classmethod
+    def tenth_second_precision(cls, value: float) -> float:
+        """与端侧分镜一致，要求为不小于 0.1 的十分之一秒数（上限 600 秒）。"""
+        ticks = round(value * 10)
+        if ticks < 1 or ticks > 6000 or abs(value * 10 - ticks) > 1e-6:
+            raise ValueError("单镜时长须为 0.1～600 秒的十分之一秒数")
+        return round(ticks / 10, 1)
+
+
+class TtsSynthesizeRequest(APIModel):
+    """千问 TTS 整段分镜配音请求：至少包含一镜有效口播，总长不超过 600 秒。"""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid")
+    shots: list[TtsShotItem] = Field(min_length=1, max_length=100)
+    voice: Literal["Cherry", "Serena", "Ethan", "Chelsie", "Dylan", "Jada", "Sunny"] = "Cherry"
+    language_type: Literal["Chinese", "English", "Auto"] = "Chinese"
+
+    @model_validator(mode="after")
+    def check_totals(self) -> Self:
+        """校验总时长、总字数及至少存在一条有效口播。"""
+        total_ticks = sum(round(item.duration_seconds * 10) for item in self.shots)
+        if total_ticks > 6000:
+            raise ValueError("分镜配音总时长不能超过 600 秒")
+        spoken = [item.text for item in self.shots if item.text]
+        if not spoken:
+            raise ValueError("请至少填写一个分镜的口播文案")
+        if len("\n".join(spoken)) > 20000:
+            raise ValueError("分镜总口播字数不能超过 20000")
+        return self
+
+
+class TtsSynthesizeResponse(APIModel):
+    """千问 TTS 合成并发布至 ZOS 的响应，可直接回填为合成请求的 audioUrl。"""
+
+    audio_url: MediaURL
+    duration: PositiveSeconds
+    bytes: int = Field(gt=0)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    voice: str
+    reused: bool = False
+
+
 class PlaygroundRequest(APIModel):
     """操练场选择样本与模板；可选请求 UUID 标识一次提交，供响应丢失后安全重试。"""
 

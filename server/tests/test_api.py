@@ -163,6 +163,7 @@ def test_api_documentation(client: TestClient) -> None:
         "/api/v1/video-compositions/overlays",
         "/api/v1/video-compositions/materials/check",
         "/api/v1/video-compositions/materials",
+        "/api/v1/video-compositions/tts",
         "/api/v1/video-compositions/playground",
         "/api/v1/video-compositions/segmented",
         "/api/v1/video-compositions/{task_id}/segment-match-callback",
