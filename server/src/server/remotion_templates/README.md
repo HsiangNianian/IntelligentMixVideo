@@ -68,7 +68,7 @@ all historical versions open through `restore_version_files` in the same task-lo
   Long-text previews preserve the line/language shape and count inserted newlines within their 100-character budget.
 - **Reference review.** The Executor receives the source dimensions alongside each reference. For text effects the
   middle frame also states the bounds of pixels that differ from the neutral background, in preview pixels. These
-  dimensions guide visual comparison only. The host signals `review_then_report` when the current save step has
+  dimensions guide visual comparison only. The host signals `review_ready` when the current save step has
   delivered its middle frame and the files still match. The Executor can still correct a visible mismatch.
   Repeating a save within one execution can reuse the last successful review when the files and assembled draft
   match and the frame exists. Each save still needs its own review before completion. Edits, explicit checks and

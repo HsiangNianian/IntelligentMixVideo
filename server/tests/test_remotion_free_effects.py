@@ -634,7 +634,7 @@ def test_reference_review_reports_sizes_and_stops_steering_after_edits(monkeypat
     assert [item["path"] for item in refs[1:]] == [str(path) for path in run.session.images]
     assert "180x60" in harness.windows[2][-1]["content"][0]["text"]
     snapshots = [json.loads(options["data"].split("\n", 1)[1]) for options in harness.options[1:]]
-    assert [state.get("next_action") for state in snapshots] == [None, "review_then_report", None, "review_then_report"]
+    assert [state.get("review_ready", False) for state in snapshots] == [False, True, False, True]
     assert harness.published == [result["published"]] and run.session.saved_sprite(result["published"]).default_parameters["color"] == "#112233"
 
 
