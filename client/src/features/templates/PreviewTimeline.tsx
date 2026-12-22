@@ -1,8 +1,11 @@
-/** 视频与效果片段固定显示，SDK 驱动游标，卸载取消缩略图任务。 */
+/** SDK 驱动时间轴游标；AI 气泡允许拖动与调整边界，其余片段只读。卸载取消缩略图任务。 */
 import { useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { Timeline, type TimelineState } from "@xzdarcy/react-timeline-editor";
+import type { TimelineAction } from "@xzdarcy/timeline-engine";
 import { Circle, Film, Layers, Wand2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { toFrames } from "@/lib/frame-time";
+import { PREVIEW_FPS } from "./tracks";
 import type { buildPreviewRows, PreviewClip } from "./timeline";
 import { objectIcons } from "./EffectAssets";
 import type { EffectTarget } from "./effects";
@@ -15,6 +18,9 @@ export interface PreviewTimelineHandle {
   setTime(time: number): void;
 }
 
+/** 仅在拖动结束时提交一次已对齐到帧的显示区间，供工作区更新草稿与撤销历史。 */
+export type BubbleTimingChange = (id: string, start: number, end: number) => void;
+
 /** 轨道消费按当前草稿生成的数据；定位统一交给持有 SDK 的父组件处理。 */
 interface Props {
   ref: Ref<PreviewTimelineHandle>;
@@ -25,6 +31,7 @@ interface Props {
   duration?: number;
   selectedId?: string | null;
   onSelect?: (id: string) => void;
+  onBubbleTiming?: BubbleTimingChange;
 }
 
 /** 显示源素材缩略图，错误独立提示并允许重试；缓存随预览组件释放。 */
@@ -63,7 +70,7 @@ function ClipThumbnails({ clip, width, cache }: { clip: PreviewClip; width: numb
 }
 
 /** 轨道宽度随容器调整；鼠标拖动期间忽略播放器旧时间，键盘支持 0.1 秒定位。 */
-export function PreviewTimeline({ ref, rows, disabled, time, onSeek, duration = 30, selectedId, onSelect }: Props) {
+export function PreviewTimeline({ ref, rows, disabled, time, onSeek, duration = 30, selectedId, onSelect, onBubbleTiming }: Props) {
   const timeline = useRef<TimelineState>(null);
   const container = useRef<HTMLDivElement>(null);
   const dragging = useRef(false);
@@ -91,6 +98,19 @@ export function PreviewTimeline({ ref, rows, disabled, time, onSeek, duration = 
   useEffect(() => {
     if (disabled) dragging.current = false;
   }, [disabled]);
+  /** 拖动时第三方组件只改副本。松手按帧提交，点按或未移动到另一帧时保留原始规则。 */
+  function finishDrag({ action, start, end }: { action: TimelineAction; start: number; end: number }) {
+    if (disabled || !onBubbleTiming || !action.movable) return;
+    const first = toFrames(start, PREVIEW_FPS) / PREVIEW_FPS;
+    const last = Math.min(duration, toFrames(end, PREVIEW_FPS) / PREVIEW_FPS);
+    const original = rows.find((row) => row.actions[0]?.id === action.id)?.actions[0];
+    if (!original || last <= first || (first === original.start && last === original.end)) {
+      setEditableRows(structuredClone(rows));
+      return;
+    }
+    onSelect?.(action.id);
+    onBubbleTiming(action.id, first, last);
+  }
   /** 游标拖动与键盘定位限制到当前母版范围。 */
   function seek(value: number) {
     if (disabled) return;
@@ -143,7 +163,10 @@ export function PreviewTimeline({ ref, rows, disabled, time, onSeek, duration = 
           editorData={editableRows}
           effects={{}}
           autoReRender={false}
-          disableDrag
+          disableDrag={disabled || !onBubbleTiming}
+          onActionMoveEnd={finishDrag}
+          onActionResizeEnd={finishDrag}
+          onActionResizing={({ start, end }) => toFrames(end, PREVIEW_FPS) > toFrames(start, PREVIEW_FPS)}
           startLeft={startLeft}
           scale={scale}
           scaleWidth={scaleWidth}

@@ -79,7 +79,7 @@ function groupTransitionRows(rows: (Omit<TimelineRow, "actions"> & { actions: Pr
   return result.sort((a, b) => layer(a) - layer(b));
 }
 
-/** 时间轴上的 AI 资产片段：固定长度，按所占对象放进对应的行。 */
+/** 时间轴上的 AI 资产片段：独立气泡可编辑时段，其余片段按所占对象放进对应的行。 */
 export interface SpriteClip {
   id: string;
   spriteId: string;
@@ -108,6 +108,11 @@ export interface SpriteClip {
   bilingual?: boolean;
 }
 
+/** 同屏字幕在开场内沿用原位置，转换为气泡时取与播放器当前帧一致的摆放。 */
+export function spriteTransformAt(clip: SpriteClip, time: number): ClipTransform {
+  return (clip.opening && time < clip.opening.end ? clip.opening.transform : clip.transform) ?? {};
+}
+
 /**
  * 作用于文字的 Remotion 字效所替换的 IMS 文字对象；`bilingual` 里的片段是双语字效，它同时替换该对象的英文文字
  * （上栏中文、下栏英文都在同一个字效里）。
@@ -120,22 +125,27 @@ export function remotionTexts(draft: Pick<Draft, "clips">, bilingual?: ReadonlyS
 
 /**
  * 把 Remotion 片段并入 IMS 对象的行，与 IMS 对象一样按所占的对象放行：字效在所作用的标题或字幕行上（该行的条属于字效，
- * 点击选中字效）；全部转场共用一行，画面特效与滤镜放进同类对象的行里，时间重叠时才另起一行（滤镜可多个）；
+ * 点击选中字效）；AI 气泡字单独成行，不接管 IMS 气泡。全部转场共用一行，画面特效与滤镜时间重叠时另起一行；
  * 未确定对象的片段排在视频之前、各占一行提示。
  */
 export function mergeSpriteRows(rows: ReturnType<typeof buildPreviewRows>, clips: SpriteClip[]): ReturnType<typeof buildPreviewRows> {
   const result = rows.map((row) => {
-    const text = clips.find((clip) => clip.textTrackId ? clip.textTrackId === row.id : clip.slot === row.actions[0]?.effectId && isTextTarget(clip.slot));
+    const text = clips.find((clip) => clip.textTrackId ? clip.textTrackId === row.id
+      : (clip.slot === "title" || clip.slot === "subtitle") && clip.slot === row.actions[0]?.effectId);
     return text ? { ...row, actions: row.actions.map((action) => ({ ...action, id: text.id, targetId: text.id, effectName: `Remotion · ${text.name}` })) } : { ...row, actions: [...row.actions] };
   });
-  for (const clip of clips.filter((item) => !item.slot || !isTextTarget(item.slot))) {
+  for (const clip of clips.filter((item) => item.slot !== "title" && item.slot !== "subtitle")) {
     const action = {
-      id: clip.id, effectId: clip.slot ?? "remotion", start: clip.start, end: clip.end, movable: false, flexible: false,
+      id: clip.id, effectId: clip.slot ?? "remotion", start: clip.start, end: clip.end,
+      movable: clip.slot === "bubble", flexible: clip.slot === "bubble",
       // 读回的转场片段可能还没有选择交界处，此时只显示对象名称。
-      label: clip.slot === "transition" ? `镜头转场 ${clip.boundary ?? ""}`.trim() : clip.slot ? effectTargets[clip.slot] : "AI 资产",
-      effectName: `Remotion · ${clip.name}`, url: "", sourceIn: 0, sourceOut: 0, targetId: clip.id,
+      label: clip.slot === "bubble" ? "AI 气泡字" : clip.slot === "transition" ? `镜头转场 ${clip.boundary ?? ""}`.trim() : clip.slot ? effectTargets[clip.slot] : "AI 资产",
+      // 同一字效可重复摆放，时间条优先展示这次填写的文案。
+      effectName: clip.slot === "bubble" && typeof clip.values?.text === "string" && clip.values.text
+        ? clip.values.text : `Remotion · ${clip.name}`,
+      url: "", sourceIn: 0, sourceOut: 0, targetId: clip.id,
     };
-    const home = clip.slot && result.find((row) => row.actions[0]?.effectId === clip.slot && row.actions.every((other) => other.end <= action.start || action.end <= other.start));
+    const home = clip.slot && clip.slot !== "bubble" && result.find((row) => row.actions[0]?.effectId === clip.slot && row.actions.every((other) => other.end <= action.start || action.end <= other.start));
     if (home) home.actions.push(action);
     else result.push({ id: `row-${clip.id}`, actions: [action] });
   }

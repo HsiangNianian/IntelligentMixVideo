@@ -410,6 +410,33 @@ test("selectActiveRemotionTracks 继承绑定文字时序且不请求不存在�
   ).toBe(true);
 });
 
+// 场景：双语气泡保留两组文案并同步出现，按实际帧边界裁短动画，业务标题和字幕不能替换其内容。
+test("端侧导出使用气泡固定文案和独立的百分比时间", async () => {
+  const remotion = { fixedText: "今日\n限量", fixedTextEn: "Today\nLimited" };
+  const track = { id: "offer", spriteId: "blue", target: "remotion", startMode: "percent", start: 15.1, duration: 2, editor: { remotion } };
+  const config = { text: "示例", textEn: "Example", keywords: ["示例"], lineStartFrames: [0, 0, 30, 30] };
+  fetchMock.mockImplementation((async (url) => {
+    if (String(url).endsWith("/template/demo")) return Response.json({ template: { tracks: { tracks: [track] } } });
+    return new Response([
+      `<script type="application/json" id="imv-preview-host">${JSON.stringify({ config })}</script>`,
+      '<script>/* imv-preview-protocol 3 */ (()=>{var init={composition:{width:1080,height:1920,fps:30,duration_in_frames:90}};function App(){return (0,j.jsx)(P,{ref:r,component:C,inputProps:{}});}function m(){(0,d.createRoot)(document.getElementById("root")).render((0,j.jsx)(App,{}));}m();})();</script>',
+    ].join(""));
+  }) as typeof fetch);
+  const bundle = await loadCloudTemplateBundle("https://api.example.com", "demo", () => {});
+  const bubble = applyRequestedText(bundle.tracks[0], { title: "业务标题", subtitle: "切片" });
+  expect(bubble.values).toEqual({ text: remotion.fixedText, textEn: remotion.fixedTextEn, keywords: [], lineStartFrames: [0, 0, 0, 0] });
+  const frames = [44, 45, 104, 105].map((frame) => resolveTrackFrame({
+    frame, compositionFps: 30, compositionDurationInFrames: 300, track: bubble, loopToFill: false,
+  }));
+  expect(frames.map((item) => item.visible)).toEqual([false, true, true, false]);
+  expect(frames[2]).toMatchObject({ localFrame: 59, targetInnerFrames: 60 });
+  // 8.2 秒的 25% 恰好是第 61.5 帧，端侧也须从第 62 帧开始显示。
+  const halfFrame = { ...bubble, startPercent: 25, durationSeconds: 1 };
+  expect([61, 62, 91, 92].map((frame) => resolveTrackFrame({
+    frame, compositionFps: 30, compositionDurationInFrames: 246, track: halfFrame, loopToFill: false,
+  }).visible)).toEqual([false, true, true, false]);
+});
+
 // 场景：弱网重载后能从 localStorage 恢复待确认幂等键与活跃任务；损坏记录安全回退。
 test("overlayState 按服务地址持久化并恢复幂等键与活跃任务", () => {
   const base = "https://api.persist.test";

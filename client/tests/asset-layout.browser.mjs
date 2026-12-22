@@ -66,6 +66,11 @@ try {
   for (const width of [240, 252, 300, 420]) {
     await page.evaluate(value => window.showAssets(value), width);
     await page.getByRole("button", { name: "添加 AI 资产：portrait", exact: true }).waitFor();
+    // 切换栏宽时 React 会复用旧卡片，等新宽度生效且首张卡片的悬停位移结束后再测量。
+    await page.waitForFunction(target => {
+      const panel = document.querySelector("main.template-workspace");
+      return panel?.clientWidth === target && panel.querySelector(".template-asset-card")?.getAnimations().length === 0;
+    }, width);
     for (const [name, aspect] of [["portrait", 9 / 16], ["landscape", 16 / 9]]) {
       const frame = page.locator(`iframe[title="AI 资产封面：${name}"]`);
       await frame.waitFor({ state: "visible" });
@@ -77,6 +82,11 @@ try {
     }
     const cards = page.getByRole("button", { name: /^添加 AI 资产：/ });
     const first = await cards.nth(0).boundingBox(), second = await cards.nth(1).boundingBox();
+    // 不依赖悬停或更多菜单。最窄素材栏也能直接点到完整的气泡字按钮。
+    const bubble = page.getByRole("button", { name: "加为气泡字：portrait" });
+    const shortcut = await bubble.boundingBox();
+    assert.ok(shortcut.y >= first.y + first.height && shortcut.width <= first.width + 1);
+    assert.ok(await bubble.evaluate(button => button.scrollWidth <= button.clientWidth));
     assert.equal(first.y, second.y);
     assert.ok(second.x >= first.x + first.width);
     assert.equal(await cards.first().innerText(), "");

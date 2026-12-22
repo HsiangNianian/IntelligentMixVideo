@@ -1,6 +1,8 @@
 /** 对接云端 /template 与 /api/sprites/{id}/preview，在无同源权限的 sandbox iframe 中隔离执行预览包，仅回传纯像素 ImageBitmap 供端侧透明渲染。 */
 import { useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
+import { fixedTextValues } from "@/features/sprites/parameters";
+import { toFrames } from "@/lib/frame-time";
 import {
   AbsoluteFill,
   useCurrentFrame,
@@ -39,6 +41,8 @@ export interface RawTemplateTrack {
   editor?: {
     remotion?: {
       businessTarget?: string;
+      fixedText?: string;
+      fixedTextEn?: string;
       parameters?: RawTrackParam[];
       transform?: Record<string, number>;
     };
@@ -152,7 +156,8 @@ export function selectActiveRemotionTracks(template: {
       continue;
     }
     const language = track.language ?? "zh";
-    const textTarget = track.textTarget ?? track.editor?.remotion?.businessTarget ?? "remotion";
+    const editor = track.editor?.remotion;
+    const textTarget = editor?.fixedText !== undefined ? "bubble" : track.textTarget ?? editor?.businessTarget ?? "remotion";
     if (language === "en" && !enabledEnglishTargets.has(textTarget)) continue;
 
     let startSeconds = typeof track.start === "number" ? track.start : 0;
@@ -291,7 +296,7 @@ export function resolveTrackFrame(params: {
   frame: number;
   compositionFps: number;
   compositionDurationInFrames: number;
-  track: Pick<LoadedCloudTrack, "startSeconds" | "startPercent" | "durationSeconds" | "fps" | "nativeDurationInFrames">;
+  track: Pick<LoadedCloudTrack, "startSeconds" | "startPercent" | "durationSeconds" | "fps" | "nativeDurationInFrames"> & { textTarget?: string };
   loopToFill: boolean;
 }): {
   visible: boolean;
@@ -312,13 +317,17 @@ export function resolveTrackFrame(params: {
     params.track.durationSeconds !== null && params.track.durationSeconds > 0
       ? Math.min(compDuration, start + params.track.durationSeconds)
       : compDuration;
-  const visible = end > start && compTime >= start - 1e-6 && compTime < end - 1e-6;
+  // 气泡和模板编辑器按相同规则取整到帧，裁短时按实际可见时长播放动画。
+  const bubble = params.track.textTarget === "bubble";
+  const first = bubble ? toFrames(start, compFps) / compFps : start;
+  const last = bubble ? toFrames(end, compFps) / compFps : end;
+  const visible = compTime >= first - 1e-6 && compTime < last - 1e-6;
 
-  const windowSpriteFrames = Math.max(1, Math.round(Math.max(0, end - start) * spriteFps));
+  const windowSpriteFrames = Math.max(1, Math.round((last - first) * spriteFps));
   const targetInnerFrames = params.loopToFill
     ? nativeFrames
-    : Math.max(nativeFrames, windowSpriteFrames);
-  const elapsedSeconds = Math.max(0, compTime - start);
+    : bubble ? windowSpriteFrames : Math.max(nativeFrames, windowSpriteFrames);
+  const elapsedSeconds = Math.max(0, compTime - first);
   const elapsedSpriteFrame = Math.max(0, Math.round(elapsedSeconds * spriteFps));
   const localFrame = params.loopToFill
     ? elapsedSpriteFrame % nativeFrames
@@ -614,7 +623,12 @@ export async function loadCloudTemplateBundle(
     const previewRes = await fetch(`${baseUrl}/api/sprites/${encodeURIComponent(spriteId)}/preview`);
     if (!previewRes.ok) throw new Error(`拉取 Sprite ${spriteId} 预览失败（HTTP ${previewRes.status}）`);
     const parsed = parsePreviewBundle(await previewRes.text());
-    const mergedValues = mergeValues(parsed.config, track.editor?.remotion?.parameters ?? []);
+    const editor = track.editor?.remotion;
+    const mergedValues = mergeValues(parsed.config, editor?.parameters ?? []);
+    if (editor?.fixedText !== undefined) {
+      const starts = parsed.config.lineStartFrames;
+      Object.assign(mergedValues, fixedTextValues(editor.fixedText, editor.fixedTextEn, Array.isArray(starts) ? starts.length : 1));
+    }
     const fonts = await fetchInlinedFonts(baseUrl, mergedValues, parsed.fonts, log);
     loadedTracks.push({
       id: track.id,

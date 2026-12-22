@@ -172,9 +172,21 @@ def test_plan_keeps_list_order_and_clips_placements() -> None:
     assert overlay.span == 204  # 144 + 60：合成必须覆盖最晚片段结尾，否则该片段的 Sequence 会被截短
 
 
+def test_forwarded_fixed_text_renders_until_the_end() -> None:
+    """转发模板气泡到独立叠加接口时，使用指定正文并在已知片长内持续到结束。"""
+    published = published_sprite()
+    published.text_prop = "text"
+    published.keywords_prop = "keywords"
+    item = OverlayPlacement(sprite_id=published.sprite_id, start=1.5, editor={"remotion": {"fixedText": "今日限量！"}})
+    instance, = plan_overlay([item], {published.sprite_id: published}, 10, 120).instances
+    assert (instance["start_frame"], instance["duration_frames"]) == (45, 255)
+    assert instance["config"]["text"] == "今日限量！" and instance["config"]["keywords"] == []
+
+
 # 场景：秒转帧与模板时间轴一致：半帧向后取整（0.75 秒 @30 FPS 是第 23 帧，而不是银行家舍入的 22）。
 @pytest.mark.parametrize("fps, start, length, total, expected", [
     (30, 0.75, 1.0, 4.0, (23, 30, 120)),  # 22.5 -> 23
+    (30, 2.05, 1.0, 8.2, (62, 30, 246)),  # 2.05 × 30 的浮点近似值略小于 61.5，仍须进位
     (20, 0.125, 0.125, 2.0, (3, 3, 40)),  # 2.5 -> 3 起点与时长各自半帧进位
     (30, 0.0, 0.25, 0.25, (0, 8, 8)),  # 成片 7.5 帧 -> 8 帧
 ])

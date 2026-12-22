@@ -88,13 +88,14 @@ function templateRecord(template: Template): TemplateRecord {
         language: track.language, enabled: track.enabled,
         start: track.start, duration: track.duration ?? undefined, transitionBoundary: track.transition_boundary, editor: track.editor,
       })),
-      // 服务端把 Remotion 片段作为 remotion 轨道返回，editor 只带参数覆盖与宿主变换（没有时为空消息）。
+      // 服务端把 Remotion 片段作为 remotion 轨道返回，固定文字和样式都属于这次摆放。
       ...(template.clips ?? []).map((clip) => ({
-        id: clip.id, target: "remotion", startMode: "seconds", start: clip.start,
+        id: clip.id, target: "remotion", startMode: clip.start_mode ?? "seconds", start: clip.start,
         duration: clip.duration ?? undefined, spriteId: clip.sprite_id,
         textTarget: clip.text_target, transitionBoundary: clip.transition_boundary,
         language: clip.language,
-        editor: Object.keys(clip.parameters ?? {}).length || Object.keys(clip.transform ?? {}).length ? { remotion: {
+        editor: clip.fixed_text !== undefined || Object.keys(clip.parameters ?? {}).length || Object.keys(clip.transform ?? {}).length ? { remotion: {
+          fixedText: clip.fixed_text, fixedTextEn: clip.fixed_text_en,
           parameters: Object.entries(clip.parameters ?? {}).map(([key, value]) => ({
             key, ...(Array.isArray(value) ? { stringListValue: { values: value } } : typeof value === "string" ? { stringValue: value } : typeof value === "number" ? { numberValue: value } : { boolValue: value }),
           })),

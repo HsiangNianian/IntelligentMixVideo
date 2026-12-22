@@ -5,8 +5,8 @@ import { OperatorAccess, SpriteKind, SpriteParameterFormat, SpriteParameterSchem
 import type { SpriteAsset } from "@/features/sprites/model";
 import { assetParameter, categoryOf, transformFields } from "@/features/sprites/parameters";
 import { validParameter } from "@/components/ParameterControl";
-import { addClip, bindClip, hiddenTextClips, moveClip, removeClip, setClipParameter, setClipTransform, timeClips, validateClipSlots } from "@/features/templates/clips";
-import { addTrack, previewContext, resolveTemplate, setTrackTiming } from "@/features/templates/tracks";
+import { addClip, asBubble, bindClip, hiddenTextClips, moveClip, removeClip, setClipParameter, setClipTransform, timeClips, validateClipSlots } from "@/features/templates/clips";
+import { addTrack, previewContext, resolveTemplate, setBubbleInterval, setTrackTiming } from "@/features/templates/tracks";
 import type { Draft } from "@/features/templates/model";
 import { catalog, sampleDraft, sampleMedia } from "./fixtures";
 
@@ -77,14 +77,94 @@ test("画布不一致的资产不能加入同一模板", () => {
   expect(addClip(first, { ...asset, id: "sprite-z", fps: 60 }, []).clips).toHaveLength(2);
 });
 
-// 场景：字效作用于当前选择的标题或字幕，同一文字对象只能有一个，气泡不能使用 Remotion 字效。
+// 场景：字效作用于当前选择的标题或字幕，同一文字对象只能有一个。
 test("字效作用于所选文字对象且每个对象最多一个", () => {
   const text = { ...asset, id: "text", kind: SpriteKind.TEXT };
   const title = addClip(sampleDraft(), text, [text], "title");
   expect(title.clips[0].text_target).toBe("title");
   expect(() => addClip(title, text, [text], "title")).toThrow("已有 Remotion 字效");
   expect(addClip(title, text, [text], "subtitle").clips.map((clip) => clip.text_target)).toEqual(["title", "subtitle"]);
-  expect(() => addClip(sampleDraft(), text, [text], "bubble")).toThrow("只能作用于标题或底部字幕");
+});
+
+// 场景：标题已用的同一资产仍能重复作为气泡，超出片长时隐藏或截尾，保存沿用原始时间规则。
+test("AI 气泡字单独计时，预览不覆盖原文和时长", () => {
+  const text = { ...asset, id: "text", kind: SpriteKind.TEXT };
+  const title = addClip(sampleDraft(), text, [text], "title");
+  const draft = addClip(addClip(title, text, [text], "bubble"), text, [text], "bubble");
+  const [, first, second] = draft.clips;
+  const trimmed = setTrackTiming(draft, first.id, { start_mode: "seconds", start: 29, duration: 4 });
+  const late = setTrackTiming(trimmed, second.id, { start_mode: "seconds", start: 30, duration: null });
+  const resolved = resolveTemplate(late, previewContext(sampleMedia));
+  expect([...hiddenTextClips(late, resolved)]).toEqual([second.id]);
+  expect(timeClips(late, resolved).clips[1].duration).toBe(1);
+  expect(timeClips(late, resolved, "save").clips.slice(1)).toEqual(late.clips.slice(1));
+  expect(late.tracks).toBe(title.tracks);
+  expect(() => validateClipSlots(late)).not.toThrow();
+  expect(() => validateClipSlots({ ...late, clips: [{ ...first, fixed_text: "  " }] })).toThrow("固定文字不能为空");
+  expect(() => setTrackTiming(late, first.id, { start_mode: "percent", start: 100, duration: null })).toThrow("百分比");
+});
+
+// 场景：双语字效从字幕转换时保留两种示例和排版，清除原用途与宿主注入的内容参数。
+test("双语字幕转为气泡不再绑定原字幕", () => {
+  const effect = { ...asset, kind: SpriteKind.TEXT, bilingual: true, lines: 4 };
+  const draft = addClip(sampleDraft(), effect, [], "subtitle");
+  const tracks = draft.tracks.map((item) => ({ ...item, editor: { ...item.editor,
+    subtitle: item.language === "en" ? "Hello\nWorld" : "你好\n世界" } }));
+  const bubble = asBubble({ ...draft.clips[0], business_target: "subtitle",
+    parameters: { text: "旧例字", textEn: "Sample", keywords: ["例"], fontSize: 48 } }, effect, tracks);
+  expect(bubble).toMatchObject({ fixed_text: "你好\n世界", fixed_text_en: "Hello\nWorld", duration: 3 });
+  expect(bubble.parameters).toEqual({ fontSize: 48 });
+  expect([bubble.text_target, bubble.language, bubble.business_target]).toEqual([undefined, undefined, undefined]);
+});
+
+// 场景：英文对象在双栏字效中只使用上栏，转为气泡时也要复制画面里合成的一行文字。
+test("英文字幕转气泡保留原来的单行显示", () => {
+  const effect = { ...asset, kind: SpriteKind.TEXT, lines: 2 };
+  const subtitle = sampleDraft().tracks[1]!;
+  const english = { ...subtitle, id: "en", language: "en" as const, editor: { ...subtitle.editor, subtitle: "First\nSecond" } };
+  const clip = { id: "en-fx", sprite_id: effect.id, start: 0, duration: 3, parameters: {}, transform: {},
+    text_target: "subtitle" as const, language: "en" as const };
+  expect(asBubble(clip, effect, [subtitle, english]).fixed_text).toBe("First Second");
+});
+
+// 场景：移动起点后沿用百分比和到片尾规则；拖动右边界时只缩短当前气泡。
+test("拖动气泡区间时保留时间规则且不改动其他轨道", () => {
+  const effect = { ...asset, kind: SpriteKind.TEXT };
+  const draft = addClip(sampleDraft(), effect, [], "bubble", undefined, 2);
+  const clip = draft.clips[0];
+  expect(clip.start).toBe(2);
+  const open = setTrackTiming(draft, clip.id, { start_mode: "percent", start: 10, duration: null });
+  const shifted = setBubbleInterval(open, clip.id, 6, 30, 30);
+  expect(shifted.clips[0]).toMatchObject({ start_mode: "percent", start: 20, duration: null });
+  const trimmed = setBubbleInterval(shifted, clip.id, 6, 10, 30);
+  expect(trimmed.clips[0]).toMatchObject({ start_mode: "percent", start: 20, duration: 4 });
+  expect(trimmed.tracks).toBe(draft.tracks);
+});
+
+// 场景：只拉右端时，半帧处的百分比起点不能被反算为预览帧的百分比，否则换视频后会漂移。
+test("右侧裁剪保留原始百分比，换片仍按原比例开始", () => {
+  const clip = { id: "offer", sprite_id: "text", fixed_text: "限量", start_mode: "percent" as const,
+    start: 25, duration: 1, parameters: {}, transform: {} };
+  const draft = setBubbleInterval({ ...sampleDraft(), clips: [clip] }, clip.id, 62 / 30, 4, 8.2);
+  expect(draft.clips[0].start).toBe(25);
+  const short = resolveTemplate(draft, { layout: "sequence", clips: [{ duration: 8.2 }], fps: 30 });
+  expect(short.tracks.offer).toMatchObject({ start: 62 / 30, end: 4 });
+  expect(resolveTemplate(draft, previewContext(sampleMedia)).tracks.offer.start).toBe(7.5);
+});
+
+// 场景：预览只剩两秒，整体拖走四秒长的气泡时不能永久裁掉后两秒。
+test("平移被片尾截短的气泡仍保留原时长", () => {
+  const clip = { id: "tail", sprite_id: "text", fixed_text: "结尾", start: 28, duration: 4, parameters: {}, transform: {} };
+  const moved = setBubbleInterval({ ...sampleDraft(), clips: [clip] }, clip.id, 10, 12, 30);
+  expect(resolveTemplate(moved, previewContext(sampleMedia)).tracks.tail).toMatchObject({ start: 10, end: 14 });
+});
+
+// 场景：8.2 秒的 25% 为 2.05 秒，对应 61.5 帧。二进制小数误差不能让气泡提前一帧出现。
+test("百分比气泡的起止时间落在半帧时均进位", () => {
+  const clip = { id: "offer", sprite_id: "text", fixed_text: "限量", start_mode: "percent" as const,
+    start: 25, duration: 1, parameters: {}, transform: {} };
+  const timeline = resolveTemplate({ tracks: [], clips: [clip] }, { layout: "sequence", clips: [{ duration: 8.2 }], fps: 30 });
+  expect(timeline.tracks.offer).toMatchObject({ start: 62 / 30, end: 92 / 30 });
 });
 
 // 场景：Remotion 和 IMS 转场共用有序列表，支持添加超过两个候选，每个序号仅有一个效果。

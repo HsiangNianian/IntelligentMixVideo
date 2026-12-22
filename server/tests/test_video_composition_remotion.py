@@ -980,6 +980,87 @@ async def test_snapshot_survives_binding_edit(composition_case, template_db):
     assert (await remotion.snapshot(template))["placements"] == []
 
 
+@pytest.mark.anyio
+async def test_fixed_text_uses_snapshot_intervals_and_keeps_ims(composition_case, monkeypatch):
+    """冻结同一资产的独立文案与时间，按实际片长截尾、跳过越界，保留原 IMS 标题、字幕和普通气泡。"""
+    from server.template.schema import Template
+    from server.video_composition.timeline import build_timeline
+    from .conftest import remotion_track
+
+    sprite = asset()
+    monkeypatch.setattr(remotion.sprites, "get", lambda _: sprite)
+    data = case(composition_case)
+    template = deepcopy(composition_case["template"])
+    for index, (mode, start, length) in enumerate([("seconds", 1.5, 2), ("percent", 75, None),
+                                                   ("seconds", 7.5, 3), ("seconds", 8, 1)]):
+        template["tracks"].append(remotion_track(f"bubble-{index}", sprite_id=sprite.sprite_id,
+            start_mode=mode, start=start, duration=length,
+            editor={"remotion": {"fixedText": f"今日特惠 {index}！", "transform": {"x": 40 + index}}}))
+    frozen = Template.model_validate(template)
+    data.update(template=template, remotion=await remotion.snapshot(frozen))
+    frozen.tracks[-4].editor.remotion.fixed_text = "模板后续改动"
+    overlay = remotion.plan(data, 120)
+    assert [(item["start_frame"], item["duration_frames"]) for item in overlay.instances] == [(45, 60), (180, 60), (225, 15)]
+    for index, item in enumerate(overlay.instances):
+        assert item["config"]["layer"] == {"text": f"今日特惠 {index}！", "ranges": [], "color": "#ffffff",
+                                           "frames": item["duration_frames"]}
+        assert item["host"]["transform"]["x"] == 40 + index
+    original, _ = build_timeline(**composition_case)
+    actual, _ = build_timeline(**{**composition_case, "template": template})
+    assert actual["SubtitleTracks"] == original["SubtitleTracks"]
+
+    # 无声无标题也显示固定文案；没有业务文字时仍须预检字效环境。
+    data["request"].update(compositionMode="materials_silent", title="", text=None, audioUrl=None,
+                           processRules={"videoDuration": 8}, materials=[{"fileUrl": "https://media.test/a.jpg", "type": "image"}])
+    data.pop("segmentation")
+    assert remotion.plan(data, 120).instances == overlay.instances
+    monkeypatch.setattr(remotion, "sprite_runtime", lambda: asyncio.sleep(0, result=SimpleNamespace(settings=None)))
+    monkeypatch.setattr(remotion, "environment_problem", lambda _: "bwrap")
+    with pytest.raises(CompositionError) as error:
+        await remotion.require_environment(data)
+    assert error.value.error["code"] == "remotion_render_environment_unavailable"
+
+
+def test_fixed_text_rounds_decimal_half_frames_up(composition_case):
+    """片长 8.2 秒的 25% 为 61.5 帧，按半帧进位从第 62 帧开始显示一秒。"""
+    data = case(composition_case)
+    data["duration_ms"] = 8200
+    data["remotion"]["placements"][0].update(
+        start_mode="percent", start=25, duration=1, editor={"fixed_text": "限量"},
+    )
+    item, = remotion.plan(data, 120).instances
+    assert (item["start_frame"], item["duration_frames"]) == (62, 30)
+
+
+@pytest.mark.parametrize("duration_ms", [8001, 8020])
+def test_fixed_text_through_end_includes_the_last_output_frame(composition_case, duration_ms):
+    """不足整帧的片尾会输出第 240 帧；到片尾和截尾气泡均覆盖它，恰好结束的气泡不延长。"""
+    data = case(composition_case)
+    data["duration_ms"] = duration_ms
+    original = data["remotion"]["placements"][0]
+    intervals = [(1, None), (1, 8), (1, 7), (8, None), (8, 0.019), (duration_ms / 1000, None)]
+    data["remotion"]["placements"] = [
+        {**original, "id": f"fixed-{index}", "start_mode": "seconds", "start": start,
+         "duration": length, "editor": {"fixed_text": f"气泡{index}"}}
+        for index, (start, length) in enumerate(intervals)
+    ]
+    overlay = remotion.plan(data, 120)
+    assert overlay.frames == 241
+    assert [(item["start_frame"], item["duration_frames"]) for item in overlay.instances] == [
+        (30, 211), (30, 211), (30, 210), (240, 1), (240, 1),
+    ]
+
+
+def test_fixed_bilingual_content_does_not_use_translations(composition_case):
+    """四行气泡固定原文及英文同时出现，不注入切片、翻译和关键词。"""
+    data = grouped_bilingual_case(composition_case)
+    placement = data["remotion"]["placements"][0]
+    placement.update(start_mode="seconds", editor={"fixed_text": "新口味\n限时", "fixed_text_en": "New\nLimited"})
+    item, = remotion.plan(data, 120).instances
+    assert (item["config"]["text"], item["config"]["textEn"]) == ("新口味\n限时", "New\nLimited")
+    assert item["config"]["lineStartFrames"] == [0, 0, 0, 0] and item["config"]["keywords"] == []
+
+
 def test_render_exception_chain_does_not_leak_source():
     """隔离编译器的原始源码片段不能通过异常链进入九模块执行日志。"""
     from server.video_composition.execution_log import exception_details
@@ -1032,7 +1113,7 @@ def test_new_category_preserves_style_transform_and_injects_business_copy(compos
 
 
 def test_upstream_fixed_asset_is_bundled_once_without_changing_snapshot(composition_case, monkeypatch):
-    """真实上游契约不含私有标记；标题与多句字幕共用宿主，区间、正文及已存源码不改变。"""
+    """上游固定时长资产供标题、多句字幕和气泡共用宿主，每次按自身区间显示，快照不变。"""
     from .conftest import published_sprite
     sprite = published_sprite()
     sprite.text_prop = "text"
@@ -1041,6 +1122,8 @@ def test_upstream_fixed_asset_is_bundled_once_without_changing_snapshot(composit
     item = data["remotion"]["placements"][0]
     item["sprite_id"] = sprite.sprite_id
     data["remotion"]["placements"].append({**item, "editor": {"business_target": "title"}})
+    data["remotion"]["placements"].append({**item, "id": "bubble", "start_mode": "percent", "start": 50,
+                                           "duration": None, "editor": {"fixed_text": "限时特惠"}})
     before = deepcopy(data)
     bundled = []
     def bundle(value):
@@ -1050,9 +1133,10 @@ def test_upstream_fixed_asset_is_bundled_once_without_changing_snapshot(composit
     monkeypatch.setattr(remotion, "retime_source", bundle)
     result = remotion.plan(data, 120)
     assert bundled == [sprite.sprite_id]
-    assert [(i["start_frame"], i["duration_frames"]) for i in result.instances] == [(30, 60), (120, 60), (30, 60)]
+    assert [(i["start_frame"], i["duration_frames"]) for i in result.instances] == [(30, 60), (120, 60), (30, 60), (120, 120)]
     assert all(i["code"] == "timed source" for i in result.instances)
     assert [i["config"]["text"] for i in result.instances[:2]] == ["甲乙丙丁", "戊己庚辛"]
+    assert result.instances[-1]["config"]["text"] == "限时特惠"
     assert data == before
 
 

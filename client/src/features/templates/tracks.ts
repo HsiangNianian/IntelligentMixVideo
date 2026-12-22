@@ -1,5 +1,6 @@
 /** 对象时间规则、实例编辑与视频应用计算；计算结果不修改模板配置。 */
-import { defaultEditor, englishEditor, textKey, type Draft, type EffectDraft, type Editor, type EffectAsset, type EffectTrack, type PreviewMedia } from "./model";
+import { toFrames } from "@/lib/frame-time";
+import { defaultEditor, englishEditor, textKey, type Draft, type EffectDraft, type Editor, type EffectAsset, type EffectTrack, type PreviewMedia, type RemotionClip } from "./model";
 import { appliedTargets, applyAsset, effectTargets, isTextTarget, targetEffectKeys, type EffectTarget } from "./effects";
 import { previewVideos } from "./media";
 import { compactTransitions, nextTransitionBoundary, setTransitionDuration } from "./transitions";
@@ -15,6 +16,14 @@ export interface ResolvedTrack {
   end: number;
   editor: Editor;
   notice: string;
+}
+
+/** 只为共用气泡时间表单和帧计算构造视图，不创建 IMS 轨道或效果。 */
+export function fixedTextTrack(clip: RemotionClip): EffectTrack {
+  return {
+    id: clip.id, target: "bubble", start_mode: clip.start_mode ?? "seconds", start: clip.start, duration: clip.duration,
+    editor: { ...defaultEditor, title: "", subtitle: "", bubbleText: clip.fixed_text ?? "" },
+  };
 }
 
 /** 保存规则时检查数值和转场限制，允许位置超过当前预览视频。 */
@@ -79,8 +88,8 @@ export function resolveTrack(track: EffectTrack, duration: number, fps = 30): Re
     throw new Error("视频时长或帧率无效");
   const start = track.start_mode === "percent" ? duration * track.start! / 100 : track.start!;
   const end = track.duration === null ? duration : start + track.duration;
-  const first = Math.round(start * fps);
-  const last = Math.min(Math.floor(duration * fps + 1e-8), Math.round(end * fps));
+  const first = toFrames(start, fps);
+  const last = Math.min(Math.floor(duration * fps + 1e-8), toFrames(end, fps));
   const editor = { ...track.editor };
   if (track.enabled === false) return { start: first / fps, end: first / fps, editor, notice: "" };
   if (first >= last) return { start: first / fps, end: first / fps, editor, notice: "当前视频中没有可显示的时间" };
@@ -189,6 +198,12 @@ export function resolveTemplate(draft: Pick<Draft, "tracks"> & Partial<Pick<Draf
     tracks[track.id] = resolved;
     if (resolved.notice) notices.push(`${trackLabel(track, draft.tracks)}：${resolved.notice}`);
   }
+  for (const clip of draft.clips ?? []) {
+    if (clip.fixed_text === undefined) continue;
+    const resolved = resolveTrack(fixedTextTrack(clip), duration, fps);
+    tracks[clip.id] = resolved;
+    if (resolved.notice) notices.push(`AI 气泡字「${clip.fixed_text}」：${resolved.notice}`);
+  }
   return { duration, clips, tracks, transitions, notices };
 }
 
@@ -290,8 +305,34 @@ export function addTrack(draft: Draft, asset: EffectAsset, target: EffectTarget,
   return { draft: { ...draft, tracks: [...draft.tracks, track] }, id: track.id };
 }
 
+/** 右侧裁剪保留精确起点，平移保留固定时长；只有离开片尾才将开放时长改成秒数。 */
+export function setBubbleInterval(draft: Draft, id: string, start: number, end: number, duration: number): Draft {
+  const clip = draft.clips.find((item) => item.id === id && item.fixed_text !== undefined);
+  if (!clip) return draft;
+  const previous = resolveTrack(fixedTextTrack(clip), duration, PREVIEW_FPS);
+  const sameStart = start === previous.start;
+  if (sameStart && end === previous.end) return draft;
+  const percent = clip.start_mode === "percent";
+  const nextStart = sameStart ? clip.start : percent ? Number((start / duration * 100).toFixed(6)) : Number(start.toFixed(3));
+  // 预览起点已对齐到帧，实际模板起点可能在半帧处。裁剪时从保存的起点算到目标帧。
+  const seconds = percent ? duration * nextStart / 100 : nextStart;
+  const moving = !sameStart && end !== previous.end;
+  const keepDuration = clip.duration === null ? end === duration : moving;
+  return setTrackTiming(draft, id, {
+    start_mode: percent ? "percent" : "seconds",
+    start: nextStart,
+    duration: keepDuration ? clip.duration : Number((end - seconds).toFixed(6)),
+  });
+}
+
 /** 参数表单保存规则，不依赖预览视频长度。 */
 export function setTrackTiming(draft: Draft, id: string, timing: Pick<EffectTrack, "start_mode" | "start" | "duration">): Draft {
+  const fixed = draft.clips.find((clip) => clip.id === id && clip.fixed_text !== undefined);
+  if (fixed) {
+    const next = { ...fixed, ...timing };
+    validateTrack(fixedTextTrack(next));
+    return { ...draft, clips: draft.clips.map((clip) => clip === fixed ? next : clip) };
+  }
   const current = draft.tracks.find((track) => track.id === id);
   if (!current) throw new Error("特效轨道不存在");
   if (current.language === "en") throw new Error("英文时间跟随中文对象，请调整中文时间");

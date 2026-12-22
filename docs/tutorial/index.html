@@ -1,11 +1,11 @@
 <!doctype html>
-<!-- Release-maintained prose reviewed against dev 6c931e8. capture.ts captures the figures and build-tutorial.mjs embeds them and validates pagination. -->
+<!-- Release-maintained prose reviewed against dev 8d311e2. capture.ts captures the figures and build-tutorial.mjs embeds them and validates pagination. -->
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="reviewed-commit" content="6c931e8c387b65594b4ba2b4a0700ec2cc825aad">
-<meta name="reviewed-date" content="2026-12-21">
+<meta name="reviewed-commit" content="8d311e2f15ac2c84e7c252cee62b40dd963da268">
+<meta name="reviewed-date" content="2026-12-22">
 <title>IntelligentMixVideo 使用教程</title>
 <link rel="stylesheet" href="print.css">
 </head>
@@ -15,7 +15,7 @@
 <h1>手把手做出你的<br>第一个混剪模板</h1>
 <p class="lead">模板就是一套「视频包装」：标题用什么字效、字幕放在哪、是否显示中英双语、镜头如何转场。做好一次，之后出片时就可以反复套用。</p>
 <p class="lead">从连接客户端开始，完成模板、保存 AI 资产，再到操练场生成一条成片，检查实际效果。</p>
-<p><strong>适用于 v0.9.26</strong><br>请使用配套版本的客户端与服务端。</p>
+<p><strong>适用于 v0.9.27</strong><br>请使用配套版本的客户端与服务端。</p>
 <div class="cards">
 <a class="card" href="#new-template"><strong>我要做模板</strong>花字、字体、关键词、时间和转场，从第 3 章开始。</a>
 <a class="card" href="#bilingual-title"><strong>我要做海外视频</strong>先看 3.6 中英双语，再看 6.5 双语 AI 字效。</a>
@@ -23,7 +23,7 @@
 <a class="card" href="#faq"><strong>我遇到了问题</strong>连接、保存、预览与合成问题，见第 8 章。</a>
 </div>
 <div class="note">第一次做模板，先用内置视频调好标题和字幕。保存后到操练场选一个样本，检查成片里的字幕、转场和画面布局。</div>
-<p class="source">内容核对　2026-12-21 · dev 6c931e8<br>文档构建　{{BUILD_COMMIT}}</p>
+<p class="source">内容核对　2026-12-22 · dev 8d311e2<br>文档构建　{{BUILD_COMMIT}}</p>
 </section>
 
 <section class="page" id="contents">
@@ -100,7 +100,7 @@
 <li><strong>时间轴</strong>：显示文字、效果、转场与视频的出现区间；拖动游标跳到相应时刻。</li>
 <li>右栏的<strong>画面对象</strong>列出标题、字幕和已添加的效果，点选对象后在下方调整参数。切到「画面布局」可设置素材与数字人同屏。</li>
 </ol>
-<p>区域之间的分隔条可以拖动。修改文字、参数或预览视频后，播放会回到开头并暂停，便于重新检查。</p>
+<p>拖动分隔条可调整区域大小。替换预览视频后会回到开头并暂停。单独编辑 AI 气泡字时保留播放位置。选中气泡时，如果播放头不在其显示时段内，预览会跳到该时段中间。</p>
 </section>
 
 <section class="page" id="rename">
@@ -213,6 +213,8 @@
 <li>非法输入会提示，修改正确后再保存。对象超过视频结尾的部分不会显示。</li>
 <li>绑定文字的 AI 字效跟随作用对象的显示时间；转场在镜头连接位置应用。</li>
 </ul>
+<p>只有 <a href="#asset-catalog">AI 气泡字</a>可以直接拖动时间条。拖动中间移动整段，拉动两端调整起止时间。例如起点填 1.5 秒、持续时间填 4 秒，气泡就会在第 5.5 秒消失。</p>
+<p>同一字效可重复添加，每个气泡的文字、位置和时段独立。选中已绑定的字效，点「转为气泡字」，可保留当前文字、样式和位置，原标题或字幕恢复普通显示。</p>
 </section>
 
 <section class="page" id="transitions">
@@ -402,15 +404,15 @@
 <table class="compact">
 <thead><tr><th>分类</th><th>作用</th></tr></thead>
 <tbody>
-<tr><td>标题字效 / 字幕字效</td><td>按用途找字效，实际显示的文字取自选中的标题或字幕</td></tr>
+<tr><td>标题字效 / 字幕字效</td><td>可以绑定标题或字幕，也可以用固定文案添加气泡字</td></tr>
 <tr><td>双语字效</td><td>一个资产同时排版中文和英文，绑定方法见下一页</td></tr>
 <tr><td>滤镜</td><td>整画面的调色蒙层等叠加效果</td></tr>
 <tr><td>转场特效</td><td>加入镜头转场的统一候选列表</td></tr>
 <tr><td>视频特效</td><td>画面叠加动效，与 IMS 画面特效共用一个名额</td></tr>
 </tbody>
 </table>
-<p>先在右栏选中要修改的标题或字幕，再点左侧「AI 资产」①，选分类 ②，点卡片中央 ③ 添加。回到右栏对应的画面对象调整位置、排版或时间，然后保存模板。</p>
-<p>把鼠标移到卡片右上角可管理资产。普通字效可在重命名时调整标题或字幕分类，已有模板的绑定会保留。双语分类取决于资产本身。</p>
+<p>先选标题或字幕，点「AI 资产」①，选分类 ②，点卡片中央 ③ 绑定字效。右上角可管理资产，普通字效改分类后保留已有绑定。</p>
+<p>要单独显示一句话，把播放头移到目标时刻，点卡片下的「加为气泡字」。在右栏改「固定文字」，双语字效需逐行填写中英文。<a href="#timing">调整时段</a>后保存，合成时保留这些文字。</p>
 </section>
 
 <section class="page" id="bilingual-assets">

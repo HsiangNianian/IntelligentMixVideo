@@ -4,6 +4,7 @@ import { defaultAvatarEffects } from "./avatarEffects";
 import { AvatarCircleControls, AvatarEffectsEditor, AvatarMaskCard, AvatarPreviewControls } from "./AvatarEffectsEditor";
 import { defaultAvatarPreview } from "./avatarPreview";
 import { useTemplatePreviewModel } from "./useTemplatePreviewModel";
+import { spriteTransformAt } from "./timeline";
 import { useTemplateHistory } from "./useTemplateHistory";
 import { useUpdateBlocker } from "@/lib/update-guard";
 import { apiBase } from "@/lib/api-base";
@@ -23,7 +24,7 @@ import { readCatalog } from "./sdk";
 import { activeDraft, boundText, newDraft, toDraft, type CoverInfo, type Draft, type EffectAsset, type Template, type TextRole, type PreviewMedia } from "./model";
 import { AppliedEffects, EffectAssets } from "./EffectAssets";
 import { isTextTarget } from "./effects";
-import { addTrack, removeTrack, setBilingual, setTrackTiming, trackDraft, updateTrack } from "./tracks";
+import { PREVIEW_FPS, addTrack, removeTrack, setBubbleInterval, setBilingual, setTrackTiming, trackDraft, updateTrack } from "./tracks";
 import { coverSource, defaultPreviewUrls, readPreviewVideos } from "./media";
 import { setTransitionDuration, transitionItems } from "./transitions";
 import { TemplateInspector, TransitionInspector, type InspectorTab } from "./TemplateInspector";
@@ -33,7 +34,7 @@ import { FrameMaskCard, FrameMaskPanel } from "./FrameMaskPanel";
 import { FRAME_MASK_OBJECT_ID, newFrameMask } from "./frameMask";
 import { SpriteCatalog, SpriteClips } from "./SpritePanels";
 import { SpriteClipInspector } from "./SpriteClipInspector";
-import { addClip, bindClip, clipSlot, moveClip, removeClip, setClipParameter, setClipTransform, timeClips } from "./clips";
+import { addClip, asBubble, bindClip, clipSlot, moveClip, removeClip, setClipParameter, setClipTransform, timeClips } from "./clips";
 import { useSpriteCatalog } from "./useSpriteCatalog";
 import type { TemplateSelection } from "./TemplateHome";
 import "./template-workspace.css";
@@ -105,6 +106,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
   const [draft, setDraft] = useState<Draft | null>(null);
   const [editing, setEditing] = useState<{ field: "name" | "description"; value: string } | null>(null);
   const [media, setMedia] = useState<PreviewMedia>();
+  const playhead = useRef<() => number>(null);
   const [mediaChanged, setMediaChanged] = useState(false);
   // 同一模板只保留最新的取帧任务。切换模板后，上一张封面可继续发布。
   const coverJobs = useRef(new Map<string, AbortController>());
@@ -169,7 +171,8 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
   // IMS 对象与 Remotion 片段共用一个选中状态，右栏只显示其中一种设置。
   // 文字被 Remotion 字效接管后，选中该文字对象就是选中字效：右栏、时间轴与预览都以字效为准，IMS 面板不再混用。
   const effectiveTarget = draft?.clips.find((clip) => boundText(draft.tracks, clip)?.id === target)?.id ?? target;
-  const selectedClip = draft?.clips.find((clip) => clip.id === effectiveTarget && clip.transition_boundary !== undefined) ?? timedClips?.find((clip) => clip.id === effectiveTarget);
+  // 面板编辑原始规则，避免百分比起点或到片尾被本次预览的秒数替代。
+  const selectedClip = draft?.clips.find((clip) => clip.id === effectiveTarget && (clip.transition_boundary !== undefined || clip.fixed_text !== undefined)) ?? timedClips?.find((clip) => clip.id === effectiveTarget);
   const clipText = selectedClip && draft ? boundText(draft.tracks, selectedClip) : undefined;
   const selectedText = clipText ?? selectedTrack;
   const bilingualTarget = selectedText?.target === "title" || selectedText?.target === "subtitle" ? selectedText.target : undefined;
@@ -338,6 +341,22 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
       if (addingAsset) setAssetError(message);
       else setError(message);
     }
+  }
+
+  /** 气泡的固定文案属于这次摆放，标题和字幕的预览文案仍由对应语言的文字对象持有。 */
+  function editClipText(value: string, translated = false) {
+    if (!draft || !selectedClip) return;
+    editTrack(() => {
+      if (selectedClip.fixed_text !== undefined) {
+        const key = translated ? "fixed_text_en" : "fixed_text";
+        return { ...draft, clips: draft.clips.map((clip) => clip.id === selectedClip.id ? { ...clip, [key]: value } : clip) };
+      }
+      const text = translated ? english : clipText;
+      if (!text || (text.target !== "title" && text.target !== "subtitle")) throw new Error("请先选择对应的文字对象");
+      const edit = trackDraft(draft, text);
+      return updateTrack(draft, text.id, { ...edit, editor: { ...edit.editor, [text.target]: value,
+        ...(text.target === "title" ? { titleKeyword: "" } : {}) } });
+    });
   }
 
   /** 移除按钮与快捷键只删除本次摆放。绑定字效优先使用片段 ID，保留标题和字幕本身。 */
@@ -611,8 +630,12 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                   if (isTextTarget(added.target)) { setTextTarget(added.target); lastTextTrack.current = added.id; }
                   return result.draft;
                 }, true)} /></div>
-                <div hidden={assetSource !== "ai"}><SpriteCatalog catalog={spriteCatalog} placed={new Set(draft.clips.map((clip) => clip.sprite_id))} onAdd={(asset) => editTrack(() => {
-                  const next = addClip(draft, asset, spriteCatalog.assets ?? [], textTarget, draft.tracks.find((track) => track.id === lastTextTrack.current)?.language);
+                <div hidden={assetSource !== "ai"}><SpriteCatalog catalog={spriteCatalog} placed={new Set(draft.clips.map((clip) => clip.sprite_id))} onAdd={(asset, role) => editTrack(() => {
+                  // 取播放头所在帧，结束位置落到最后一帧，避免插入到片外或跳回开头。
+                  const frame = Math.floor((playhead.current?.() ?? 0) * PREVIEW_FPS + 1e-8);
+                  const start = Math.max(0, Math.min(frame, Math.round(previewLength * PREVIEW_FPS) - 1)) / PREVIEW_FPS;
+                  const next = addClip(draft, asset, spriteCatalog.assets ?? [], role ?? textTarget,
+                    draft.tracks.find((track) => track.id === lastTextTrack.current)?.language, Number(start.toFixed(3)));
                   setTarget(next.clips.at(-1)!.id);
                   return next;
                 }, true)} /></div>
@@ -625,7 +648,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                 }} /></div>
               </aside>}
               canvas={(timelineHost) => <main className="template-workspace-canvas h-full min-w-0">
-                <TemplatePreview timelineHost={timelineHost} draft={previewDraft!} media={media} avatarSource={avatarPreview.source} previewCenter={avatarPreview} resolved={preview.timeline} mediaError={mediaError || preview.error} onRetryMedia={() => setMediaAttempt((value) => value + 1)} onMediaChange={(next) => {
+                <TemplatePreview timelineHost={timelineHost} playheadRef={playhead} draft={previewDraft!} media={media} avatarSource={avatarPreview.source} previewCenter={avatarPreview} resolved={preview.timeline} mediaError={mediaError || preview.error} onRetryMedia={() => setMediaAttempt((value) => value + 1)} onMediaChange={(next) => {
                   if (media?.every((item, i) => item.url === next[i].url)) {
                     // 来源缺失时，用户在弹窗确认当前三个视频后也应能重新保存来源。
                     if (current?.cover?.source === "unavailable") setMediaChanged(true);
@@ -633,7 +656,8 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                   }
                   setMediaChanged(true); setMedia(next); setMediaError("");
                   if (draft.avatar_preview) editTrack(() => ({ ...draft, avatar_preview: { ...avatarPreview, x: 50, y: 50 } }));
-                }} videoInputKey={current?.template_id ?? draft.name} onCatalog={setCatalog} selectedId={effectiveTarget} selectionTargets={previewSelection?.targets} onSelect={(id) => { selectTarget(previewSelection?.targets.get(id) ?? id); }} sprites={spriteClips} onSpriteMove={(id, x, y) => editTrack(() => setClipTransform(draft, previewSelection?.targets.get(id) ?? id, { x, y }))}
+                }} onBubbleTiming={(id, start, end) => editTrack(() => setBubbleInterval(draft, id, start, end, previewLength))}
+                videoInputKey={current?.template_id ?? draft.name} onCatalog={setCatalog} selectedId={effectiveTarget} selectionTargets={previewSelection?.targets} onSelect={(id) => { selectTarget(previewSelection?.targets.get(id) ?? id); }} sprites={spriteClips} onSpriteMove={(id, x, y) => editTrack(() => setClipTransform(draft, previewSelection?.targets.get(id) ?? id, { x, y }))}
                 />
               </main>}
               inspector={<aside className="template-workspace-inspector relative h-full min-w-0 overflow-y-auto">
@@ -649,21 +673,18 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                 {target === "avatar-mask" && draft.avatar_effects?.openingEnabled && <AvatarEffectsEditor value={draft.avatar_effects} onChange={(avatar_effects) => editTrack(() => ({ ...draft, avatar_effects }))} onClose={() => setTarget(null)}
                   onRemove={() => removeObject("avatar-mask")}>{avatarPreviewControls}</AvatarEffectsEditor>}
                 {selectedClip && <SpriteClipInspector key={selectedClip.id} clip={selectedClip} tab={spriteTab} onTabChange={setSpriteTab} asset={spriteCatalog.assets?.find((item) => item.id === selectedClip.sprite_id)} duration={preview.timeline?.duration}
-                  appearanceControls={bilingualControls} textTrack={clipText} textTracks={visibleDraft!.tracks} textResolved={clipText && preview.timeline?.tracks[clipText.id]} onOpenRemotion={onOpenRemotion}
-                  onSample={(value) => clipText && editTrack(() => {
-                    const role = clipText.target as "title" | "subtitle";
-                    const edit = trackDraft(draft, clipText);
-                    return updateTrack(draft, clipText.id, { ...edit, editor: { ...edit.editor, [role]: value, ...(role === "title" ? { titleKeyword: "" } : {}) } });
+                  appearanceControls={bilingualControls} textTrack={clipText} textTracks={visibleDraft!.tracks} textResolved={preview.timeline?.tracks[clipText?.id ?? selectedClip.id]} onOpenRemotion={onOpenRemotion}
+                  onSample={editClipText}
+                  onConvert={(asset) => editTrack(() => {
+                    // 从文字对象进入时选中的是原文字 ID。解除绑定后继续编辑同一个字效。
+                    setTarget(selectedClip.id);
+                    setSpriteTab("appearance");
+                    const visible = spriteClips.find((clip) => clip.id === selectedClip.id);
+                    const transform = visible ? spriteTransformAt(visible, playhead.current?.() ?? 0) : selectedClip.transform;
+                    return { ...draft, clips: draft.clips.map((clip) => clip.id === selectedClip.id ? asBubble({ ...clip, transform }, asset, draft.tracks) : clip) };
                   })}
-                  onEnglishSample={(value) => clipText && editTrack(() => {
-                    // 双语字效下栏的英文示例写进同一用途的英文文字对象，合成时同样由切片译文替换。
-                    const role = clipText.target as "title" | "subtitle";
-                    const english = draft.tracks.find((track) => track.target === role && track.language === "en");
-                    if (!english) throw new Error("还没有英文文字对象，请先开启中英双语");
-                    const edit = trackDraft(draft, english);
-                    return updateTrack(draft, english.id, { ...edit, editor: { ...edit.editor, [role]: value, ...(role === "title" ? { titleKeyword: "" } : {}) } });
-                  })}
-                  onTextTiming={(timing) => clipText && editTrack(() => setTrackTiming(draft, clipText.id, timing))}
+                  onEnglishSample={(value) => editClipText(value, true)}
+                  onTextTiming={(timing) => editTrack(() => setTrackTiming(draft, clipText?.id ?? selectedClip.id, timing))}
                   onParameter={(key, value) => editTrack(() => setClipParameter(draft, selectedClip.id, key, value))}
                   onTransform={(patch) => editTrack(() => setClipTransform(draft, selectedClip.id, patch))}
                   onStart={(start) => editTrack(() => moveClip(draft, selectedClip.id, start))}

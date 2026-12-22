@@ -669,8 +669,12 @@ test("IMS 还在加载时前端时钟驱动播放、定位与 AI 资产", async 
   expect(screen.getByRole("button", { name: "播放" })).toBeTruthy();
   expect(screen.getAllByText("12.0 / 30.0 秒").length).toBeGreaterThan(0);
 
-  // 修改模板后回到开头。
-  view.rerender(<TemplatePreview {...props({ ...draft })} sprites={[sprite]} />);
+  // 独立气泡不影响底层画面。修改标题时才重载底层时间线并回到开头。
+  const bubble = { id: "offer", sprite_id: "title", fixed_text: "今日限量", start: 12, duration: 3, parameters: {}, transform: {} };
+  view.rerender(<TemplatePreview {...props({ ...draft, clips: [bubble] })} sprites={[sprite]} />);
+  expect(screen.getByLabelText<HTMLInputElement>("预览进度").value).toBe("12");
+  const tracks = draft.tracks.map(track => track.target === "title" ? { ...track, editor: { ...track.editor, title: "新标题" } } : track);
+  view.rerender(<TemplatePreview {...props({ ...draft, clips: [bubble], tracks })} sprites={[sprite]} />);
   expect(screen.getAllByText("0.0 / 30.0 秒").length).toBeGreaterThan(0);
   expect(player.play).not.toHaveBeenCalled();
 });
