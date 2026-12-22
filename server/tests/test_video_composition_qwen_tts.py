@@ -133,6 +133,13 @@ def test_qwen_tts_validation_ssrf_and_missing_credentials(monkeypatch):
     assert client.post("/api/v1/video-compositions/tts", json={"shots": [{"text": "正常文案", "durationSeconds": 1.25}]}).status_code == 422
     assert client.post("/api/v1/video-compositions/tts", json={"shots": [{"text": "正常文案", "durationSeconds": 1.0}], "voice": "UnknownVoice"}).status_code == 422
 
+    # 缺少 FFmpeg -> 503。
+    monkeypatch.setattr(qwen_tts.shutil, "which", lambda name: None)
+    assert client.post("/api/v1/video-compositions/tts", json={"shots": [{"text": "测试", "durationSeconds": 1.0}]}).status_code == 503
+
+    # 模拟 FFmpeg 就绪以隔离校验密钥、SSRF 阻断与上游权限失败，避免在无 FFmpeg 的 CI 环境误触 503。
+    monkeypatch.setattr(qwen_tts.shutil, "which", lambda name: f"/usr/bin/{name}")
+
     # 缺少百炼密钥 -> 503。
     monkeypatch.setattr(qwen_tts, "ASRSettings", lambda: SimpleNamespace(dashscope_api_key=SecretStr("")))
     assert client.post("/api/v1/video-compositions/tts", json={"shots": [{"text": "测试", "durationSeconds": 1.0}]}).status_code == 503
