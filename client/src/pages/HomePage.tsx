@@ -4,7 +4,7 @@ import { recovery, restored } from "@/features/updates/recovery";
 import { UpdateLifecycle } from "@/features/updates/ClientUpdate";
 import { Tooltip } from "radix-ui";
 import { TitleBar } from "@/components/studio/TitleBar";
-import { Rail, type Page } from "@/components/studio/Rail";
+import { Rail, isClientOverlayEnabled, type Page } from "@/components/studio/Rail";
 import { SettingsDialog } from "@/features/settings/SettingsDialog";
 import { TemplateWorkspace, type EditingState } from "@/features/templates/TemplateWorkspace";
 import { TemplateHome, type TemplateSelection } from "@/features/templates/TemplateHome";
@@ -21,8 +21,8 @@ const ClientOverlayWorkspace = lazy(() =>
 );
 
 /** 保留主页列表和工作区草稿，模板成功保存后才更新列表版本。 */
-export default function HomePage({ logoHidden = false }: { logoHidden?: boolean }) {
-  const [page, setPage] = useState<Page>(() => restored.workspace === "library" ? "editor" : restored.workspace === "remotion" ? "effects" : restored.workspace === "fonts" ? "fonts" : restored.workspace === "playground" ? "playground" : restored.workspace === "overlay" ? "overlay" : "home");
+export default function HomePage({ logoHidden = false, showOverlay = isClientOverlayEnabled() }: { logoHidden?: boolean; showOverlay?: boolean }) {
+  const [page, setPage] = useState<Page>(() => restored.workspace === "library" ? "editor" : restored.workspace === "remotion" ? "effects" : restored.workspace === "fonts" ? "fonts" : restored.workspace === "playground" ? "playground" : restored.workspace === "overlay" && showOverlay ? "overlay" : "home");
   const [opened, setOpened] = useState({ home: page === "home", editor: !!restored.template || restored.workspace === "library", effects: !!restored.remotionWork || restored.workspace === "remotion" });
   const [selection, setSelection] = useState<TemplateSelection | null>(restored.template ?? null);
   const [deletedTemplate, setDeletedTemplate] = useState<TemplateSelection | null>(null);
@@ -31,10 +31,11 @@ export default function HomePage({ logoHidden = false }: { logoHidden?: boolean 
   const [review, setReview] = useState<{ panel?: string }>();
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [playgroundOpened, setPlaygroundOpened] = useState(restored.workspace === "playground");
-  const [overlayOpened, setOverlayOpened] = useState(restored.workspace === "overlay");
+  const [overlayOpened, setOverlayOpened] = useState(showOverlay && restored.workspace === "overlay");
   // 沿用已发布更新快照的工作区标识，重启后恢复模板与会话位置。
   useEffect(() => { recovery.workspace = page === "editor" ? "library" : page === "effects" ? "remotion" : page; }, [page]);
   function navigate(next: Page) {
+    if (next === "overlay" && !showOverlay) return;
     if (next === "home" || next === "editor" || next === "effects") setOpened((value) => ({ ...value, [next]: true }));
     if (next === "playground") setPlaygroundOpened(true);
     if (next === "overlay") setOverlayOpened(true);
@@ -44,7 +45,7 @@ export default function HomePage({ logoHidden = false }: { logoHidden?: boolean 
     <div className="flex h-dvh flex-col overflow-hidden bg-canvas text-fg">
       <TitleBar logoHidden={logoHidden} title={page === "editor" ? editing?.name : undefined} onHome={() => navigate("home")} onSettings={() => setSettingsOpen(true)} />
       <div className="flex min-h-0 flex-1">
-        {page === "home" && <Rail onNavigate={navigate} editing={editing?.name ?? null} dirty={editing?.dirty ?? false} version={APP_VERSION} />}
+        {page === "home" && <Rail onNavigate={navigate} editing={editing?.name ?? null} dirty={editing?.dirty ?? false} version={APP_VERSION} showOverlay={showOverlay} />}
         <main className="min-w-0 flex-1 overflow-auto">
           <div hidden={page !== "home"} className="h-full">{opened.home && <TemplateHome active={page === "home" && !settingsOpen} revision={templateRevision} onDelete={setDeletedTemplate} editing={editing} onOpenSettings={() => setSettingsOpen(true)} onSelect={(next) => { setSelection(next); navigate("editor"); }} onOpenRemotion={() => navigate("effects")} />}</div>
           <div data-update-workspace="editor" hidden={page !== "editor"} className="h-full">{opened.editor && <TemplateWorkspace selection={selection} deletedTemplate={deletedTemplate} onHome={() => navigate("home")} onOpenRemotion={() => navigate("effects")} onEditingState={setEditing} onSaved={() => setTemplateRevision((value) => value + 1)} active={page === "editor" && !settingsOpen} />}</div>

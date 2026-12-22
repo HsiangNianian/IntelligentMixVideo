@@ -22,6 +22,7 @@ import {
 import { loadOverlayState, saveOverlayState } from "@/features/client_overlay/overlayState";
 import { ClientOverlayWorkspace, mergeTaskStatus } from "@/features/client_overlay/ClientOverlayWorkspace";
 import { createComposition } from "@/features/video_composition/api";
+import { isClientOverlayEnabled } from "@/components/studio/Rail";
 import HomePage from "@/pages/HomePage";
 import { fetchMock } from "./setup";
 import { jsonListResponse, savedTemplate } from "./fixtures";
@@ -114,14 +115,24 @@ test("createComposition 携带 overlayUrl 提交至指定服务端地址", async
   expect(JSON.parse(calls[0].body)).toEqual(payload);
 });
 
-// 场景：主导航点击「端侧叠加」后进入端侧透明叠加工作区并展示 3 Mbps 默认码率选项。
-test("主导航切换至端侧叠加工作区", async () => {
+// 场景：仅 Debug 模式（IMV_DEBUG=true）显示「端侧叠加」入口，普通桌面端与移动端正式版均隐藏。
+test("端侧叠加入口仅在 Debug 模式显示，非 Debug 模式隐藏", async () => {
+  expect(isClientOverlayEnabled(undefined)).toBe(false);
+  expect(isClientOverlayEnabled("")).toBe(false);
+  expect(isClientOverlayEnabled("false")).toBe(false);
+  expect(isClientOverlayEnabled("1")).toBe(false);
+  expect(isClientOverlayEnabled("true")).toBe(true);
+
   fetchMock.mockImplementation((async (url) => {
     if (String(url).endsWith("/template")) return jsonListResponse([savedTemplate()]);
     return Response.json({});
   }) as typeof fetch);
 
-  render(<HomePage />);
+  const { unmount } = render(<HomePage showOverlay={false} />);
+  expect(screen.queryByRole("button", { name: "端侧叠加" })).toBeNull();
+  unmount();
+
+  render(<HomePage showOverlay={true} />);
   fireEvent.click(screen.getByRole("button", { name: "端侧叠加" }));
   await waitFor(() => expect(screen.getByText("端侧透明叠加与云端协同合成")).toBeTruthy());
   expect(screen.getByRole("button", { name: "3 Mbps (推荐·高清描边)" })).toBeTruthy();
