@@ -129,7 +129,7 @@ MySQL 单独列保存唯一名称、ID 和时间，JSON 保存完整编辑配置
 
 统一入口先按原始文案字段确定内部模式：非空 `text` 为 standard（必须有 `videoUrl` 和 `audioUrl`）；无非空 `text`、有顶层 `audioUrl` 为 materials_voice（`copy` 提供字幕，可省略）；无配音且无文案为 materials_silent。文案缺省、null、空串或纯空白均视为空；`text` 与 `copy` 同时非空，或有非空文案却没有配音，均返回 422。`videoUrl` 和背景音乐不参与分流。请求不用传 `compositionMode`，服务端将已判定模式保存在 `video_compositions.data.request.compositionMode`，后续读取保存值；旧任务没有模式字段时仍按原 URL 规则恢复。standard 仅在 `materials` 为非空数组时匹配素材。两个纯素材模式要求非空素材数组，严格按顺序拼接且不调用匹配。视频使用 FFprobe 获取实际视频流时长，图片每张 3 秒，超长裁尾、不足异步失败。判定模式后才把 `copy` 合并为内部 `text`；有语音默认以 ASR 配音总长合成；普通 standard 任务在组装前再取数字人画面轨与配音时长的较小值，有文案才切片生成字幕。无语音以 `processRules.videoDuration`（有限正数秒，可为小数，不接受布尔值或数字字符串）合成，始终无字幕，`title` 使用模板标题样式、动画与时间区间。纯素材缺少文字对象时回退内置默认样式，正文仍取请求，不保存回模板。素材原声静音，背景音乐仍可选。无语音不依赖 ASR／匹配配置，有非空标题时需要切片模型配置并仅提取标题关键词；普通 standard 任务及纯素材含视频时 PATH 需有 `ffprobe`；探测白名单包含 HTTP 代理所需的 `httpproxy`，失败的退出码与脱敏诊断写入 `timeline.json`。字段矩阵和完整请求示例见 [视频合成 API 文档](src/server/video_composition/api.md#三种模式)。
 
-在 `standard` 模式中，省略 `materials` 或传 `[]` 都按纯数字人口播合成，跳过素材匹配。服务端按 `audioUrl` 的 ASR 原始总时长与数字人画面轨时长的较小值合成，字幕继续按文案切片和模板时间规则显示。需要匹配时请传入至少一条候选素材。传 `null` 返回 422。已有任务继续按已保存的请求和阶段恢复。
+在 `standard` 模式中，省略 `materials` 或传 `[]` 都按纯数字人口播合成，跳过素材匹配。服务端按 `audioUrl` 的 ASR 原始总时长与数字人画面轨时长的较小值合成，字幕继续按文案切片和模板时间规则显示。需要匹配时请传入至少一条候选素材。传 `null` 返回 422。升级期间请将新请求发往新版服务。新版受理时仅在执行快照中省略空列表，兼容按字段存在性判断匹配的旧进程。已有任务继续按已保存的请求和阶段恢复。
 
 实际提交素材匹配前，用 FFprobe 的 `format.duration` 探测 `audioUrl` 文件总时长，作为秒制浮点数 `audio_duration` 发送，不主动舍入小数；它只补充匹配请求，不替换 ASR 时长、字幕或成片时钟。探测沿用 `COMPOSITION_HTTP_TIMEOUT_SECONDS`，读取失败、超时或时长无效时省略字段并继续匹配，`matching.json` 的 `output` 保存 `audio_duration_omitted` 事件，含未传标记、原因及脱敏异常详情。请求体随任务保存，匹配恢复不重新探测或提交；跳过匹配的模式不做这次探测。
 

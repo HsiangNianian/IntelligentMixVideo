@@ -15,7 +15,7 @@
 | GET | `/api/v1/video-compositions/{taskId}/logs?module=...` | 按模块读取本机任务日志或全部错误详情 |
 | POST | `/api/v1/video-compositions/{taskId}/segment-match-callback?token=...` | 素材库向 IMV 回传匹配结果 |
 
-当前模块没有任务列表、取消、删除、重新执行失败任务或重新发送最终通知接口。普通创建接口没有调用方幂等键，重复 POST 会创建新的任务；响应丢失时不要盲目重复提交。操练场支持下述可选 `requestId`，用于找回已受理的同一次提交。
+当前模块没有任务列表、取消、删除、重新执行失败任务或重新发送最终通知接口。普通合成、分段混剪和操练场均支持可选的 `requestId`。响应丢失时可用同一 ID 和相同请求体找回原任务，未提供 ID 时重复 POST 会创建新任务。
 
 创建任务后保存返回的任务 ID，接收最终通知或查询任务取得视频地址。普通入口根据原始 `text`／`copy` 和顶层 `audioUrl` 判断模式，分段入口固定为 `segmented`。两者共用模板、IMS、ZOS、查询和通知。`compositionMode` 是内部字段，调用方不能覆盖。
 
@@ -174,7 +174,7 @@ URL 不接受 Markdown 链接、空白、用户名密码或 `#fragment`，允许
 
 以下名称仅在接口内部使用，无需传入。通过上述文案互斥及配音校验后，非空 `text` 为 `standard`；没有非空 `text`、有顶层 `audioUrl` 为 `materials_voice`（`copy` 可省略）；没有顶层配音及非空文案为 `materials_silent`。`videoUrl` 和 `packRules.backgroundMusic.audioUrl` 不参与判断，地址缺省或 null 均视为没有。
 
-- `standard`：仍需非空文案、数字人视频和配音。省略 `materials` 或传 `[]` 时跳过匹配，全程使用数字人画面。仅非空数组启用素材匹配。保存请求时保留 `materials` 缺省状态，旧任务依据已保存字段恢复，不重新解释原始日志。
+- `standard`：仍需非空文案、数字人视频和配音。省略 `materials` 或传 `[]` 时跳过匹配，全程使用数字人画面。仅非空数组启用素材匹配。新版受理时在执行快照中统一省略空列表，旧进程领取后也会跳过匹配。幂等校验仍使用原始 JSON，同一 `requestId` 在省略字段与传 `[]` 之间切换会返回 409。
 - `materials_voice`：ASR 获取配音原始总时长（含静音）；有文案才进行字幕切片，没有文案不生成字幕。按素材顺序铺满完整配音，字幕间隙不影响画面，不调用素材匹配。
 - `materials_silent`：以 `processRules.videoDuration` 为总长，跳过 ASR、正文切片和匹配，有非空标题时只调用一次模型提取标题关键词；始终不生成字幕，新请求不得附带非空 `text/copy`。请求 `title` 使用模板标题样式与时间区间，保留原文换行、标点和模板花字及动画，按返回的 `title_keyword` 应用模板关键词样式。标题为空就不显示，也不调用提词模型。
 

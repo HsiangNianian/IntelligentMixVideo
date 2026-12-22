@@ -166,7 +166,10 @@ class Runtime:
             self.client_configs[task_id] = config
         try:
             saved_request = request.model_dump(mode="json", by_alias=True)
-            if "materials" not in request.model_fields_set:
+            # 旧进程按字段是否存在决定匹配。普通口播只在执行快照里省略空列表，保留原始 JSON 供幂等比对。
+            if "materials" not in request.model_fields_set or (
+                prepared is None and request.composition_mode == "standard" and not request.materials
+            ):
                 saved_request.pop("materials")
             record = await self.sync(store.create, saved_request, output, callback_base_url, raw_request,
                                      task_id=task_id,
