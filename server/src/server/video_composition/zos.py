@@ -83,10 +83,10 @@ def upload_public(files: list[tuple[Path, str, str]], settings: ZosSettings, tim
 
 
 def _is_not_found(exc: ClientError) -> bool:
-    """判断 S3/ZOS `head_object` 异常是否为对象不存在（404 / NoSuchKey / NotFound）。"""
+    """判断 S3/ZOS `head_object` 异常是否为对象不存在（含无 ListBucket 权限时返回的 403）。"""
     status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
     code = str(exc.response.get("Error", {}).get("Code", ""))
-    return status == 404 or code in {"404", "NoSuchKey", "NotFound"}
+    return status in (403, 404) or code in {"403", "404", "NoSuchKey", "NotFound", "AccessDenied"}
 
 
 def upload_public_if_absent(

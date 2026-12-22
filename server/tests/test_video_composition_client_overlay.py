@@ -525,15 +525,23 @@ def test_zos_upload_public_if_absent_head_object_dedup_and_repair(tmp_path, monk
 
     monkeypatch.setattr(zos, "upload_public", fake_upload_public)
 
-    # 场景 A：head_object 报 404 -> 执行上传。
+    # 场景 A：head_object 报 404 或无 ListBucket 权限时的 403 -> 均视为未命中并执行上传。
     def not_found(bucket, key):
         raise ClientError({"Error": {"Code": "404"}, "ResponseMetadata": {"HTTPStatusCode": 404}}, "HeadObject")
+
+    def forbidden_missing(bucket, key):
+        raise ClientError({"Error": {"Code": "403"}, "ResponseMetadata": {"HTTPStatusCode": 403}}, "HeadObject")
 
     monkeypatch.setattr(zos, "storage_client", lambda cfg, timeout: FakeStorage(not_found))
     url, reused = zos.upload_public_if_absent(sample, "imv/video_composition/overlays/aa/hash.webm", "video/webm", settings, 10)
     assert url == "https://oss.example.com/imv/video_composition/overlays/aa/hash.webm"
     assert reused is False
     assert len(upload_calls) == 1
+
+    monkeypatch.setattr(zos, "storage_client", lambda cfg, timeout: FakeStorage(forbidden_missing))
+    url_403, reused_403 = zos.upload_public_if_absent(sample, "imv/video_composition/overlays/aa/hash.webm", "video/webm", settings, 10)
+    assert url_403 == url and reused_403 is False
+    assert len(upload_calls) == 2
 
     # 场景 B：head_object 命中且 ContentLength 匹配 + 匿名 Range 读取返回 206 -> 跳过上传。
     real_client = httpx.Client
@@ -548,11 +556,11 @@ def test_zos_upload_public_if_absent_head_object_dedup_and_repair(tmp_path, monk
     url2, reused2 = zos.upload_public_if_absent(sample, "imv/video_composition/overlays/aa/hash.webm", "video/webm", settings, 10)
     assert url2 == url
     assert reused2 is True
-    assert len(upload_calls) == 1
+    assert len(upload_calls) == 2
 
     # 场景 C：head_object 大小不匹配 -> 自动重新上传覆盖修复。
     monkeypatch.setattr(zos, "storage_client", lambda cfg, timeout: FakeStorage(lambda b, k: {"ContentLength": 3}))
     url3, reused3 = zos.upload_public_if_absent(sample, "imv/video_composition/overlays/aa/hash.webm", "video/webm", settings, 10)
     assert url3 == url
     assert reused3 is False
-    assert len(upload_calls) == 2
+    assert len(upload_calls) == 3
