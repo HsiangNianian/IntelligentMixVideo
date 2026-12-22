@@ -220,10 +220,15 @@ class EffectTools:
         problems += [EffectProblem(check=item.name, message=item.message or f"{item.name} failed") for item in report.checks if item.status != "passed" and item.name != "code_contract"]
         return problems or [EffectProblem(check="render", message="The effect did not pass the render checks.")], None
 
+    def _invalidate_validation(self) -> None:
+        """Withdraw completion evidence before a new gate can fail or raise, even when the files are identical."""
+        self._saved_review = None
+        self.saved_hash = self.checked_hash = None
+
     async def check_effect(self, request: EffectCheckInput) -> EffectCheckOutput:
         """Run the save gate on the workspace as it stands, without saving; a manifest problem is a problem, not a tool error."""
-        # A fresh check may supersede the last render report, including with a failure.
-        self._saved_review = None
+        saved_hash = self.saved_hash
+        self._invalidate_validation()
         try:
             draft, notes = await self._assemble()
         except ToolFault as exc:
@@ -235,6 +240,8 @@ class EffectTools:
         problems, _sprite = await self._gate(draft, notes)
         if not problems:
             self.checked_hash = self.workspace_hash()
+            # A passing check can confirm a valid save, but cannot reinstate a save rejected by an earlier check.
+            self.saved_hash = saved_hash
         return EffectCheckOutput(passed=not problems, problems=problems, notes=notes)
 
     def _frames_out(self, shots: list[tuple[Path, int, str]], prefix: str) -> list[ReviewFrame]:
@@ -292,7 +299,7 @@ class EffectTools:
         # A plan may ask for a separate save step after the design step already saved the exact same files.
         review = self._saved_review
         if not (review and self.saved_hash == self.workspace_hash() and review.draft == draft and review.shot[0].is_file()):
-            self._saved_review = None
+            self._invalidate_validation()
             capture = self._capture(draft, [draft.composition.duration_frames // 2], keywords, trace=trial_frames(draft))
             problems, sprite = await self._gate(draft, notes, capture)
             if sprite is None:

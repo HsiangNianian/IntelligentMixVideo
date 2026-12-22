@@ -72,7 +72,9 @@ all historical versions open through `restore_version_files` in the same task-lo
   delivered its middle frame and the files still match. The Executor can still correct a visible mismatch.
   Repeating a save within one execution can reuse the last successful review when the files and assembled draft
   match and the frame exists. Each save still needs its own review before completion. Edits, explicit checks and
-  checkpoint recovery discard this reuse.
+  checkpoint recovery discard this reuse. Replacing an unfinished step also requires a save and review in its
+  new window. Continuing the same step keeps its review. If a fresh check fails, all completion paths require
+  another successful save and review, even if a later check passes on unchanged files.
 - **Motion from the running code, pictures as the fallback.** Each capture also measures every line and keyword hit on the
   trial frames (`measureSubjects` in the validation worker: text box centre and width with transforms applied, painted
   opacity, share of characters painted), and `tools/workspace.motion_facts` turns that into sentences in `motion` on the

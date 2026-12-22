@@ -639,6 +639,63 @@ def test_reference_review_reports_sizes_and_stops_steering_after_edits(monkeypat
 
 
 @needs_bundler
+@pytest.mark.parametrize("replace", [True, False], ids=["replace", "continue"])
+def test_review_belongs_to_the_step_that_saved_it(monkeypatch, tmp_path, replace):
+    """替换受阻步骤必须重新保存回看，同一步骤继续执行时保留已经收到的回看。"""
+    plan = {"goal": "重新核对", "steps": [
+        {"id": "review", "goal": "检查字效", "tool_modules": ["effect"], "done_when": "保存并回看"},
+    ]}
+    resume = {"action": "update_plan", "plan": plan} if replace else {"action": "continue"}
+    run, harness, _ = free_run(monkeypatch, tmp_path, [
+        call("delegate", "tools_plan_execute", {"action": "delegate"}),
+        call("save", "effect_save", {}), report("blocked", status="blocked"),
+        call("resume", "tools_plan_execute", resume), report("attempt"),
+        call("resave", "effect_save", {}), report("done"),
+    ])
+    result = asyncio.run(run.plan_execute())
+    snapshot = json.loads(harness.options[4]["data"].split("\n", 1)[1])
+    assert snapshot.get("review_ready", False) is not replace
+    assert (result["published"] != snapshot["latest_sprite_id"]) is replace
+    assert harness.published == [result["published"]] and run.session.sheet_seen == result["published"]
+    assert len(run.session.calls) == 1
+
+
+@needs_bundler
+@pytest.mark.parametrize("completion", ["step", "plan"])
+def test_failed_recheck_requires_a_new_save_and_review(monkeypatch, tmp_path, completion):
+    """保存后完整复检失败，步骤汇报与 Plan 完成都不能交付旧候选。复检通过后仍须重新保存并回看。"""
+    premature = [report("early")] if completion == "step" else [
+        report("blocked", status="blocked"),
+        call("complete", "tools_plan_execute", {"action": "complete"}),
+        call("resume", "tools_plan_execute", {"action": "continue"}),
+    ]
+    run, harness, _ = free_run(monkeypatch, tmp_path, [
+        call("delegate", "tools_plan_execute", {"action": "delegate"}),
+        call("save", "effect_save", {}), call("recheck", "validate_check", {}), *premature,
+        call("passing", "validate_check", {}), report("still-early"),
+        call("resave", "effect_save", {}), report("done"),
+    ])
+    render = run.session.validate_render
+
+    async def fail_recheck(request, **options):
+        """第二次执行完整门禁时发现缺行，后续复检和保存恢复。"""
+        result = await render(request, **options)
+        if len(run.session.calls) == 2:
+            return result.model_copy(update={"passed": False, "checks": [
+                CheckResult(name="effect_contract", status="failed", message="missing line"),
+            ]})
+        return result
+
+    monkeypatch.setattr(run.session, "validate_render", fail_recheck)
+    result = asyncio.run(run.plan_execute())
+    snapshots = [json.loads(options["data"].split("\n", 1)[1]) for role, options in zip(harness.roles, harness.options) if role == "executor"]
+    assert not snapshots[2]["checked"] and not snapshots[2].get("review_ready")
+    assert snapshots[-3]["checked"] and not snapshots[-3].get("review_ready")
+    assert snapshots[-1]["review_ready"] and len(run.session.calls) == 4
+    assert harness.published == [result["published"]] and result["published"] != snapshots[2]["latest_sprite_id"]
+
+
+@needs_bundler
 def test_each_observation_message_numbers_its_own_images_from_one(monkeypatch, tmp_path):
     """连续保存和预览时，每份回执与随后那条观察消息都使用消息内的 1..n 编号，不沿用参考图或上一条观察消息的序号。"""
     reference = tmp_path / "reference.png"

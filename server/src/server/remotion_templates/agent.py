@@ -391,7 +391,7 @@ class AgentRun:
     def _missing_saved_effect(self):
         """Require unchanged workspace files and the latest save's review evidence for any free-form publication."""
         if self.session.workspace_hash() != self.session.saved_hash:
-            return "the files changed after the latest effect_save. Save again and check the new result."
+            return "the files changed after the latest effect_save or its validation is no longer current. Save again and check the new result."
         if self.session.sheet_seen != self.session.latest_sprite_id:
             return ("the middle frame of the latest save has not reached the Executor yet. "
                     "Compare its motion and that frame with the request, then report (or fix and save again).")
@@ -725,6 +725,9 @@ class AgentRun:
             self.plan_result = {"status": "blocked", "summary": args.reason, "sprite_id": self._latest_sprite_id()}
             return Layer.OUTER, {}
         ignored = self.state.control(args, start_batch=True)
+        # update_plan replaces the unfinished step at this index. A continuation keeps the same window and evidence.
+        if args.action == "update_plan" and self.step_sprites.pop(self.state.index, None):
+            self.session.pending_sheet = self.session.sheet_seen = None
         self.batch_evidence = 0
         if not ignored:
             return Layer.EXECUTOR, {}
