@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useRef } from "react";
 import { createPortal } from "react-dom";
 import { fixedTextValues } from "@/features/sprites/parameters";
+import { toFrames } from "@/lib/frame-time";
 import {
   AbsoluteFill,
   useCurrentFrame,
@@ -318,8 +319,8 @@ export function resolveTrackFrame(params: {
       : compDuration;
   // 气泡和模板编辑器按相同规则取整到帧，裁短时按实际可见时长播放动画。
   const bubble = params.track.textTarget === "bubble";
-  const first = bubble ? Math.round(start * compFps) / compFps : start;
-  const last = bubble ? Math.round(end * compFps) / compFps : end;
+  const first = bubble ? toFrames(start, compFps) / compFps : start;
+  const last = bubble ? toFrames(end, compFps) / compFps : end;
   const visible = compTime >= first - 1e-6 && compTime < last - 1e-6;
 
   const windowSpriteFrames = Math.max(1, Math.round((last - first) * spriteFps));

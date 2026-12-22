@@ -430,6 +430,11 @@ test("端侧导出使用气泡固定文案和独立的百分比时间", async ()
   }));
   expect(frames.map((item) => item.visible)).toEqual([false, true, true, false]);
   expect(frames[2]).toMatchObject({ localFrame: 59, targetInnerFrames: 60 });
+  // 8.2 秒的 25% 恰好是第 61.5 帧，端侧也须从第 62 帧开始显示。
+  const halfFrame = { ...bubble, startPercent: 25, durationSeconds: 1 };
+  expect([61, 62, 91, 92].map((frame) => resolveTrackFrame({
+    frame, compositionFps: 30, compositionDurationInFrames: 246, track: halfFrame, loopToFill: false,
+  }).visible)).toEqual([false, true, true, false]);
 });
 
 // 场景：弱网重载后能从 localStorage 恢复待确认幂等键与活跃任务；损坏记录安全回退。

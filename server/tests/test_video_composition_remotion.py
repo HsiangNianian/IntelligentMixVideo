@@ -1021,6 +1021,17 @@ async def test_fixed_text_uses_snapshot_intervals_and_keeps_ims(composition_case
     assert error.value.error["code"] == "remotion_render_environment_unavailable"
 
 
+def test_fixed_text_rounds_decimal_half_frames_up(composition_case):
+    """片长 8.2 秒的 25% 为 61.5 帧，按半帧进位从第 62 帧开始显示一秒。"""
+    data = case(composition_case)
+    data["duration_ms"] = 8200
+    data["remotion"]["placements"][0].update(
+        start_mode="percent", start=25, duration=1, editor={"fixed_text": "限量"},
+    )
+    item, = remotion.plan(data, 120).instances
+    assert (item["start_frame"], item["duration_frames"]) == (62, 30)
+
+
 @pytest.mark.parametrize("duration_ms", [8001, 8020])
 def test_fixed_text_through_end_includes_the_last_output_frame(composition_case, duration_ms):
     """不足整帧的片尾会输出第 240 帧；到片尾和截尾气泡均覆盖它，恰好结束的气泡不延长。"""

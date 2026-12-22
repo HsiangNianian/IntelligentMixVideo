@@ -104,6 +104,14 @@ test("AI 气泡字单独计时，预览不覆盖原文和时长", () => {
   expect(() => setTrackTiming(late, first.id, { start_mode: "percent", start: 100, duration: null })).toThrow("百分比");
 });
 
+// 场景：8.2 秒的 25% 为 2.05 秒，对应 61.5 帧。二进制小数误差不能让气泡提前一帧出现。
+test("百分比气泡的起止时间落在半帧时均进位", () => {
+  const clip = { id: "offer", sprite_id: "text", fixed_text: "限量", start_mode: "percent" as const,
+    start: 25, duration: 1, parameters: {}, transform: {} };
+  const timeline = resolveTemplate({ tracks: [], clips: [clip] }, { layout: "sequence", clips: [{ duration: 8.2 }], fps: 30 });
+  expect(timeline.tracks.offer).toMatchObject({ start: 62 / 30, end: 92 / 30 });
+});
+
 // 场景：Remotion 和 IMS 转场共用有序列表，支持添加超过两个候选，每个序号仅有一个效果。
 test("Remotion 转场与 IMS 转场共用视频交界处", () => {
   const cut = { ...asset, id: "cut", kind: SpriteKind.TRANSITION_OVERLAY };

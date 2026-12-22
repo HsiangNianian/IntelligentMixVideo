@@ -1,4 +1,5 @@
 /** 对象时间规则、实例编辑与视频应用计算；计算结果不修改模板配置。 */
+import { toFrames } from "@/lib/frame-time";
 import { defaultEditor, englishEditor, textKey, type Draft, type EffectDraft, type Editor, type EffectAsset, type EffectTrack, type PreviewMedia, type RemotionClip } from "./model";
 import { appliedTargets, applyAsset, effectTargets, isTextTarget, targetEffectKeys, type EffectTarget } from "./effects";
 import { previewVideos } from "./media";
@@ -87,8 +88,8 @@ export function resolveTrack(track: EffectTrack, duration: number, fps = 30): Re
     throw new Error("视频时长或帧率无效");
   const start = track.start_mode === "percent" ? duration * track.start! / 100 : track.start!;
   const end = track.duration === null ? duration : start + track.duration;
-  const first = Math.round(start * fps);
-  const last = Math.min(Math.floor(duration * fps + 1e-8), Math.round(end * fps));
+  const first = toFrames(start, fps);
+  const last = Math.min(Math.floor(duration * fps + 1e-8), toFrames(end, fps));
   const editor = { ...track.editor };
   if (track.enabled === false) return { start: first / fps, end: first / fps, editor, notice: "" };
   if (first >= last) return { start: first / fps, end: first / fps, editor, notice: "当前视频中没有可显示的时间" };

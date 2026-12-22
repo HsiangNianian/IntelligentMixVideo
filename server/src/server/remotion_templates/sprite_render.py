@@ -28,9 +28,10 @@ from generated.imv.sprite.v1 import sprite_pb2 as pb
 from pydantic import ValidationError
 
 from ..template.schema import RemotionTrackEditor
+from ..template.timing import to_frames
 from .categories import BILINGUAL_PROP, LINE_START_MAX_FRAMES, LINE_STARTS_PROP, bilingual as is_bilingual, content_line_count, content_line_starts
 from .fonts import open_font_schema
-from .overlay_render import Overlay, OverlayError, chunk_ranges, overlay_ranges, render_overlay, to_frames
+from .overlay_render import Overlay, OverlayError, chunk_ranges, overlay_ranges, render_overlay
 from .settings import Settings
 from .placement import resolve
 from .renderer import Renderer

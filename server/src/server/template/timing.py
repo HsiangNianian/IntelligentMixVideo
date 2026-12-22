@@ -18,6 +18,11 @@ class ResolvedTrack:
     notice: str
 
 
+def to_frames(seconds: float, fps: int) -> int:
+    """模板与叠加渲染就近取整，半帧进位。抵消 2.05 × 30 略小于 61.5 这类浮点误差。"""
+    return floor(seconds * fps + 0.5 + 1e-8)
+
+
 def resolve_track(track: EffectTrack, duration: float, fps: int) -> ResolvedTrack:
     """秒数或百分比转帧；结尾以外不显示，越界截短，动画按可用帧数缩短。"""
     if not isfinite(duration) or duration <= 0 or type(fps) is not int or fps <= 0:
@@ -26,8 +31,8 @@ def resolve_track(track: EffectTrack, duration: float, fps: int) -> ResolvedTrac
         raise ValueError("转场需要视频片段信息")
     start = duration * track.start / 100 if track.start_mode == "percent" else track.start
     end = duration if track.duration is None else start + track.duration
-    first = floor(start * fps + 0.5)
-    last = floor(end * fps + 0.5)
+    first = to_frames(start, fps)
+    last = to_frames(end, fps)
     # 气泡按最近帧结束，覆盖到片尾时取叠加视频的完整输出帧数。片尾才开始的仍跳过。
     if (track.target == "remotion" and track.editor.remotion is not None
             and track.editor.remotion.fixed_text is not None and start < duration):

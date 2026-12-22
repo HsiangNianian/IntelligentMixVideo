@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
 from ..template.schema import RemotionTrackEditor
+from ..template.timing import to_frames
 from ..video_composition.media import ffprobe_json
 from ..video_composition.schema import PositiveSeconds
 from .fonts import FontStore
@@ -222,11 +223,6 @@ def shared_canvas(
     if len(canvases) != 1:
         raise OverlayError("canvas_mismatch", "模板内 Remotion 资产画布尺寸或帧率不一致")
     return canvases.pop()
-
-
-def to_frames(seconds: float, fps: int) -> int:
-    """Whole frames for a time, rounding half a frame up like the template timing (`template.timing`)."""
-    return math.floor(seconds * fps + 0.5)
 
 
 def plan_overlay(
