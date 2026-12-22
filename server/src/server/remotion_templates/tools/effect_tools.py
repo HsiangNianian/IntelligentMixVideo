@@ -21,6 +21,7 @@ from PIL import Image, ImageChops
 
 from ..categories import FONT_PARAMETERS, category_problems
 from ..fonts import DEFAULT_FAMILY, FontStore, open_font_schema
+from ..reference_layout import Panel, measure_panel
 from .contracts import (
     ComponentDefinition, EffectCheckInput, EffectCheckOutput, EffectProblem, EffectSaveInput, EffectSaveOutput, ImageInspectInput,
     ImageInspectOutput, PreviewRenderInput, PreviewRenderOutput, RenderValidationInput, ReviewFrame, SpriteDraft, SpriteRecord,
@@ -104,6 +105,7 @@ class EffectTools:
     saved_hash: str | None
     checked_hash: str | None
     _saved_review: _SavedReview | None = None
+    reference_panel: Panel | None = None
     renders_left: int
 
     def _workspace(self) -> dict[str, str]:
@@ -271,9 +273,11 @@ class EffectTools:
         if self.images and sprite.kind == "text":
             with Image.open(path) as image:
                 bounds = ImageChops.difference(image.convert("RGB"), Image.new("RGB", image.size, "#808080")).getbbox()
-            if bounds:
-                left, top, right, bottom = bounds
-                label += f", visible bounds in this preview: {right - left}x{bottom - top} px excluding neutral gray"
+                if bounds:
+                    left, top, right, bottom = bounds
+                    label += f", visible bounds in this preview: {right - left}x{bottom - top} px excluding neutral gray"
+                if self.reference_panel and (actual := measure_panel(image)):
+                    label += self.reference_panel.compare(actual)
         return [(path, frame, label)]
 
     def _motion(self, capture, sprite: SpriteDraft) -> list[str]:
@@ -306,7 +310,7 @@ class EffectTools:
                 listed = "\n".join(f"- [{item.check}] {item.message}" + (f" (line {item.line}: {item.excerpt})" if item.line and item.excerpt else "") for item in problems)
                 raise ToolFault("CODE_VALIDATION_FAILED", f"The effect was not saved; fix these and save again:\n{listed}"[:6000],
                                 details={"problems": [item.model_dump(mode="json", exclude_none=True) for item in problems]})
-            shots = self._middle_shot(capture, sprite)
+            shots = await asyncio.to_thread(self._middle_shot, capture, sprite)
             if not shots:
                 raise ToolFault("VALIDATION_UNAVAILABLE", "The validator did not return the required middle frame.")
             review = self._saved_review = _SavedReview(draft, sprite, shots[0], self._motion(capture, sprite), notes)

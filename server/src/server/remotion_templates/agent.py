@@ -15,6 +15,7 @@ from .models import DialogueOutput
 from .planning import WORKSPACE_TOOL_MODULES, ExecutionState, PlanAction, PlanResult, StepResult, default_plan
 from .provider import REFERENCE_IMAGES_LABEL, ExecutionFailure, ModelContractFailure, ModelFailure
 from .progress import CALL_TEXT_LIMIT, ROUND_TEXT_LIMIT, RoundCall, clip
+from .reference_layout import read_panel
 from .tools.catalog import PLAN_TOOL, REPORT_TOOL, available
 from .tools.registry import ToolFault, get_tool, parse_arguments, wire_name
 from .tools.session import ToolSession
@@ -61,7 +62,7 @@ Canvas and time: 1080x1920 at 30 FPS. The bus controls the effect's length, so t
 Effect.tsx is a default-exported React component, export default function Effect(props: EffectProps), importing only from "react", "remotion" and "imv". Anything React and Remotion can draw is allowed: CSS, SVG, gradients, masks, clip-path, filters, blend modes, several copies of the text, per-glyph motion, spring, interpolate, Easing, Sequence.
 A text effect (kind text) draws its text through the content runtime "imv":
 - const content = useTextContent(props): content.lines, each {index, text, lang ("zh" or "en"), group, start (the frame it appears), shown, frame (frames since it appeared), fontFamily, fontWeight, fontSize, runs [{text, keyword, glyphs, start}], glyphCount}, and content.keywordStyle, content.keywordEffect, content.overlap, content.frame, content.fps, content.duration.
-- Return <TextRoot content={content}>{(line) => ...}</TextRoot>. TextRoot lays the lines out (stacked or overlapping, with the configured gaps), sets each line's font and size and keeps a line hidden, with its space, until it starts. Whatever the function returns for a line is yours.
+- Return <TextRoot content={content}>{(line) => ...}</TextRoot>. TextRoot lays the lines out (stacked or overlapping, with the configured gaps), sets each line's font and size and keeps a line hidden, with its space, until it starts. Inherit the line's fontFamily and fontWeight so they stay editable. Use text.fonts for weight, prefer 400 for a heavy regular-only face. Do not simulate weight with a same-colour stroke, repeated text or shadows that close up glyphs.
 - Draw every run whose keyword is true inside <KeywordRun content={content} run={run}>...</KeywordRun> (LineText draws a whole line this way and takes an optional keyword renderer): it carries the six keyword options templates set. Draw the effect's own keyword look (colour, glow, outline, motion) inside it, only while content.keywordEffect is true; while it is false a hit looks exactly like the rest of its line (same colour, fill, stroke and shadow, inherited from the line) apart from the six options.
 - Never write the sample text, keywords or their positions into the code. Never set font sizes yourself (use line.fontSize, or em units relative to it), never fix a box height with overflow hidden: the host lowers fontSize to fit long text (up to 100 characters) and the text must stay whole.
 - Exports of "imv" (everything "imv" exports is listed here—do not call workspace_read on "imv-runtime.tsx" unless a type error mentions it):
@@ -513,9 +514,13 @@ class AgentRun:
             self.executor_context.append([image_message(
                 "The user's reference images, in order with user_intent.reference_images; each entry's source and meaning say where it came from. "
                 f"Source sizes in pixels ({', '.join(sizes)}). Interpret only the requested effect's appearance, not application chrome or scenery. "
-                "For a cropped text design, compare the visible artwork at equal width before drawing and at review. Match its proportions, "
-                "padding, exposed edges of each backing layer on all four sides and the shape and placement of attached decorations. "
-                "Draw those shapes with SVG or CSS instead of emoji. Keep text wrappable and let its backing grow with it.",
+                "For text, separate scenery, backing, face, inset strokes, editable text and attached drawings. "
+                "Build back to front: use CSS for flat layers, keep all four insets independent. Anchor inline SVG to the face corners. "
+                "Break each drawing into its actual parts, rotations, cutouts and curves. Follow the silhouette, not a stock icon or emoji. "
+                "Keep text wrappable and let its backing grow with it. For heavy titles use fontSynthesisWeight:'none' on TextRoot "
+                "so switching to a dense regular-only font does not add artificial bold. Check wrapping and corner details at equal width. "
+                "If the save measurements flag a clear layout mismatch, correct it directly in the files and save once, without a separate check. "
+                + (self.session.reference_panel.guide() if self.session.reference_panel else ""),
                 self.session.images)])
 
     def _prepare_executor_turn(self):
@@ -574,6 +579,11 @@ class AgentRun:
         step = (self.state.revision, self.state.index)
         if self.window_step == step:
             return {"continues": self.state.step.id if self.state.step else None}
+        # A per-line JSX sketch would duplicate the same panel on every tier of a multi-line title.
+        if (self.window_step is None and len(self.session.images) == 1 and self.session.spec is None
+                and self.session.kind in (None, "text", "subtitle") and self.session.requested_lines in (None, 1)
+                and not self.session.requested.intersection({"two_tier", "bilingual"})):
+            self.session.reference_panel = await asyncio.to_thread(read_panel, self.session.images[0])
         self.window_step = step
         self.executor_context = StepWindow()
         if self.session.intent.get("accepted_base") and not self.session.observations and self.state.index == 0:

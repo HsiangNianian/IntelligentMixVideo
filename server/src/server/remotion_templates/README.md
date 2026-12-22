@@ -75,6 +75,16 @@ all historical versions open through `restore_version_files` in the same task-lo
   checkpoint recovery discard this reuse. Replacing an unfinished step also requires a save and review in its
   new window. Continuing the same step keeps its review. If a fresh check fails, all completion paths require
   another successful save and review, even if a later check passes on unchanged files.
+- **Flat text references.** On a new single-tier text task with one reference, `reference_layout.py` measures a thumbnail
+  up to 640 px across. When it finds a wide solid panel with contrasting ink, it estimates the text rows, fill
+  colours, border, backing on each side and small coloured shapes crossing the corners. It gives Executor a
+  suggested CSS layout and local SVG paths in the pinned reference message. Executor fills in the details and
+  draws actual content through `TextRoot` and `LineText`. Let the line inherit its family and weight. For heavy
+  display faces, `fontSynthesisWeight: "none"` can avoid artificial bold when a regular-only font is substituted.
+  On save, the same measurements at equal panel width highlight possible wrapping, size, edge and corner errors,
+  including gaps in a formerly connected decoration.
+  The sketch and comparison are advisory. They add no model calls or renders, never overwrite source, and
+  do not block delivery. Edits, multiple references and unrecognized designs retain normal visual review.
 - **Motion from the running code, pictures as the fallback.** Each capture also measures every line and keyword hit on the
   trial frames (`measureSubjects` in the validation worker: text box centre and width with transforms applied, painted
   opacity, share of characters painted), and `tools/workspace.motion_facts` turns that into sentences in `motion` on the

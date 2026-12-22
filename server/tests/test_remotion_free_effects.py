@@ -25,6 +25,7 @@ from server.remotion_templates.history import reply_text
 from server.remotion_templates.models import JobReply
 from server.remotion_templates.models import GenerationJob
 from server.remotion_templates.provider import Budget, ExecutionFailure, Provider, _image_content, expand_image_paths
+from server.remotion_templates.reference_layout import measure_panel
 from server.remotion_templates.planning import PlanAction
 from server.remotion_templates.runtime import MAX_REFERENCE_IMAGES, earlier_images, outcome_record
 from server.remotion_templates.renderer import Renderer
@@ -601,6 +602,81 @@ def test_long_preview_preserves_line_shape_within_the_text_limit(tmp_path, shape
         assert all(line for line in values[key].split("\n"))
     assert shown["frames"] and current.files == files
     assert current.validation_reports == {}
+
+
+@needs_bundler
+def test_flat_reference_reaches_executor_and_reports_wrap_and_missing_edge(monkeypatch, tmp_path):
+    """单张卡片按画布比例提示 CSS 与角标轮廓，回看指出错误折行和缺失的右衬边，但不强制重试。"""
+    reference = Image.new("RGB", (360, 160), "#494949")
+    reference.paste("#237D5F", (44, 40, 320, 130))
+    reference.paste("white", (60, 40, 300, 120))
+    reference.paste("#D84A24", (43, 21, 75, 57))
+    for left in range(70, 280, 12):
+        reference.paste("#737373", (left, 47, left + 6, 49))
+    for left in range(90, 264, 22):
+        reference.paste("black", (left, 70, left + 18, 90))
+    path = tmp_path / "design.png"
+    reference.save(path)
+    run, harness, _ = free_run(monkeypatch, tmp_path, [
+        call("delegate", "tools_plan_execute", {"action": "delegate"}),
+        call("save", "effect_save", {}),
+        report("done"),
+    ])
+    run.session.images = [path]
+    mounted = run.session.validate_render
+
+    async def draw(request, capture, **kwargs):
+        """绘制两行文字、单边衬板和不同宽度的回看边距。"""
+        result = await mounted(request, capture=capture, **kwargs)
+        shot = Image.new("RGB", (400, 180), "#808080")
+        shot.paste("#237D5F", (64, 50, 320, 140))
+        shot.paste("white", (80, 50, 320, 130))
+        for top in (70, 98):
+            shot.paste("black", (125, top, 275, top + 12))
+        shot.save(capture.directory / f"frame-{capture.frames[0]}.png")
+        return result
+
+    run.session.validate_render = draw
+    result = asyncio.run(run.plan_execute())
+    instructions = harness.windows[1][1]["content"][0]["text"]
+    assert "width 720, minHeight 240" in instructions and "text.font_size=66" in instructions
+    assert "#237D5F" in instructions and "(48, 0, 60, 30)" in instructions
+    assert "left:-48, right:-60" in instructions and "dashed #737373" in instructions
+    assert "#D84A24" in instructions and "viewBox='0 0 32 36'" in instructions
+    assert "fontSynthesisWeight" in instructions and "<LineText" in instructions
+    review = harness.windows[2][-1]["content"][0]["text"]
+    assert "2 rows vs 1" in review and "right backing 0 vs 60" in review
+    assert "top-left fill not detected" in review
+    assert "left backing" not in review and harness.published == [result["published"]]
+
+
+def test_reference_compares_gaps_in_a_corner_decoration():
+    """只有与原图意外断开的角标提示修正，原图已有的留白保持不变。"""
+    image = Image.new("RGB", (320, 160), "#808080")
+    image.paste("white", (40, 50, 280, 130))
+    image.paste("black", (65, 80, 255, 100))
+    image.paste("#D84A24", (25, 44, 58, 69))
+    image.paste("white", (27, 23, 56, 44))
+    connected = measure_panel(image)
+    image.paste("#808080", (24, 34, 61, 41))
+    detached = measure_panel(image)
+    assert connected and detached and "top-left appears detached" in connected.compare(detached)
+    assert detached.compare(detached) == ""
+
+
+def test_reference_measurements_ignore_transparency_and_scale():
+    """透明区的 RGB 不应构成卡片。等比缩放和留白变化不应触发修复。"""
+    image = Image.new("RGBA", (320, 150), (255, 255, 255, 0))
+    image.paste("black", (65, 65, 255, 85))
+    assert measure_panel(image) is None
+    image.paste("white", (40, 35, 280, 115))
+    assert measure_panel(image) is None
+    image.paste("black", (65, 65, 255, 85))
+    panel = measure_panel(image)
+    padded = Image.new("RGB", (440, 230), "#808080")
+    padded.paste(image, (70, 27), image)
+    actual = measure_panel(padded.resize((880, 460), Image.Resampling.NEAREST))
+    assert panel and actual and panel.compare(actual) == "" and not panel.accents
 
 
 @needs_bundler
