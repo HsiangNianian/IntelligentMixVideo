@@ -230,13 +230,7 @@ def plan(data: dict, max_seconds: float, *, timeline: dict | None = None, transi
         fixed_clock = is_text and not dynamic_duration(schema)
         start = placement.get("start", 0)
         length_seconds = placement.get("duration") or sprite.canvas.preview_frames / sprite.canvas.fps
-        if target == "fixed":
-            track = EffectTrack(id=placement["id"], target="remotion", sprite_id=placement["sprite_id"],
-                                start_mode=placement["start_mode"], start=start, duration=placement.get("duration"),
-                                editor={"remotion": editor})
-            applied = resolve_track(track, duration, fps)
-            start, length_seconds = applied.start, applied.end - applied.start
-        elif text_target:
+        if text_target:
             # 新槽位跟随文字对象的实际区间；IMS 动画不参与 Remotion 字效的时长校验。
             text_track = next((track for track in data.get("template", {}).get("tracks", [])
                                if track.get("target") == text_target and track.get("language", "zh") == language), None)
@@ -280,8 +274,12 @@ def plan(data: dict, max_seconds: float, *, timeline: dict | None = None, transi
         # 双语字效的英文是下栏。
         if target == "fixed":
             # 每次摆放只生成一个实例；所有行同步出现，不继承标题、切片或发布示例的关键词。
+            track = EffectTrack(id=placement["id"], target="remotion", sprite_id=placement["sprite_id"],
+                                start_mode=placement["start_mode"], start=start, duration=placement.get("duration"),
+                                editor={"remotion": editor})
+            applied = resolve_track(track, duration, fps)
             texts = editor.fixed_text.split("\n")
-            contents = [(texts, [], [start] * len(texts), start, start + length_seconds, editor.fixed_text_en or "", "")]
+            contents = [(texts, [], [applied.start] * len(texts), applied.start, applied.end, editor.fixed_text_en or "", "")]
         elif target == "subtitle":
             # 多行字效把同一句里最多 rows 个连续切片合成一组：逐行出现，整组在最后一个切片结束时清空；英文固定单行，不分组。
             text_schema = schema.get("properties", {}).get(sprite.text_prop or "text", {})
@@ -346,7 +344,9 @@ def plan(data: dict, max_seconds: float, *, timeline: dict | None = None, transi
                 raise ContentError("文字资产必须选择标题、字幕或 AI 气泡字，不能作为装饰渲染示例文案")
             contents = [([""], [""], [start], start, start + length_seconds, "", "")]
         for texts, keywords, starts, start, end, english, _english_keyword in contents:
-            start, end = max(0, start), min(duration, end)
+            # 气泡已按输出帧裁剪，重新裁回秒数会丢失不足半帧的片尾。
+            if target != "fixed":
+                start, end = max(0, start), min(duration, end)
             if end <= start:
                 continue
             first = min(frames - 1, to_frames(start, fps))

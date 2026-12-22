@@ -1,11 +1,12 @@
 /** 视频轨道核心测试：真实数据转换、源时间采样和实际轨道组件键盘交互；执行 bun run test。 */
 import { expect, test } from "bun:test";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen } from "@testing-library/react";
 import { createRef } from "react";
 import { PreviewTimeline, type PreviewTimelineHandle } from "@/features/templates/PreviewTimeline";
 import { buildPreviewRows, mergeSpriteRows, thumbnailTimes } from "@/features/templates/timeline";
 import { defaultEditor, newDraft } from "@/features/templates/model";
 import { addTrack, removeTrack, trackEditor } from "@/features/templates/tracks";
+import { useTemplatePreviewModel } from "@/features/templates/useTemplatePreviewModel";
 import { readCatalog } from "@/features/templates/sdk";
 import { sampleDraft, sampleMedia, buildTestTimeline as buildTimeline } from "./fixtures";
 
@@ -106,6 +107,20 @@ test("AI 资产按所占对象并入时间轴行", () => {
   render(<PreviewTimeline ref={createRef()} rows={rows} disabled={false} time={0} onSeek={() => {}} />);
   expect([...screen.getByLabelText("时间轴轨道标签").querySelectorAll("[data-object]")].map((label) => label.textContent))
     .toEqual(["顶部标题", "底部字幕", "镜头转场", "画面特效", "视频滤镜", "AI 资产", "视频"]);
+});
+
+// 场景：第 27 帧是下一个气泡的起点，不能因重新相加起点和时长而让上一个气泡多留一帧。
+test("相邻 AI 气泡字在预览交界帧只显示后一条", () => {
+  const draft = newDraft();
+  const clip = { sprite_id: "text", duration: 0.6, parameters: {}, transform: {} };
+  draft.clips = [
+    { ...clip, id: "a", start: 0.3, fixed_text: "上一个" },
+    { ...clip, id: "b", start: 0.9, fixed_text: "下一个" },
+  ];
+  const { result } = renderHook(() => useTemplatePreviewModel(draft, sampleMedia, []));
+  const boundary = 27 / 30;
+  const visible = result.current.spriteClips.filter(clip => clip.start <= boundary && boundary < clip.end);
+  expect(visible.map(clip => clip.values.text)).toEqual(["下一个"]);
 });
 
 // 场景：同一字效重复添加时按文案区分，普通气泡保留自己的时间条与选中目标。

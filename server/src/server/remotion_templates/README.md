@@ -591,9 +591,11 @@ boundary sampling is preserved. An explicit name also renames an already-saved v
 content must keep the target's kind, canvas (width, height, fps) and text/keyword fields, otherwise the answer is a
 422 asking for a new asset; an unknown target is a 404. When the same version and field choice was already saved as
 another asset the unique key makes it a 409, and repeating an overwrite of the version the target already holds only
-refreshes the preview bundle without rendering boundary samples again. Overwrites also preserve every previously
-editable parameter: removing/unbinding it, changing its type (except integer to number), narrowing its bounds,
-enum, string lengths or array size, or adding a restrictive pattern returns 422 before sampling or writing.
+refreshes the preview bundle without rendering boundary samples again. To keep saved bubbles usable, text effects
+must retain their language requirements and support at least as many lines per language as before.
+Overwrites also preserve every previously editable parameter. Removing or unbinding it, changing its type
+(except integer to number), narrowing its bounds, enum, string lengths or array size, or adding a restrictive
+pattern returns 422 before sampling or writing.
 Bounds/enums may widen, new parameters may be added, and defaults/internal instance schemas may change. Panel group
 labels (`x-imv-group`) may be retained, added, renamed or removed without affecting compatibility. Fonts are
 compared as open strings, as in placement validation. Root-level cross-parameter constraints cannot be proven

@@ -29,7 +29,10 @@ from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 
 from . import boundary, sprite_store
-from .categories import FONT_PARAMETERS, HEX_COLOR, LINE_STARTS_PROP, PARAMETER_GROUP, category_problems, line_count, operator_message
+from .categories import (
+    FONT_PARAMETERS, HEX_COLOR, LINE_STARTS_PROP, PARAMETER_GROUP, bilingual, category_problems, content_line_count,
+    line_count, operator_message,
+)
 from .fonts import open_font_schema
 from .publication import current_bundle
 from .models import TemplateVersion
@@ -553,17 +556,23 @@ def _validated_overwrite(request: pb.PublishSpriteRequest, version: TemplateVers
         raise _invalid("覆盖保存要求画布宽、高和帧率与目标资产一致；如需使用其他画布，请另存为新资产")
     if _unchanged(target, request, version):
         return
+    schema = open_font_schema(version.candidate.config_schema)
+    old_schema = open_font_schema(json.loads(target.config_schema_json or "{}"))
+    # 气泡的正文与译文保存在摆放上，独立于可编辑参数；内部行数变化也可能使旧模板失效。
+    if target.kind == pb.SPRITE_KIND_TEXT and (
+        bilingual(schema) != bilingual(old_schema) or content_line_count(schema) < content_line_count(old_schema)
+    ):
+        raise _invalid("覆盖保存不能改变字效的双语要求或减少可填文字行数，请另存为新资产")
     previous = [item for item in operator_parameters(target) if item.access == pb.OPERATOR_ACCESS_VISIBLE_EDITABLE]
     if not previous:
         return
-    schema = open_font_schema(version.candidate.config_schema)
     # Independent properties are safe to merge with new defaults. Arbitrary root constraints can couple an old
     # override to a changed internal default, even when those constraints themselves have not changed.
     independent = {"type", "properties", "required", "additionalProperties", "title", "description", "default",
                    "$schema", "$id", "$comment", "$defs", "definitions"}
     if set(schema) - independent:
         raise _invalid("覆盖保存无法确认跨参数约束与已有模板兼容；请另存为新资产")
-    old_properties = open_font_schema(json.loads(target.config_schema_json or "{}")).get("properties", {})
+    old_properties = old_schema.get("properties", {})
     properties = schema.get("properties", {})
     editable = {item.key for item in _parameters(schema, version.candidate.default_config, _bound_names(version))}
     incompatible = [item.key for item in previous if item.key not in editable

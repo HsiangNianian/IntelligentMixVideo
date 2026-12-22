@@ -1021,6 +1021,25 @@ async def test_fixed_text_uses_snapshot_intervals_and_keeps_ims(composition_case
     assert error.value.error["code"] == "remotion_render_environment_unavailable"
 
 
+@pytest.mark.parametrize("duration_ms", [8001, 8020])
+def test_fixed_text_through_end_includes_the_last_output_frame(composition_case, duration_ms):
+    """不足整帧的片尾会输出第 240 帧；到片尾和截尾气泡均覆盖它，恰好结束的气泡不延长。"""
+    data = case(composition_case)
+    data["duration_ms"] = duration_ms
+    original = data["remotion"]["placements"][0]
+    intervals = [(1, None), (1, 8), (1, 7), (8, None), (8, 0.019), (duration_ms / 1000, None)]
+    data["remotion"]["placements"] = [
+        {**original, "id": f"fixed-{index}", "start_mode": "seconds", "start": start,
+         "duration": length, "editor": {"fixed_text": f"气泡{index}"}}
+        for index, (start, length) in enumerate(intervals)
+    ]
+    overlay = remotion.plan(data, 120)
+    assert overlay.frames == 241
+    assert [(item["start_frame"], item["duration_frames"]) for item in overlay.instances] == [
+        (30, 211), (30, 211), (30, 210), (240, 1), (240, 1),
+    ]
+
+
 def test_fixed_bilingual_content_does_not_use_translations(composition_case):
     """四行气泡固定原文及英文同时出现，不注入切片、翻译和关键词。"""
     data = grouped_bilingual_case(composition_case)

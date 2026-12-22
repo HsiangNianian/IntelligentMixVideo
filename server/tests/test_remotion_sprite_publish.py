@@ -401,6 +401,42 @@ def test_incompatible_overwrite_keeps_an_existing_template_usable(client, publis
     assert published_sprite(client, newer.id).sprite_id != first.sprite_id
 
 
+@pytest.mark.parametrize("bilingual", [False, True], ids=["fewer-lines", "requires-translation"])
+def test_overwrite_keeps_fixed_text_placements_usable(client, published, template_payload, bilingual):
+    """覆盖为更少行或改成必须填译文的资产会让已有气泡失效，应在写入前拒绝并保留模板。"""
+    def version(lines, translated=False):
+        """生成参数兼容的多行资产，只有可放置的行数和双语要求不同。"""
+        schema = deepcopy(SCHEMA)
+        schema["properties"].update(
+            lineGap={"type": "number", "minimum": 0, "maximum": 300},
+            lineStartFrames={"type": "array", "items": {"type": "integer", "minimum": 0, "maximum": 3600},
+                             "minItems": lines, "maxItems": lines},
+        )
+        bound = [*BOUND, "lineGap", "lineStartFrames"]
+        defaults = {"text": "新品" if translated else "\n".join(["新品"] * lines),
+                    "lineGap": 12, "lineStartFrames": [0] * lines}
+        if translated:
+            schema["properties"]["textEn"] = {"type": "string", "minLength": 1, "maxLength": 100}
+            defaults["textEn"] = "New"
+            bound.append("textEn")
+        return another_version(published, schema=schema, bound=bound, defaults=defaults)
+
+    original = published.version if bilingual else version(3)
+    first = published_sprite(client, original.id)
+    text = "限时" if bilingual else "新品\n今日\n限量"
+    template_payload["tracks"].append(remotion_track(sprite_id=first.sprite_id, editor={"remotion": {"fixedText": text}}))
+    saved = post_template(client, template_payload)
+    assert saved.status_code == 201, saved.text
+    template_payload["template_id"] = saved_template(saved)["template_id"]
+    newer = version(2, bilingual)
+    samples = len(published.renderer.samples)
+    response = publish(client, publish_request(newer.id, target_sprite_id=first.sprite_id))
+    assert response.status_code == 422 and "另存为新资产" in response.json()["detail"]
+    assert len(published.renderer.samples) == samples
+    assert sprites.get(first.sprite_id).source_version_id == str(original.id)
+    assert post_template(client, template_payload).status_code == 200
+
+
 @pytest.mark.parametrize("change", ["remove", "unbind", "type", "enum", "length", "items", "root"])
 def test_overwrite_preserves_the_complete_override_contract(client, published, change) -> None:
     """删除、隐藏、改型、缩小枚举/长度/项数或引入跨参数约束必须在覆盖前拒绝。"""
