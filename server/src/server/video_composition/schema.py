@@ -72,10 +72,15 @@ class CompositionRequest(APIModel):
     overlay_url: PublicURL | None = None
     style_id: UUID
     title: str | None = None
-    materials: list[Material] = Field(default_factory=list, description="standard 省略为纯数字人、显式数组匹配；纯素材要求非空数组并按序使用")
+    materials: list[Material] = Field(default_factory=list, description="standard 省略或传空数组为纯数字人口播，非空数组才匹配素材。纯素材模式要求非空数组并按序使用。")
     pack_rules: PackRules = Field(default_factory=PackRules)
     process_rules: ProcessRules = Field(default_factory=ProcessRules)
     callback_url: MediaURL | None = None
+
+    @property
+    def needs_matching(self) -> bool:
+        """受理和恢复使用同一规则，只有提供候选素材的标准口播才发起匹配。"""
+        return self.composition_mode == "standard" and bool(self.materials)
 
     @classmethod
     def from_snapshot(cls, value: dict) -> Self:

@@ -1,6 +1,6 @@
 # 视频合成接口文档
 
-本文按当前 `router.py`、`schema.py`、`segmented.py` 和 `service.py` 实现整理，更新日期为 2026-12-18。
+本文按当前 `router.py`、`schema.py`、`segmented.py` 和 `service.py` 实现整理，更新日期为 2026-12-22。
 
 ## 1. 接口概览
 
@@ -104,7 +104,7 @@ ME 与 TC 共用下列规则，无需新增参数。中段缺口超过 0.2 秒�
 
 后两种是从原成功样本派生的准备快照，`task_id` / `status` 记录原准备结果的来源，并不表示它们各自已跑过新的云端合成。情景展示按原素材顺序取时长至少 2 秒的片段，取到覆盖配音为止；实际为原列表第 1、2、3、8、9、10 段，共 21.333333 秒，组装时裁尾至 20.44 秒。新闻体的首段源视频长 3.1 秒。素材时长在初始化时经 FFprobe 核实，存入 `material_durations`，运行时不重新探测。
 
-替换为全新内容时，使用开启中英文标题与字幕的已保存模板，通过普通合成接口执行一次。IP口播提供 `text`、视频、配音，需匹配时显式传 `materials`；情景展示用 `copy`、配音及素材；新闻体用素材和 `videoDuration`，仅准备中英文标题、不生成字幕。标题和情景展示的 `copy` 在普通接口中可选，准备完整文字样本时应填写。等待成功并校验中英结果后，将该任务的 `task_id`、`status` 和 `data` 中的 `request`、`duration_ms`、`segmentation`、`matches`／`material_durations` 封存为对应模式的 JSON，`request.callbackUrl` 清空，不保存凭据和渲染产物；文件随服务端包发布。复用已有封存结果时，保留文字的原译文与时序、核实所选素材足够覆盖目标时长，并验证派生样本的合成时间线。媒体链接需长期有效；运行时不依赖原任务是否还在数据库中，不从执行日志恢复样本。
+替换为全新内容时，使用开启中英文标题与字幕的已保存模板，通过普通合成接口执行一次。IP口播提供 `text`、视频、配音，需匹配时传入非空的 `materials` 数组；情景展示用 `copy`、配音及素材；新闻体用素材和 `videoDuration`，仅准备中英文标题、不生成字幕。标题和情景展示的 `copy` 在普通接口中可选，准备完整文字样本时应填写。等待成功并校验中英结果后，将该任务的 `task_id`、`status` 和 `data` 中的 `request`、`duration_ms`、`segmentation`、`matches`／`material_durations` 封存为对应模式的 JSON，`request.callbackUrl` 清空，不保存凭据和渲染产物；文件随服务端包发布。复用已有封存结果时，保留文字的原译文与时序、核实所选素材足够覆盖目标时长，并验证派生样本的合成时间线。媒体链接需长期有效；运行时不依赖原任务是否还在数据库中，不从执行日志恢复样本。
 
 操练场复制原输入（替换模板并清空业务回调）、时长、中文切片与中英关键词/译文、匹配结果和素材时长；新模板及 Remotion 资产在受理时固定，全部准备结果与新任务原子保存。之后只组装 Timeline、渲染 Remotion、提交 IMS 和转存 ZOS，不再调用 ASR、切片、翻译、素材匹配或素材时长探测。任务恢复同样使用自己的快照；旧任务的渲染结果、IMS 句柄、回调令牌和凭据不继承。IMS 凭据仍遵循原请求头与服务端配置规则。
 
@@ -132,14 +132,14 @@ ME 与 TC 共用下列规则，无需新增参数。中段缺口超过 0.2 秒�
 | `overlayUrl` | string/null | 否 | 客户端已渲染的透明叠加视频公网 HTTP(S) 直链（VP8/VP9 + `yuva420p` + `alpha_mode=1` WebM）；空字符串 `""` 按 null 处理。提供后跳过服务端 Remotion 渲染与浏览器环境检查，由服务端下载校验、无损 `ffmpeg -c:v copy` 重封装并发布至 ZOS 后注入 IMS 叠加轨 |
 | `styleId` | string(UUID) | 是 | 已保存的云端模板 ID；后台从服务端模板存储读取 |
 | `title` | string/null | 否 | 标题；省略、null 或全空白时不生成标题 |
-| `materials` | array | 纯素材必填 | 纯素材必须非空、按数组顺序播放；standard 省略为纯数字人，显式 `[]` 匹配但不指定候选，非空数组指定候选；不接受 null |
+| `materials` | array | 纯素材必填 | 标准口播省略该字段或传 `[]` 时只用数字人画面，非空数组才参与匹配。纯素材模式必须传入非空数组，按顺序播放。各模式均不接受 `null` |
 | `packRules` | object | 否 | 当前仅 `backgroundMusic` 生效 |
 | `processRules.videoDuration` | number | materials_silent | 秒制有限正数，允许小数，不接受布尔值或数字字符串；其他模式不使用，可省略或为 null |
 | `callbackUrl` | string/null | 否 | IMV 向业务系统发送最终结果的 HTTP(S) 地址；省略或 null 不通知 |
 
 `text`／`copy` 的缺省、null、空串或全空白均视为无文案，非空正文保持原样。两个字段同时非空，或提供非空文案但未提供 `audioUrl`，均在受理前返回 422，不创建任务。两者不再是同义字段：数字人调用方使用 `text`，纯素材调用方使用 `copy`；无声请求不再允许附带非空口播文案。
 
-纯数字人模式仍对 `audioUrl` 执行 ASR，组装前以原始音频总时长与数字人画面轨时长的较小值确定时间线；字幕由输入文案与 ASR 对齐后的 segmentation 切片确定，并受模板字幕对象显示区间限制。模板效果、背景音乐、IMS 渲染、ZOS 视频与 PNG 转存、查询和终态通知沿用相同流程。此前省略 `materials` 也会匹配；需要保留该行为的调用方应显式传入 `[]`。已判定模式保存在 MySQL `video_compositions.data.request.compositionMode`，后续组装、Remotion 与恢复使用该值；没有此字段的旧任务仍按原 `videoUrl`／`audioUrl` 规则解释保存的快照，不使用新规则重判，也不重新解释原始请求日志。
+纯数字人模式仍对 `audioUrl` 执行 ASR，组装前以原始音频总时长与数字人画面轨时长的较小值确定时间线；字幕由输入文案与 ASR 对齐后的 segmentation 切片确定，并受模板字幕对象显示区间限制。模板效果、背景音乐、IMS 渲染、ZOS 视频与 PNG 转存、查询和终态通知沿用相同流程。此前用 `materials: []` 启用匹配的调用方，现在需要提供至少一条候选素材。已判定模式保存在 MySQL `video_compositions.data.request.compositionMode`，后续组装、Remotion 与恢复使用该值；没有此字段的旧任务仍按原 `videoUrl`／`audioUrl` 规则解释保存的快照，不使用新规则重判，也不重新解释原始请求日志。
 
 普通 standard 任务（包含纯数字人与素材匹配）在组装前统一按 ASR 音频和数字人画面轨的较短时长裁尾，画面轨时长向下取整到毫秒。截点之后的切片、匹配不进入合成；跨截点的中英文字幕与关键词保留完整文字，只缩短显示时间。原始 ASR、切片、翻译和匹配流程不变，回执保留在执行日志，IMS 与 Remotion 使用同一裁后快照。恢复时复用已保存的探测与裁剪结果；已保存 Remotion 结果的历史任务和操练场封存样本保持原时长。
 
@@ -174,7 +174,7 @@ URL 不接受 Markdown 链接、空白、用户名密码或 `#fragment`，允许
 
 以下名称仅在接口内部使用，无需传入。通过上述文案互斥及配音校验后，非空 `text` 为 `standard`；没有非空 `text`、有顶层 `audioUrl` 为 `materials_voice`（`copy` 可省略）；没有顶层配音及非空文案为 `materials_silent`。`videoUrl` 和 `packRules.backgroundMusic.audioUrl` 不参与判断，地址缺省或 null 均视为没有。
 
-- `standard`：仍需非空文案、数字人视频和配音。省略 `materials` 跳过匹配，数字人铺满音频；显式数组保留匹配流程。保存请求时保留 `materials` 缺省状态，旧任务依据已保存字段恢复，不重新解释原始日志。
+- `standard`：仍需非空文案、数字人视频和配音。省略 `materials` 或传 `[]` 时跳过匹配，全程使用数字人画面。仅非空数组启用素材匹配。保存请求时保留 `materials` 缺省状态，旧任务依据已保存字段恢复，不重新解释原始日志。
 - `materials_voice`：ASR 获取配音原始总时长（含静音）；有文案才进行字幕切片，没有文案不生成字幕。按素材顺序铺满完整配音，字幕间隙不影响画面，不调用素材匹配。
 - `materials_silent`：以 `processRules.videoDuration` 为总长，跳过 ASR、正文切片和匹配，有非空标题时只调用一次模型提取标题关键词；始终不生成字幕，新请求不得附带非空 `text/copy`。请求 `title` 使用模板标题样式与时间区间，保留原文换行、标点和模板花字及动画，按返回的 `title_keyword` 应用模板关键词样式。标题为空就不显示，也不调用提词模型。
 
@@ -504,7 +504,7 @@ ZOS_DELETE_OBJECTS=false
 - `COMPOSITION_PUBLIC_BASE_URL` 可填 `http://公网IP:端口` 或 HTTPS 域名，可包含部署路径前缀；不要附加 `/api/v1/video-compositions`，不能包含查询参数。应确保生成的回调路径能到达该后端。
 - 任务已保存的回调地址和截止时间不会随 `.env` 修改而更新；本地超时也不代表云端任务已被取消。
 
-素材匹配使用 `SEGMENT_MATCH_BASE_URL` 和可选的 `SEGMENT_MATCH_AUTHORIZATION`，仅 standard 显式传 `materials` 时要求匹配地址。两个纯素材模式不依赖匹配配置；普通 standard 任务及包含视频素材的纯素材任务，服务端 PATH 还须有 `ffprobe`，单个探测使用 `COMPOSITION_HTTP_TIMEOUT_SECONDS` 超时，取消或超时回收子进程。FFprobe 白名单包含 HTTP 代理所需的 `httpproxy`；探测失败的退出码及脱敏 stderr 保存到 `timeline.json` 的 `error_log`，查询与回调仍返回固定错误摘要。无语音模式不依赖 ASR，有非空标题时需要切片模型配置；有语音模式仍依赖 ASR，有文案或非空标题时要求切片配置。所有模式仍需 IMS、ZOS、数据库和 FFmpeg；缺少所需配置或工具时受理返回 503。参见 `server/.env.example`。
+素材匹配使用 `SEGMENT_MATCH_BASE_URL` 和可选的 `SEGMENT_MATCH_AUTHORIZATION`，仅 `standard` 模式传入非空 `materials` 数组时要求匹配地址。两个纯素材模式不依赖匹配配置；普通 standard 任务及包含视频素材的纯素材任务，服务端 PATH 还须有 `ffprobe`，单个探测使用 `COMPOSITION_HTTP_TIMEOUT_SECONDS` 超时，取消或超时回收子进程。FFprobe 白名单包含 HTTP 代理所需的 `httpproxy`；探测失败的退出码及脱敏 stderr 保存到 `timeline.json` 的 `error_log`，查询与回调仍返回固定错误摘要。无语音模式不依赖 ASR，有非空标题时需要切片模型配置；有语音模式仍依赖 ASR，有文案或非空标题时要求切片配置。所有模式仍需 IMS、ZOS、数据库和 FFmpeg；缺少所需配置或工具时受理返回 503。参见 `server/.env.example`。
 
 ## 7. 可选的客户端 IMS 配置
 

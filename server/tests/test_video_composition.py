@@ -98,7 +98,7 @@ def test_empty_video_url_accepts_material_modes(upstreams, client, composition_c
 @pytest.mark.parametrize("patch", [
     {"text": "正文", "copy": "正文"}, {"text": "数字人", "copy": "素材字幕"},
     {"text": "正文", "audioUrl": None}, {"copy": "字幕", "audioUrl": None},
-    {"text": "正文", "videoUrl": None}, {"copy": "字幕", "materials": []},
+    {"text": "正文", "videoUrl": None}, {"copy": "字幕", "materials": []}, {"text": " ", "materials": []},
     {"text": "正文", "videoUrl": ""}, {"videoUrl": " "}, {"videoUrl": "not-a-url"},
     *[{field: value} for field in ("text", "copy") for value in (0, False, [], {}, "字" * 20001)],
 ])
@@ -366,9 +366,10 @@ async def test_material_assembling_recovery_uses_saved_durations(upstreams, comp
 
 @pytest.mark.parametrize("materials", [None, [], [{"fileUrl": "https://media.example.test/asset.png", "type": "image"}]],
                          ids=["omitted", "empty", "candidates"])
-def test_materials_presence_selects_matching(upstreams, client, composition_case, materials):
-    """缺省只合成数字人；显式数组仍匹配，三种请求均保留字幕、转存、查询和通知。"""
+def test_only_nonempty_materials_enable_matching(upstreams, client, composition_case, materials):
+    """即使开启旧素材开关，缺省和空数组也只合成数字人，非空数组才匹配并插入素材。"""
     request = composition_case["request"]
+    request["packRules"] = {"materialSwitch": True}
     if materials is None:
         request.pop("materials")
     else:
@@ -386,10 +387,10 @@ def test_materials_presence_selects_matching(upstreams, client, composition_case
     assert ("materials" in saved["request"]) == (materials is not None)
     assert upstreams["asr_calls"] == upstreams["segment_calls"] == len(upstreams["submits"]) == 1
     assert upstreams["gets"] == []
-    assert len(upstreams["audio_probes"]) == int(materials is not None)
+    assert upstreams["audio_probes"] == ([request["audioUrl"]] if materials else [])
     timeline = saved["timeline"]
     clips = timeline["VideoTracks"][0]["VideoTrackClips"]
-    if materials is None:
+    if not materials:
         assert upstreams["posts"] == []
         assert not any(key.startswith("match_") for key in saved)
         assert len(clips) == 1 and clips[0]["MediaURL"] == request["videoUrl"]
@@ -398,10 +399,7 @@ def test_materials_presence_selects_matching(upstreams, client, composition_case
         assert saved["request"]["materials"] == materials
         assert len(upstreams["posts"]) == 1
         assert clips[1]["MediaURL"] == asset_url
-        if materials:
-            assert upstreams["posts"][0]["asset_url_list"] == [{"file_url": asset_url, "type": "image"}]
-        else:
-            assert "asset_url_list" not in upstreams["posts"][0]
+        assert upstreams["posts"][0]["asset_url_list"] == [{"file_url": asset_url, "type": "image"}]
     assert timeline["AudioTracks"][0]["AudioTrackClips"][0]["Out"] == 8
     subtitles = timeline["SubtitleTracks"][1]["SubtitleTrackClips"]
     assert [item["Content"] for item in subtitles] == ["甲乙丙丁", "戊己庚辛"]
@@ -489,17 +487,21 @@ async def test_remotion_capacity_precedes_paid_steps(upstreams, composition_case
 
 @pytest.mark.anyio
 @pytest.mark.parametrize("stage", ["queued", "template", "assembling"])
-async def test_avatar_recovery_keeps_omitted_materials(upstreams, composition_case, composition_runtime, stage):
-    """从数据库恢复缺省字段的任务仍跳过匹配，已保存的切片不重复调用 ASR 或切片。"""
+@pytest.mark.parametrize("materials", [None, []], ids=["omitted", "empty"])
+async def test_avatar_recovery_skips_matching(upstreams, composition_case, composition_runtime, stage, materials):
+    """恢复缺省或空素材列表的口播仍跳过匹配，已保存的切片不重复调用 ASR 或切片。"""
     store.initialize_schema()
-    composition_case["request"].pop("materials")
+    if materials is None:
+        composition_case["request"].pop("materials")
+    else:
+        composition_case["request"]["materials"] = materials
     record = await composition_runtime.accept(CompositionRequest.model_validate(composition_case["request"]), "http://testserver")
     if stage == "template":
         store.advance(record, "template")
     elif stage == "assembling":
         await service.Job(composition_runtime, record, composition_runtime.settings).prepare()
     restored = store.get(record["task_id"])
-    assert restored["stage"] == stage and "materials" not in restored["data"]["request"]
+    assert restored["stage"] == stage and restored["data"]["request"].get("materials") == materials
     await composition_runtime._execute(restored)
     saved = store.get(record["task_id"])
     assert saved["status"] == "succeeded"
@@ -534,13 +536,15 @@ def test_null_background_music_disables_music(upstreams, client, composition_cas
     assert [clip["MediaURL"] for clip in audio_clips] == ([] if mode == "materials_silent" else [request["audioUrl"]])
 
 
-@pytest.mark.parametrize("mode", ["standard_materials", "standard_avatar", "materials_voice", "materials_silent"])
+@pytest.mark.parametrize("mode", ["standard_materials", "standard_avatar", "standard_empty", "materials_voice", "materials_silent"])
 def test_blank_match_address_only_blocks_matching(upstreams, client, composition_case, monkeypatch, mode):
-    """匹配地址留空时，仅显式传 materials 的标准模式拒绝受理，其他三种组合正常完成。"""
+    """匹配地址留空时，仅有非空候选列表的标准口播拒绝受理。"""
     monkeypatch.setenv("SEGMENT_MATCH_BASE_URL", "")
     request = dict(composition_case["request"])
     if mode == "standard_avatar":
         request.pop("materials")
+    elif mode == "standard_empty":
+        request["materials"] = []
     if mode.startswith("materials_"):
         request.pop("videoUrl")
         script = request.pop("text")
@@ -1151,7 +1155,7 @@ def test_missing_ffmpeg_rejected_before_accept(upstreams, client, composition_ca
 
 
 @pytest.mark.parametrize("field,value", [
-    ("text", " "), ("styleId", "old-external-id"), ("audioUrl", "http://media.test/a"),
+    ("styleId", "old-external-id"), ("audioUrl", "http://media.test/a"),
     ("videoUrl", "[视频](https://media.test/a)"), ("videoUrl", "https://user:pass@media.test/a"),
     ("materials", None),
     ("materials", [{"fileUrl": "https://media.test/a"}]),

@@ -15,7 +15,9 @@ from server.video_composition.schema import CompositionRequest, Segment
 @pytest.mark.parametrize("materials", [None, [], [{"fileUrl": "https://media.example.test/a?x=a%2Fb", "type": "image"}]])
 def test_match_request_mapping_and_optional_candidates(composition_case, materials):
     """所有候选模式均原样透传编号、秒数、关键词、等级和分组，且只序列化一次。"""
-    if materials is not None:
+    if materials is None:
+        composition_case["request"].pop("materials")
+    else:
         composition_case["request"]["materials"] = materials
     composition_case["segments"][0]["subtitle_parts"] = [
         {"text": "甲乙", "start_time": 1, "end_time": 2},

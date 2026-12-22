@@ -127,9 +127,9 @@ MySQL 单独列保存唯一名称、ID 和时间，JSON 保存完整编辑配置
 
 所有模式均接受 `packRules.backgroundMusic: null`，表示不使用背景音乐，等同于省略该字段或传 `audioSwitch: false`。
 
-统一入口先按原始文案字段确定内部模式：非空 `text` 为 standard（必须有 `videoUrl` 和 `audioUrl`）；无非空 `text`、有顶层 `audioUrl` 为 materials_voice（`copy` 提供字幕，可省略）；无配音且无文案为 materials_silent。文案缺省、null、空串或纯空白均视为空；`text` 与 `copy` 同时非空，或有非空文案却没有配音，均返回 422。`videoUrl` 和背景音乐不参与分流。请求不用传 `compositionMode`，服务端将已判定模式保存在 `video_compositions.data.request.compositionMode`，后续读取保存值；旧任务没有模式字段时仍按原 URL 规则恢复。standard 省略 `materials` 为纯数字人，显式数组才匹配；两个纯素材模式要求非空素材数组，严格按顺序拼接且不调用匹配。视频使用 FFprobe 获取实际视频流时长，图片每张 3 秒，超长裁尾、不足异步失败。判定模式后才把 `copy` 合并为内部 `text`；有语音默认以 ASR 配音总长合成；普通 standard 任务在组装前再取数字人画面轨与配音时长的较小值，有文案才切片生成字幕。无语音以 `processRules.videoDuration`（有限正数秒，可为小数，不接受布尔值或数字字符串）合成，始终无字幕，`title` 使用模板标题样式、动画与时间区间。纯素材缺少文字对象时回退内置默认样式，正文仍取请求，不保存回模板。素材原声静音，背景音乐仍可选。无语音不依赖 ASR／匹配配置，有非空标题时需要切片模型配置并仅提取标题关键词；普通 standard 任务及纯素材含视频时 PATH 需有 `ffprobe`；探测白名单包含 HTTP 代理所需的 `httpproxy`，失败的退出码与脱敏诊断写入 `timeline.json`。字段矩阵和完整请求示例见 [视频合成 API 文档](src/server/video_composition/api.md#三种模式)。
+统一入口先按原始文案字段确定内部模式：非空 `text` 为 standard（必须有 `videoUrl` 和 `audioUrl`）；无非空 `text`、有顶层 `audioUrl` 为 materials_voice（`copy` 提供字幕，可省略）；无配音且无文案为 materials_silent。文案缺省、null、空串或纯空白均视为空；`text` 与 `copy` 同时非空，或有非空文案却没有配音，均返回 422。`videoUrl` 和背景音乐不参与分流。请求不用传 `compositionMode`，服务端将已判定模式保存在 `video_compositions.data.request.compositionMode`，后续读取保存值；旧任务没有模式字段时仍按原 URL 规则恢复。standard 仅在 `materials` 为非空数组时匹配素材。两个纯素材模式要求非空素材数组，严格按顺序拼接且不调用匹配。视频使用 FFprobe 获取实际视频流时长，图片每张 3 秒，超长裁尾、不足异步失败。判定模式后才把 `copy` 合并为内部 `text`；有语音默认以 ASR 配音总长合成；普通 standard 任务在组装前再取数字人画面轨与配音时长的较小值，有文案才切片生成字幕。无语音以 `processRules.videoDuration`（有限正数秒，可为小数，不接受布尔值或数字字符串）合成，始终无字幕，`title` 使用模板标题样式、动画与时间区间。纯素材缺少文字对象时回退内置默认样式，正文仍取请求，不保存回模板。素材原声静音，背景音乐仍可选。无语音不依赖 ASR／匹配配置，有非空标题时需要切片模型配置并仅提取标题关键词；普通 standard 任务及纯素材含视频时 PATH 需有 `ffprobe`；探测白名单包含 HTTP 代理所需的 `httpproxy`，失败的退出码与脱敏诊断写入 `timeline.json`。字段矩阵和完整请求示例见 [视频合成 API 文档](src/server/video_composition/api.md#三种模式)。
 
-standard 模式中，请求不包含 `materials` 时为纯数字人：跳过素材匹配，按 `audioUrl` 的 ASR 原始总时长与数字人画面轨时长的较小值合成，字幕继续按文案切片和模板时间规则显示。显式 `materials: []` 保留素材匹配但不指定候选，非空数组携带候选匹配，`null` 返回 422。需要保留此前缺省字段也匹配的行为时，调用方须改为显式传入 `[]`；已有任务继续按已保存的请求和阶段恢复。
+在 `standard` 模式中，省略 `materials` 或传 `[]` 都按纯数字人口播合成，跳过素材匹配。服务端按 `audioUrl` 的 ASR 原始总时长与数字人画面轨时长的较小值合成，字幕继续按文案切片和模板时间规则显示。需要匹配时请传入至少一条候选素材。传 `null` 返回 422。已有任务继续按已保存的请求和阶段恢复。
 
 实际提交素材匹配前，用 FFprobe 的 `format.duration` 探测 `audioUrl` 文件总时长，作为秒制浮点数 `audio_duration` 发送，不主动舍入小数；它只补充匹配请求，不替换 ASR 时长、字幕或成片时钟。探测沿用 `COMPOSITION_HTTP_TIMEOUT_SECONDS`，读取失败、超时或时长无效时省略字段并继续匹配，`matching.json` 的 `output` 保存 `audio_duration_omitted` 事件，含未传标记、原因及脱敏异常详情。请求体随任务保存，匹配恢复不重新探测或提交；跳过匹配的模式不做这次探测。
 
@@ -137,7 +137,7 @@ standard 模式中，请求不包含 `materials` 时为纯数字人：跳过素�
 
 视频时长优先读取首个视频轨的 `duration`；缺失或为 `N/A` 时读取该轨 `DURATION` 标签（`HH:MM:SS.小数`），普通标签缺失时兼容 `DURATION-eng`、`DURATION-ZH` 等两至三字母语言后缀，标签名不区分大小写，扣除视频轨起始偏移后仍须为有限正数。真实媒体测试覆盖 MP4、WebM（VP8/VP9）和 MKV，并检查音轨更长、语言标签与视频起点偏移的情况。不使用容器或音轨时长代替；两种视频轨时长信息均不可用的素材（如部分 FLV）仍异步报 `material_probe_failed`，具体原因写入 `timeline.json`。测试环境有 FFmpeg/FFprobe 时运行真实样本，无工具时跳过；后端集成工作流安装工具并执行这些用例。
 
-`SEGMENT_MATCH_BASE_URL` 在环境变量、`.env` 或 Debug 桌面设置中留空或仅含空白，均视为未配置。只有 standard 显式传入 `materials` 时必须提供有效匹配地址，否则受理返回 503；纯数字人和两个纯素材模式不要求该配置。非空非法地址仍拒绝加载。
+`SEGMENT_MATCH_BASE_URL` 在环境变量、`.env` 或 Debug 桌面设置中留空或仅含空白，均视为未配置。仅当 `standard` 模式传入非空 `materials` 数组时才需要匹配地址，此时缺少配置会返回 503。纯数字人和两个纯素材模式不要求该配置。非空非法地址仍拒绝加载。
 
 `POST /api/v1/video-compositions` 创建任务，HTTP 200 响应为 `{"code":200,"message":"操作成功","data":"任务ID"}`；`GET /api/v1/video-compositions/{taskId}` 查询结果，查询结构保持不变。终态回调仅含 `taskId/status/videoUrl/errorMessage`：成功为 `succeed`、视频直链、null 错误；失败为 `failed`、null 地址、错误摘要。回调 ID 与创建响应的 `data` 一致，内部和查询的成功状态仍为 `succeeded`。模板按 `tracks[].editor` 读取，标题取请求 `title`，关键词取原切片；字幕使用切片原文与时间，由合成时间线保留中英文问号、数字内部的小数点并去除其他标点；已有快照中的 `subtitle_parts` 仍可读取。素材匹配仍接收原切片文字与时间，结果的数量、编号、顺序及起止时间严格校验，文字仅允许首尾空白差异；字幕继续取本地切片，原始匹配回执保留在脱敏日志中。标题和字幕的模板示例文字不进入成片，气泡对象使用其模板示例文字。
 

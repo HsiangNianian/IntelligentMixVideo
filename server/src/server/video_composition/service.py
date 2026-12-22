@@ -51,9 +51,8 @@ def render_preflight(config: ClientSettings | None = None) -> Settings:
 def preflight(request: CompositionRequest, config: ClientSettings | None = None) -> Settings:
     """只检查本模式使用的配置和媒体工具，不执行成本调用。"""
     settings = render_preflight(config)
-    if request.composition_mode == "standard":
-        if "materials" in request.model_fields_set and settings.match_base_url is None:
-            raise ValueError("缺少素材匹配配置")
+    if request.needs_matching and settings.match_base_url is None:
+        raise ValueError("缺少素材匹配配置")
     if request.overlay_url is not None:
         client_overlay.require_libvpx_decoders()
     if (request.composition_mode in ("standard", "segmented") or request.overlay_url is not None or any(item.type == "video" for item in request.materials)) and shutil.which("ffprobe") is None:
@@ -550,8 +549,7 @@ class Job:
         request = CompositionRequest.from_snapshot(self.record["data"]["request"])
         grouped = self.record["data"].get("segmented")
         await self.runtime.sync(preflight, request, config)
-        needs_matching = request.composition_mode == "standard" and "materials" in request.model_fields_set
-        if needs_matching and not self.record["data"].get("callback_base_url"):
+        if request.needs_matching and not self.record["data"].get("callback_base_url"):
             raise CompositionError("callback_address_missing", "任务缺少受理时的基础地址，无法生成匹配回调地址", "matching")
         await self.save("template")
         if "template" not in self.record["data"]:
@@ -633,7 +631,7 @@ class Job:
             segment_input = {"title": request.title}
             segmented = await self.runtime.step(self.record, "segmentation", lambda: self.runtime.sync(segment, segment_input), segment_input)
         segmented = await self.translate_texts(segmented, request)
-        if not needs_matching:
+        if not request.needs_matching:
             await self.runtime.log(self.record, "step_skipped", step="matching", output={"reason": "本模式或请求未启用素材匹配"})
             prepared = {"duration_ms": duration_ms}
             if request.text or (request.title and request.title.strip()):
