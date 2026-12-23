@@ -124,12 +124,14 @@ async def test_images_cover_target_without_probing(monkeypatch, duration, extend
     ({"streams": [{"tags": {"DURATION": "00:00:NaN"}}]}, 0, None),
     ({"streams": [{"start_time": "3", "tags": {"DURATION": "00:00:03"}}]}, 0, None),
     ({"streams": [{}], "format": {"duration": "20"}}, 0, None),
+    ({"streams": [{}], "format": {"duration": "1.5", "nb_streams": 1}}, 0, 1.5),
+    ({"streams": [{}], "format": {"duration": "20", "nb_streams": 2}}, 0, None),
     ({"streams": []}, 0, None), ({"streams": [{"duration": "N/A"}]}, 0, None),
     ({"streams": [{"duration": "NaN"}]}, 0, None), ({"streams": [{"duration": "0"}]}, 0, None),
     ({"streams": [{"duration": "2"}]}, 1, None),
 ])
 async def test_probe_uses_video_stream_and_rejects_unknown(monkeypatch, payload, returncode, expected):
-    """只接受视频流有效时长，不把长音轨的容器时长、无视频或损坏输出当作可用素材。"""
+    """仅单流视频可回退容器时长，多流、流数未知或损坏时不能用容器时长代替。"""
     async def communicate():
         """模拟 ffprobe 的有限 JSON 输出。"""
         return json.dumps(payload).encode(), b""
@@ -138,7 +140,7 @@ async def test_probe_uses_video_stream_and_rejects_unknown(monkeypatch, payload,
         """检查不经 shell 且限制协议，带签名地址作为单个参数保留。"""
         assert args[-1] == "https://media.test/a.mp4?token=a%2Fb&x=1"
         assert args[args.index("-select_streams") + 1] == "v:0"
-        assert args[args.index("-show_entries") + 1] == "stream=duration,start_time:stream_tags"
+        assert args[args.index("-show_entries") + 1] == "stream=duration,start_time:stream_tags:format=duration,nb_streams"
         protocols = args[args.index("-protocol_whitelist") + 1].split(",")
         assert "httpproxy" in protocols and "file" not in protocols
         assert kwargs["stderr"] == asyncio.subprocess.PIPE

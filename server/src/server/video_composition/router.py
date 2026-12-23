@@ -8,8 +8,18 @@ from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from ..client_config import parse_config
 from .settings import ClientSettings
-from . import client_overlay, execution_log, store
-from .schema import AcceptedResponse, CompositionRequest, MatchCallback, OverlayUploadResponse, PlaygroundRequest, TaskResponse
+from . import client_overlay, execution_log, material_upload, store
+from .schema import (
+    AcceptedResponse,
+    CompositionRequest,
+    MatchCallback,
+    MaterialCheckRequest,
+    MaterialCheckResponse,
+    MaterialUploadResponse,
+    OverlayUploadResponse,
+    PlaygroundRequest,
+    TaskResponse,
+)
 from .segmented import SegmentedRequest
 
 router = APIRouter(prefix="/api/v1/video-compositions", tags=["video-composition"])
@@ -121,6 +131,56 @@ async def upload_overlay(request: Request) -> OverlayUploadResponse:
         if not isinstance(file, StarletteUploadFile):
             raise HTTPException(422, "缺少上传文件字段 file")
         return OverlayUploadResponse.model_validate(await client_overlay.upload_overlay(file))
+    finally:
+        await form.close()
+
+
+@router.post("/materials/check", status_code=200, response_model=MaterialCheckResponse)
+async def check_materials(payload: MaterialCheckRequest) -> MaterialCheckResponse:
+    """按客户端计算的 SHA-256 批量探测 ZOS 已有镜头素材，命中即秒传复用。"""
+    results = await material_upload.check_materials([item.model_dump() for item in payload.items])
+    return MaterialCheckResponse.model_validate({"items": results})
+
+
+@router.post(
+    "/materials",
+    status_code=201,
+    response_model=MaterialUploadResponse,
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "multipart/form-data": {
+                    "schema": {
+                        "type": "object",
+                        "required": ["file"],
+                        "properties": {
+                            "file": {"type": "string", "format": "binary"},
+                            "sha256": {"type": "string"},
+                        },
+                    }
+                }
+            },
+        }
+    },
+)
+async def upload_material(request: Request) -> MaterialUploadResponse:
+    """接收本地镜头视频或图片，先在入站阶段限制请求体体积，再核验完整性与可选 SHA-256 去重上传至 ZOS。"""
+    max_bytes = material_upload.MAX_MATERIAL_BYTES
+    form = await read_bounded_multipart(
+        request,
+        max_file_bytes=max_bytes,
+        limit_detail=f"素材文件超过大小限制（最大 {max_bytes // (1024 * 1024)} MiB）",
+    )
+    try:
+        file = form.get("file")
+        if not isinstance(file, StarletteUploadFile):
+            raise HTTPException(422, "缺少上传文件字段 file")
+        raw_sha256 = form.get("sha256")
+        expected_sha256 = raw_sha256 if isinstance(raw_sha256, str) else None
+        return MaterialUploadResponse.model_validate(
+            await material_upload.upload_material(file, expected_sha256=expected_sha256)
+        )
     finally:
         await form.close()
 

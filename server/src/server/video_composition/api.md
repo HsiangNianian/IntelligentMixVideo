@@ -12,6 +12,8 @@
 | POST | `/api/v1/video-compositions/segmented` | 用已准备的片头、素材组和片尾创建 ME / TC 混剪任务 |
 | POST | `/api/v1/video-compositions/playground` | 复用固定中英样本，按新模板创建合成任务 |
 | POST | `/api/v1/video-compositions/overlays` | 上传端侧渲染的透明 WebM，无损重封装并发布至 ZOS 返回 `overlayUrl` |
+| POST | `/api/v1/video-compositions/materials/check` | 按 SHA-256 批量检查镜头素材是否已在 ZOS 存在（零流量秒传） |
+| POST | `/api/v1/video-compositions/materials` | 上传本地镜头视频/图片至 ZOS，按内容哈希自动去重复用 |
 | GET | `/api/v1/video-compositions/{taskId}` | 查询状态和成片地址 |
 | GET | `/api/v1/video-compositions/{taskId}/logs?module=...` | 按模块读取本机任务日志或全部错误详情 |
 | POST | `/api/v1/video-compositions/{taskId}/segment-match-callback?token=...` | 素材库向 IMV 回传匹配结果 |
@@ -182,7 +184,7 @@ URL 不接受 Markdown 链接、空白、用户名密码或 `#fragment`，允许
 
 实际调用素材匹配时，服务端通过 FFprobe 探测 `audioUrl` 文件总秒数，以不主动舍入的浮点数写入上游请求 `audio_duration`；调用方无需新增参数。探测失败或时长无效时省略该字段并继续匹配，在任务 `matching` 日志的 `output` 中记录 `audio_duration_omitted`、`audio_duration_sent: false`、原因与脱敏异常详情。此值只用于匹配，原有 ASR 总时长和合成规则不变；不匹配的模式不探测，也不发送 `videoDuration`。
 
-未指定 `processRules.shotDurations` 时，两个纯素材模式均使用后端 FFprobe 读取视频流实际时长，图片默认每张 3 秒。按顺序探测至足够覆盖目标，不访问后续未使用素材。提供 `overlayUrl` 或使用 `materials_voice` 时，若素材总时长不足且最后一项是图片，将这张图片延长至成片结束，其余素材时长与顺序保持不变；只有一张图片时覆盖整段成片。末尾是视频或未提供 `overlayUrl` 的 `materials_silent` 任务，时长不足仍报 `materials_duration_insufficient`。视频无法读取或缺少有效视频流时长报 `material_probe_failed`，不拿可能更长的容器音轨时长代替。POST 先返回任务 ID，以上错误通过查询与终态回调报告，不提交 IMS。超长时裁切最后实际使用的素材（图片也可裁短），相等则完整使用，不循环补足。素材时长快照（含延长后的末图时长）保存后，恢复组装不再探测。
+未指定 `processRules.shotDurations` 时，两个纯素材模式均使用后端 FFprobe 读取视频流实际时长，图片默认每张 3 秒。按顺序探测至足够覆盖目标，不访问后续未使用素材。提供 `overlayUrl` 或使用 `materials_voice` 时，若素材总时长不足且最后一项是图片，将这张图片延长至成片结束，其余素材时长与顺序保持不变；只有一张图片时覆盖整段成片。末尾是视频或未提供 `overlayUrl` 的 `materials_silent` 任务，时长不足仍报 `materials_duration_insufficient`。视频无法读取或缺少有效视频流时长报 `material_probe_failed`，只有 FFprobe 确认文件仅含一个视频流且没有其他流时，才可用容器时长补充缺失的流时长。POST 先返回任务 ID，以上错误通过查询与终态回调报告，不提交 IMS。超长时裁切最后实际使用的素材（图片也可裁短），相等则完整使用，不循环补足。素材时长快照（含延长后的末图时长）保存后，恢复组装不再探测。
 
 模板里有 Remotion 字效作用于标题或底部字幕（`remotion` 轨道的 `text_target`）时，这段文字由叠加视频显示，IMS 时间线不生成对应的标题或字幕，也不为它补默认样式；Remotion 片段本身不进入 IMS 时间线。
 
@@ -541,3 +543,6 @@ AccessKey ID/Secret 必填，临时凭据填写 SecurityToken；地域与官方 
 - 未指定逐镜时长时，`assembling` 阶段对纯素材图片底片允许延长末图至目标时长；通过 SSRF 防护客户端下载文件（上限 512 MiB），先核验分辨率（≤ 4096×4096 且像素 ≤ 4096×2160）与时长上限（≤ 600 秒），再在受限子进程（CPU/内存与线程限制）内以 `libvpx-vp9`/`libvpx` 核验 WebM/Matroska 容器、VP8/VP9 编码、`yuva420p` 像素格式及 `alpha_mode=1` 标签；随后执行无损 `ffmpeg -c:v copy` 重封装补齐流级 `DURATION` 标签与准确容器时长（不重编码），上传 ZOS `overlay.webm` 后复用原有叠加轨注入 IMS（显示时长取实测时长与目标成片时长的较小值）。
 - 失败时按阶段落入 `remotion` 日志模块，对应错误码：`overlay_download_failed`、`overlay_invalid`、`overlay_remux_failed`、`overlay_upload_failed`。
 - 客户端也可通过 `POST /api/v1/video-compositions/overlays`（`multipart/form-data`，字段 `file`）直接上传端侧渲染的透明 WebM：服务端完成上述尺寸/时长/Alpha 核验、确定性无损 `ffmpeg -c:v copy -fflags +bitexact` 重封装后，按产物 `SHA-256` 生成固定对象路径 `imv/video_composition/overlays/{sha256[:2]}/{sha256}.webm`，先通过 ZOS `head_object` 判重并核验匿名可读，已存在则跳过重复上传并标记 `reused: true`，最终返回 HTTP 201 与 `{overlayUrl, duration, width, height, fps, frames, bytes, sha256, reused}`（空文件或非法透明视频返回 422，超过 512 MiB 返回 413，缺少 `libvpx` 或 ZOS 配置返回 503）；同一批多套镜头排序方案可直接复用返回的 `overlayUrl`。
+- 本地镜头素材复用与上传：
+  - `POST /api/v1/video-compositions/materials/check` 接收 `{items: [{sha256, size, ext}]}`（最多 50 条，支持 `mp4/mov/webm/mkv/jpg/jpeg/png/webp`，`.jpeg` 规范化为 `.jpg`），按 `imv/video_composition/materials/{sha256[:2]}/{sha256}.{ext}` 对 ZOS 执行 `head_object` 与匿名读取核验，返回同序 `{items: [{sha256, exists, fileUrl, type}]}`，命中条目客户端可直接复用，无需重新上传视频字节。
+  - `POST /api/v1/video-compositions/materials`（`multipart/form-data`，字段 `file` 及可选 `sha256`）对未命中素材流式校验体积（≤ 200 MiB，超限返回 413）、可选摘要一致性和媒体可读性。图片须在 4000 万像素内通过格式校验和像素解码，视频时长须在 600 秒内，上传与合成均只允许单流视频回退容器时长。非法素材返回 422。校验通过后经 `zos.upload_public_if_absent` 去重上传，返回 HTTP 201 与 `{fileUrl, type, sha256, bytes, reused}`（ZOS 不可用或缺少 `ffprobe` 返回 503）。

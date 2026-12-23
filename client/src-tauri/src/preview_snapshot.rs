@@ -110,3 +110,13 @@ fn snapshot(view: tauri::webview::PlatformWebview, reply: Reply, _document_size:
             .takeSnapshotWithConfiguration_completionHandler(None, &block);
     }
 }
+
+/// 移动端平台未接入桌面 WebView 合成器原生截图，显式返回不支持以便前端回退。
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+fn snapshot(
+    _view: tauri::webview::PlatformWebview,
+    reply: Reply,
+    _document_size: Option<[u32; 2]>,
+) {
+    let _ = reply.send(Err("当前平台暂不支持原生模板预览截图".into()));
+}

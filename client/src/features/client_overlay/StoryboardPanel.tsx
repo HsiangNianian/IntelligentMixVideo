@@ -1,11 +1,17 @@
-/** 分镜口播、自由时长与端侧镜头排序面板：管理分镜文案/秒数、公网素材分组，生成并勾选多套排序方案。 */
-import { useMemo, useState } from "react";
+/** 分镜口播、自由时长与端侧镜头排序面板：管理分镜文案/秒数、公网/本地秒传素材分组，生成并勾选多套排序方案。 */
+import { useEffect, useMemo, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { toast } from "sonner";
-import { Plus, Shuffle, Trash2 } from "lucide-react";
+import { Loader2, Plus, Shuffle, Trash2, Upload } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  MaterialUploadError,
+  SUPPORTED_MATERIAL_ACCEPT,
+  mergeUniqueUrls,
+  uploadLocalMaterials,
+} from "./materialUploader";
 import {
   parseAssetUrls,
   planShots,
@@ -23,15 +29,17 @@ export interface RawAssetGroup {
 }
 
 interface StoryboardPanelProps {
+  serviceBase: string;
   shots: StoryboardShot[];
   onChangeShots: (next: StoryboardShot[]) => void;
   rawGroups: RawAssetGroup[];
-  onChangeRawGroups: (next: RawAssetGroup[]) => void;
+  onChangeRawGroups: Dispatch<SetStateAction<RawAssetGroup[]>>;
   selectedPlans: ShotAsset[][];
   onChangeSelectedPlans: (next: ShotAsset[][]) => void;
   timingError: string;
   totalSeconds: number;
   disabled?: boolean;
+  onLog?: (line: string) => void;
 }
 
 const PAGE_SIZE = 6n;
@@ -41,6 +49,7 @@ const assetKey = (item: ShotAsset) => item.url;
 
 /** 端侧分镜排序交互区：不固定镜数与时长，全部在客户端本地计算排列并供批量复用同一 overlayUrl。 */
 export function StoryboardPanel({
+  serviceBase,
   shots,
   onChangeShots,
   rawGroups,
@@ -50,9 +59,71 @@ export function StoryboardPanel({
   timingError,
   totalSeconds,
   disabled = false,
+  onLog,
 }: StoryboardPanelProps) {
   const [mode, setMode] = useState<"balanced" | "all">("balanced");
   const [pageStart, setPageStart] = useState(0n);
+  const [uploadingGroupId, setUploadingGroupId] = useState<string | null>(null);
+  const [groupNotice, setGroupNotice] = useState<Record<string, {
+    text: string; isError?: boolean; retryFiles?: File[];
+  }>>({});
+  const uploadRef = useRef<AbortController | null>(null);
+  const fileInputsRef = useRef<Record<string, HTMLInputElement | null>>({});
+
+  // 离开面板或切换服务时停止旧上传，不跨服务保留待重试的文件。
+  useEffect(() => {
+    setUploadingGroupId(null);
+    setGroupNotice({});
+    return () => {
+      uploadRef.current?.abort();
+      uploadRef.current = null;
+    };
+  }, [serviceBase]);
+
+  /** 只追加到最新状态中同 ID 的组，保留等待期间的其他修改，重新计算可选方案。 */
+  function appendUrls(groupId: string, urls: string[]) {
+    if (!urls.length) return;
+    onChangeRawGroups((current) => current.map((item) =>
+      item.id === groupId ? { ...item, urlsText: mergeUniqueUrls(item.urlsText, urls) } : item,
+    ));
+    onChangeSelectedPlans([]);
+  }
+
+  /** 秒传查重后上传缺失项，失败也保留成功链接，只向用户提供未完成文件的重试。 */
+  async function handleLocalFiles(groupId: string, groupName: string, files: File[]) {
+    if (!files.length || uploadRef.current) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    uploadRef.current = controller;
+    setUploadingGroupId(groupId);
+    setGroupNotice((prev) => ({ ...prev, [groupId]: { text: `准备处理 ${files.length} 个本地素材...` } }));
+    try {
+      const batch = await uploadLocalMaterials(files, serviceBase, (text) => {
+        if (!signal.aborted) setGroupNotice((prev) => ({ ...prev, [groupId]: { text } }));
+      }, signal);
+      if (signal.aborted) return;
+      appendUrls(groupId, batch.urls);
+      const summaryText = `已处理 ${batch.stats.total} 个素材：秒传复用 ${batch.stats.reused} 个，新上传 ${batch.stats.uploaded} 个`;
+      setGroupNotice((prev) => ({ ...prev, [groupId]: { text: summaryText } }));
+      onLog?.(`「${groupName}」${summaryText}`);
+    } catch (error) {
+      if (signal.aborted) return;
+      const msg = error instanceof Error ? error.message : String(error);
+      const partial = error instanceof MaterialUploadError ? error : null;
+      if (partial) appendUrls(groupId, partial.completedUrls);
+      setGroupNotice((prev) => ({
+        ...prev, [groupId]: { text: msg, isError: true, retryFiles: partial?.remaining },
+      }));
+      onLog?.(`「${groupName}」本地素材上传失败: ${msg}`);
+    } finally {
+      if (uploadRef.current === controller) {
+        uploadRef.current = null;
+        setUploadingGroupId(null);
+        const input = fileInputsRef.current[groupId];
+        if (input) input.value = "";
+      }
+    }
+  }
 
   const groups = useMemo<ShotGroup<ShotAsset>[]>(
     () => rawGroups.map((item) => ({ name: item.name, items: parseAssetUrls(item.urlsText) })),
@@ -249,6 +320,25 @@ export function StoryboardPanel({
                 }}
               />
               <span className="shrink-0 text-xs text-fg-muted">{groups[gIdx]?.items.length ?? 0} 条</span>
+              <input
+                ref={(el) => { fileInputsRef.current[raw.id] = el; }}
+                type="file"
+                multiple
+                accept={SUPPORTED_MATERIAL_ACCEPT}
+                aria-label={`上传素材组 ${gIdx + 1} 本地素材`}
+                className="hidden"
+                onChange={(e) => void handleLocalFiles(raw.id, raw.name, Array.from(e.target.files ?? []))}
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={disabled || uploadingGroupId !== null}
+                onClick={() => fileInputsRef.current[raw.id]?.click()}
+              >
+                {uploadingGroupId === raw.id ? <Loader2 className="size-3.5 animate-spin" /> : <Upload className="size-3.5" />}
+                本地上传
+              </Button>
               <Button
                 type="button"
                 size="sm"
@@ -256,6 +346,16 @@ export function StoryboardPanel({
                 aria-label={`删除素材组 ${gIdx + 1}`}
                 disabled={disabled || rawGroups.length <= 1}
                 onClick={() => {
+                  if (uploadingGroupId === raw.id) {
+                    uploadRef.current?.abort();
+                    uploadRef.current = null;
+                    setUploadingGroupId(null);
+                  }
+                  setGroupNotice((prev) => {
+                    const next = { ...prev };
+                    delete next[raw.id];
+                    return next;
+                  });
                   const nextGroups = rawGroups.filter((_, i) => i !== gIdx);
                   onChangeRawGroups(nextGroups);
                   onChangeShots(
@@ -278,9 +378,9 @@ export function StoryboardPanel({
             <Textarea
               aria-label={`素材组 ${gIdx + 1} 链接`}
               rows={3}
-              placeholder={"每行粘贴一个公网视频或图片直链：\nhttps://oss.joyfile.net/.../clip1.mp4"}
+              placeholder={"支持点击上方「本地上传」（自动 SHA-256 秒传去重），或每行粘贴公网直链：\nhttps://oss.joyfile.net/.../clip1.mp4"}
               value={raw.urlsText}
-              disabled={disabled}
+              disabled={disabled || uploadingGroupId === raw.id}
               onChange={(e) => {
                 const nextText = e.target.value;
                 const oldItems = groups[gIdx]?.items ?? [];
@@ -303,6 +403,17 @@ export function StoryboardPanel({
                 if (selectedPlans.length > 0) onChangeSelectedPlans([]);
               }}
             />
+            {groupNotice[raw.id] ? (
+              <p className={`text-[11px] ${groupNotice[raw.id].isError ? "text-destructive" : "text-fg-muted"}`}>
+                {groupNotice[raw.id].text}
+              </p>
+            ) : null}
+            {groupNotice[raw.id]?.retryFiles?.length ? (
+              <Button type="button" size="sm" variant="outline" disabled={disabled || uploadingGroupId !== null}
+                onClick={() => void handleLocalFiles(raw.id, raw.name, groupNotice[raw.id].retryFiles!)}>
+                重试未完成的 {groupNotice[raw.id].retryFiles?.length} 个素材
+              </Button>
+            ) : null}
           </div>
         ))}
       </div>

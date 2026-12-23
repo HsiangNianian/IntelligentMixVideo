@@ -65,6 +65,27 @@ export type UploadedOverlayResult = {
   reused?: boolean;
 };
 
+export type MaterialCheckItem = {
+  sha256: string;
+  size: number;
+  ext: string;
+};
+
+export type MaterialCheckResult = {
+  sha256: string;
+  exists: boolean;
+  fileUrl: string | null;
+  type: "video" | "image";
+};
+
+export type UploadedMaterialResult = {
+  fileUrl: string;
+  type: "video" | "image";
+  sha256: string;
+  bytes: number;
+  reused: boolean;
+};
+
 /** 固定内容由服务端读取；同一提交的手动重试沿用 requestId，不自动重发。 */
 export async function createPlayground(mode: CompositionMode, styleId: string, base?: string, requestId?: string): Promise<string> {
   const result = await request<{ data: string }>("/playground", { mode, styleId, ...(requestId ? { requestId } : {}) }, undefined, base);
@@ -95,5 +116,58 @@ export async function uploadClientOverlay(
       throw Object.assign(new Error(`${detail}（${response.status}）`), { status: response.status });
     }
     return (await response.json()) as UploadedOverlayResult;
+  });
+}
+
+/** 按 SHA-256 批量检查镜头素材是否已在 ZOS 存在，命中条目客户端可直接复用免上传。 */
+export async function checkClientMaterials(
+  items: MaterialCheckItem[],
+  base = apiBase(),
+  signal?: AbortSignal,
+): Promise<MaterialCheckResult[]> {
+  return diagnosticTask("前端合成", "POST /video-compositions/materials/check", async (trace) => {
+    const response = await trace.run(() =>
+      fetch(`${base}/api/v1/video-compositions/materials/check`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ items }),
+        signal,
+      }),
+    );
+    if (!response.ok) {
+      const error = await response.json().catch(() => null);
+      const detail = typeof error?.detail === "string" ? error.detail : typeof error?.message === "string" ? error.message : "素材秒传检查失败";
+      throw Object.assign(new Error(`${detail}（${response.status}）`), { status: response.status });
+    }
+    const body = (await response.json()) as { items: MaterialCheckResult[] };
+    return body.items;
+  });
+}
+
+/** 上传单个未命中的本地镜头视频或图片至 ZOS，并携带客户端 SHA-256 做端云一致性校验。 */
+export async function uploadClientMaterial(
+  file: Blob,
+  filename: string,
+  sha256: string,
+  base = apiBase(),
+  signal?: AbortSignal,
+): Promise<UploadedMaterialResult> {
+  return diagnosticTask("前端合成", "POST /video-compositions/materials", async (trace) => {
+    const form = new FormData();
+    form.append("file", file, filename);
+    form.append("sha256", sha256);
+    const response = await trace.run(() =>
+      fetch(`${base}/api/v1/video-compositions/materials`, {
+        method: "POST",
+        body: form,
+        signal,
+      }),
+    );
+    if (!response.ok) {
+      const error = await response.json().catch(() => null);
+      const detail = typeof error?.detail === "string" ? error.detail : typeof error?.message === "string" ? error.message : "镜头素材上传失败";
+      throw Object.assign(new Error(`${detail}（${response.status}）`), { status: response.status });
+    }
+    return (await response.json()) as UploadedMaterialResult;
   });
 }

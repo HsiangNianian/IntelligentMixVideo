@@ -89,6 +89,34 @@ def _is_not_found(exc: ClientError) -> bool:
     return status in (403, 404) or code in {"403", "404", "NoSuchKey", "NotFound", "AccessDenied"}
 
 
+def check_public_object(
+    object_key: str,
+    expected_size: int,
+    settings: ZosSettings,
+    timeout: float,
+) -> str | None:
+    """检查 ZOS 对象是否已存在、字节数一致且可匿名读取；命中返回公开地址，否则返回 None。"""
+    url = f"{settings.zos_web_url.rstrip('/')}/{object_key}"
+    storage = storage_client(settings, timeout)
+    with closing(storage):
+        try:
+            head = storage.head_object(Bucket=settings.zos_bucket, Key=object_key)
+        except ClientError as exc:
+            if not _is_not_found(exc):
+                raise
+            return None
+    if head.get("ContentLength") != expected_size:
+        return None
+    with httpx.Client(timeout=timeout, follow_redirects=False) as client:
+        try:
+            with client.stream("GET", url, headers={"Range": "bytes=0-0"}) as response:
+                if response.status_code in (200, 206) and next(response.iter_bytes(chunk_size=1), b""):
+                    return url
+        except httpx.HTTPError:
+            return None
+    return None
+
+
 def upload_public_if_absent(
     path: Path,
     object_key: str,
@@ -99,31 +127,14 @@ def upload_public_if_absent(
     log=None,
 ) -> tuple[str, bool]:
     """按内容寻址 key 先以 `head_object` 判重并核验大小与匿名可读，命中则跳过上传并返回 `(url, True)`。"""
-    url = f"{settings.zos_web_url.rstrip('/')}/{object_key}"
     expected_size = path.stat().st_size
-    storage = storage_client(settings, timeout)
-    reusable = False
-    with closing(storage):
-        try:
-            head = storage.head_object(Bucket=settings.zos_bucket, Key=object_key)
-        except ClientError as exc:
-            if not _is_not_found(exc):
-                raise
-            head = None
-        if head is not None and head.get("ContentLength") == expected_size:
-            with httpx.Client(timeout=timeout, follow_redirects=False) as client:
-                try:
-                    with client.stream("GET", url, headers={"Range": "bytes=0-0"}) as response:
-                        if response.status_code in (200, 206) and next(response.iter_bytes(chunk_size=1), b""):
-                            reusable = True
-                except httpx.HTTPError:
-                    reusable = False
-    if reusable:
+    existing = check_public_object(object_key, expected_size, settings, timeout)
+    if existing is not None:
         if log:
             log("step_finished", {"step": "zos_publish", "output": {
-                "object_key": object_key, "url": url, "bytes": expected_size, "reused": True,
+                "object_key": object_key, "url": existing, "bytes": expected_size, "reused": True,
             }})
-        return url, True
+        return existing, True
     uploaded_url = upload_public([(path, object_key, content_type)], settings, timeout, log=log)[0]
     return uploaded_url, False
 

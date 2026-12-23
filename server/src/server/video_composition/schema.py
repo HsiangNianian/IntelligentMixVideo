@@ -5,7 +5,7 @@ from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from pydantic import (
-    BaseModel, ConfigDict, Field, TypeAdapter, ValidationInfo, model_validator,
+    BaseModel, ConfigDict, Field, TypeAdapter, ValidationInfo, field_validator, model_validator,
 )
 from pydantic.alias_generators import to_camel
 from pydantic.json_schema import SkipJsonSchema
@@ -170,6 +170,54 @@ class OverlayUploadResponse(APIModel):
     frames: int = Field(gt=0)
     bytes: int = Field(gt=0)
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    reused: bool = False
+
+
+class MaterialCheckItem(APIModel):
+    """单条本地镜头素材秒传检查项：由客户端先算 SHA-256、字节大小与扩展名。"""
+
+    sha256: str = Field(pattern=r"^[0-9a-fA-F]{64}$")
+    size: int = Field(gt=0, le=200 * 1024 * 1024)
+    ext: str = Field(min_length=1, max_length=16)
+
+    @field_validator("ext")
+    @classmethod
+    def valid_ext(cls, value: str) -> str:
+        """校验扩展名在受支持的视频/图片白名单内并规范化为小写。"""
+        cleaned = value.strip().lower().lstrip(".")
+        if cleaned not in {"mp4", "mov", "webm", "mkv", "jpg", "jpeg", "png", "webp"}:
+            raise ValueError("不支持的素材扩展名")
+        return cleaned
+
+
+class MaterialCheckRequest(APIModel):
+    """批量检查本地镜头素材是否已在 ZOS 存在（单次最多 50 条）。"""
+
+    items: list[MaterialCheckItem] = Field(min_length=1, max_length=50)
+
+
+class MaterialCheckResult(APIModel):
+    """单条秒传检查结果：命中时直接返回公开 fileUrl。"""
+
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    exists: bool
+    file_url: MediaURL | None = None
+    type: Literal["video", "image"]
+
+
+class MaterialCheckResponse(APIModel):
+    """批量秒传检查响应，与请求条目保持同序。"""
+
+    items: list[MaterialCheckResult]
+
+
+class MaterialUploadResponse(APIModel):
+    """本地镜头素材上传至 ZOS 后的响应，支持内容哈希去重复用标记。"""
+
+    file_url: MediaURL
+    type: Literal["video", "image"]
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    bytes: int = Field(gt=0)
     reused: bool = False
 
 
