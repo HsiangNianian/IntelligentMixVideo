@@ -8,16 +8,19 @@ import {
   type RenderMediaOnWebProgress,
   type WebRendererHardwareAcceleration,
 } from "@remotion/web-renderer";
-import { CheckCircle2, Cloud, CloudUpload, Download, Film, Loader2, RefreshCw, Send, Square, Upload, XCircle } from "lucide-react";
+import { CheckCircle2, Cloud, CloudUpload, Download, Film, Loader2, RefreshCw, Send, Square, Upload, Volume2, XCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { apiBase } from "@/lib/api-base";
 import {
+  QWEN_TTS_VOICES,
   createComposition,
   getComposition,
+  synthesizeQwenTts,
   uploadClientOverlay,
   type CompositionTask,
+  type QwenTtsVoice,
 } from "@/features/video_composition/api";
 import {
   CloudTemplateStage,
@@ -136,6 +139,10 @@ export function ClientOverlayWorkspace() {
   const [materialUploadStatus, setMaterialUploadStatus] = useState("");
   const singleMaterialInputRef = useRef<HTMLInputElement | null>(null);
   const [audioUrl, setAudioUrl] = useState("");
+  const [ttsVoice, setTtsVoice] = useState<QwenTtsVoice>("Cherry");
+  const [generatingTts, setGeneratingTts] = useState(false);
+  const [ttsError, setTtsError] = useState("");
+  const [ttsSignature, setTtsSignature] = useState<string | null>(null);
   const [compositionTitle, setCompositionTitle] = useState("");
   const [overlaySubtitle, setOverlaySubtitle] = useState("");
   const [submittingIms, setSubmittingIms] = useState(false);
@@ -151,6 +158,7 @@ export function ClientOverlayWorkspace() {
   const capabilitySeqRef = useRef(0);
   const uploadRef = useRef<AbortController | null>(null);
   const singleMaterialUploadRef = useRef<AbortController | null>(null);
+  const ttsSeqRef = useRef(0);
   const restoredState = useMemo(() => loadOverlayState(serviceBase), [serviceBase]);
   const pendingRequestIdRef = useRef<string | null>(restoredState.pendingRequestId);
   const pendingSignatureRef = useRef<string | null>(restoredState.pendingSignature);
@@ -212,8 +220,20 @@ export function ClientOverlayWorkspace() {
   );
   const summaryStale = summary !== null && summary.signature !== renderSignature;
   const uploadedStale = uploadedSignature !== null && uploadedSignature !== renderSignature;
+  const currentTtsSignature = useMemo(
+    () =>
+      JSON.stringify([
+        ttsVoice,
+        useStoryboard
+          ? shots.map((item) => [item.text.trim(), item.seconds.trim()])
+          : [[overlaySubtitle.trim() || compositionTitle.trim(), String(seconds)]],
+      ]),
+    [ttsVoice, useStoryboard, shots, overlaySubtitle, compositionTitle, seconds],
+  );
+  const ttsStale = ttsSignature !== null && ttsSignature !== currentTtsSignature;
 
-  const submissionBlocked = uploadingOverlay || uploadedStale || (useStoryboard && Boolean(storyboardPlan.error));
+  const submissionBlocked =
+    uploadingOverlay || generatingTts || uploadedStale || (useStoryboard && Boolean(storyboardPlan.error));
 
   // 将用户输入的标题、单段字幕或分镜时间轴字幕实时替换到 Sprite 参数副本中。
   const effectiveTracks = useMemo(
@@ -401,6 +421,55 @@ export function ClientOverlayWorkspace() {
         setUploadingMaterial(false);
       }
       if (singleMaterialInputRef.current) singleMaterialInputRef.current.value = "";
+    }
+  }
+
+  /** 调用服务端千问 TTS 合成精确对齐当前分镜（或单段口播）的 WAV 并自动回填 HTTPS audioUrl。 */
+  async function handleGenerateTts() {
+    if (generatingTts) return;
+    setTtsError("");
+    let ttsShots: { text: string; durationSeconds: number }[];
+    if (useStoryboard) {
+      if (storyboardPlan.error) {
+        setTtsError(storyboardPlan.error);
+        return;
+      }
+      ttsShots = shots.map((item) => ({
+        text: item.text.trim(),
+        durationSeconds: Number(item.seconds),
+      }));
+      if (!ttsShots.some((item) => item.text.length > 0)) {
+        setTtsError("请至少填写一个分镜的口播文案后再生成千问配音");
+        return;
+      }
+    } else {
+      const text = overlaySubtitle.trim() || compositionTitle.trim();
+      if (!text) {
+        setTtsError("请先在上方填写字幕或标题文案后再生成千问配音");
+        return;
+      }
+      ttsShots = [{ text, durationSeconds: seconds }];
+    }
+
+    const seq = ++ttsSeqRef.current;
+    const capturedSignature = currentTtsSignature;
+    setGeneratingTts(true);
+    appendLog(`开始生成千问配音（音色 ${ttsVoice}，共 ${ttsShots.length} 镜，总长 ${seconds.toFixed(1)}s）...`);
+    try {
+      const result = await synthesizeQwenTts({ shots: ttsShots, voice: ttsVoice }, serviceBase);
+      if (seq !== ttsSeqRef.current) return;
+      setAudioUrl(result.audioUrl);
+      setTtsSignature(capturedSignature);
+      appendLog(
+        `千问配音${result.reused ? "命中 ZOS 缓存秒传复用" : "合成并发布至 ZOS 成功"}: ${result.audioUrl} (${result.duration}s, ${(result.bytes / 1024).toFixed(1)} KB)`,
+      );
+    } catch (error) {
+      if (seq !== ttsSeqRef.current) return;
+      const msg = error instanceof Error ? error.message : String(error);
+      setTtsError(msg);
+      appendLog(`千问配音失败: ${msg}`);
+    } finally {
+      if (seq === ttsSeqRef.current) setGeneratingTts(false);
     }
   }
 
@@ -654,6 +723,7 @@ export function ClientOverlayWorkspace() {
       if (pollTimerRef.current !== null) window.clearTimeout(pollTimerRef.current);
       uploadRef.current?.abort();
       singleMaterialUploadRef.current?.abort();
+      ttsSeqRef.current += 1;
       if (outputUrlRef.current) URL.revokeObjectURL(outputUrlRef.current);
     };
   }, []);
@@ -665,6 +735,8 @@ export function ClientOverlayWorkspace() {
       setUploadingMaterial(false);
       setMaterialUploadStatus("");
     }
+    ttsSeqRef.current += 1;
+    setGeneratingTts(false);
   }, [serviceBase]);
 
   const progressRatio = progress
@@ -1043,16 +1115,55 @@ export function ClientOverlayWorkspace() {
               }}
             />
           </div>
-          <div className="space-y-1">
-            <Label htmlFor={audioUrlId} className="text-xs text-fg-muted">可选配音 HTTPS 直链（audioUrl，留空走无声模式）</Label>
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Label htmlFor={audioUrlId} className="text-xs text-fg-muted">可选配音 HTTPS 直链（audioUrl，支持千问 TTS 一键生成并自动回填）</Label>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <select
+                  aria-label="千问配音音色"
+                  className="h-8 rounded-md border border-input bg-canvas px-2 text-xs text-fg"
+                  value={ttsVoice}
+                  disabled={generatingTts || rendering}
+                  onChange={(e) => setTtsVoice(e.target.value as QwenTtsVoice)}
+                >
+                  {QWEN_TTS_VOICES.map((item) => (
+                    <option key={item.value} value={item.value}>
+                      {item.label}
+                    </option>
+                  ))}
+                </select>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={generatingTts || rendering}
+                  onClick={() => void handleGenerateTts()}
+                >
+                  {generatingTts ? <Loader2 className="size-3.5 animate-spin" /> : <Volume2 className="size-3.5" />}
+                  生成千问配音
+                </Button>
+              </div>
+            </div>
             <Input
               id={audioUrlId}
-              placeholder="https://oss.joyfile.net/.../voice.wav（可选）"
+              placeholder="https://oss.joyfile.net/.../narration.wav（可由千问 TTS 生成或留空走无声模式）"
+              disabled={generatingTts}
               value={audioUrl}
-              onChange={(e) => setAudioUrl(e.target.value)}
+              onChange={(e) => {
+                ttsSeqRef.current += 1;
+                setAudioUrl(e.target.value);
+                setTtsSignature(null);
+              }}
             />
             {useStoryboard && audioUrl.trim() ? (
               <p className="text-xs text-fg-muted">配音与分镜总长须相差不超过 0.05 秒，尾差由最后一镜补齐或裁短。</p>
+            ) : null}
+            {ttsError ? <p className="text-xs text-destructive">{ttsError}</p> : null}
+            {ttsStale ? (
+              <p className="text-[11px] text-amber-500">口播文案、分镜时长或音色已修改，建议重新点击「生成千问配音」更新配音。</p>
+            ) : null}
+            {/^https:\/\//i.test(audioUrl.trim()) ? (
+              <audio aria-label="配音试听" controls src={audioUrl.trim()} className="h-8 w-full" />
             ) : null}
           </div>
           {!useStoryboard ? (

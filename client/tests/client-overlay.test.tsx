@@ -32,7 +32,7 @@ import { MAX_SHARED_PLANS, buildSubtitleCues, parseAssetUrls, planShots } from "
 import { randomPlan, samePlan } from "@/features/client_overlay/shotPlans";
 import { resolveBatchScope } from "@/features/client_overlay/useOverlayBatch";
 import { ClientOverlayWorkspace, mergeTaskStatus } from "@/features/client_overlay/ClientOverlayWorkspace";
-import { createComposition, uploadClientOverlay } from "@/features/video_composition/api";
+import { createComposition, synthesizeQwenTts, uploadClientOverlay } from "@/features/video_composition/api";
 import { isClientOverlayEnabled } from "@/components/studio/Rail";
 import HomePage from "@/pages/HomePage";
 import { fetchMock } from "./setup";
@@ -1381,4 +1381,107 @@ test("单底片上传期间阻断提交并锁定输入，上传完成后自动�
   await waitFor(() => expect(urlInput.value).toBe("https://cdn.example.com/next.png"));
   expect(submitBtn.disabled).toBe(false);
   expect(urlInput.disabled).toBe(false);
+});
+
+// 场景：synthesizeQwenTts 提交分镜口播与音色并返回 ZOS audioUrl；工作区点击生成千问配音后自动回填 audioUrl 并展示试听播放器。
+test("千问 TTS 生成分镜配音并自动回填 audioUrl 与试听控件", async () => {
+  const ttsRequests: Record<string, unknown>[] = [];
+
+  fetchMock.mockImplementation((async (url, init) => {
+    const href = String(url);
+    if (href.endsWith("/template")) return jsonListResponse([savedTemplate()]);
+    if (href.endsWith("/api/v1/video-compositions/tts") && init?.method === "POST") {
+      ttsRequests.push(JSON.parse(String(init.body)));
+      return Response.json(
+        {
+          audioUrl: "https://oss.joyfile.net/imv/video_composition/tts/ab/abcd1234.wav",
+          duration: 4.0,
+          bytes: 384044,
+          sha256: "a".repeat(64),
+          voice: "Serena",
+          reused: false,
+        },
+        { status: 201 },
+      );
+    }
+    return Response.json({});
+  }) as typeof fetch);
+
+  // 直接校验 API 客户端。
+  const apiRes = await synthesizeQwenTts(
+    { shots: [{ text: "直接调用", durationSeconds: 2 }], voice: "Serena" },
+    "https://api.example.com",
+  );
+  expect(apiRes.audioUrl).toBe("https://oss.joyfile.net/imv/video_composition/tts/ab/abcd1234.wav");
+  expect(ttsRequests).toHaveLength(1);
+
+  // 工作区分镜模式下选择音色并点击生成，自动回填 audioUrl 输入框并出现试听控件。
+  render(<ClientOverlayWorkspace />);
+  fireEvent.click(screen.getByRole("button", { name: "开启分镜排序模式" }));
+  fireEvent.change(screen.getByLabelText("第 1 镜口播"), { target: { value: "鲜嫩多汁第一口" } });
+  fireEvent.change(screen.getByLabelText("第 1 镜时长"), { target: { value: "1.5" } });
+  fireEvent.change(screen.getByLabelText("第 2 镜口播"), { target: { value: "炭火现烤超满足" } });
+  fireEvent.change(screen.getByLabelText("第 2 镜时长"), { target: { value: "2.5" } });
+  fireEvent.change(screen.getByLabelText("千问配音音色"), { target: { value: "Serena" } });
+
+  fireEvent.click(screen.getByRole("button", { name: "生成千问配音" }));
+
+  const audioInput = screen.getByLabelText(/可选配音 HTTPS 直链/) as HTMLInputElement;
+  await waitFor(() =>
+    expect(audioInput.value).toBe("https://oss.joyfile.net/imv/video_composition/tts/ab/abcd1234.wav"),
+  );
+  expect(ttsRequests[1]).toEqual({
+    voice: "Serena",
+    shots: [
+      { text: "鲜嫩多汁第一口", durationSeconds: 1.5 },
+      { text: "炭火现烤超满足", durationSeconds: 2.5 },
+    ],
+  });
+  const player = screen.getByLabelText("配音试听") as HTMLAudioElement;
+  expect(player.getAttribute("src")).toBe("https://oss.joyfile.net/imv/video_composition/tts/ab/abcd1234.wav");
+});
+
+// 场景：生成千问配音期间禁用 audioUrl 输入与 IMS 提交按钮，防止空配音误发无声合成或被并发编辑覆盖。
+test("千问配音生成期间阻断提交并锁定配音输入", async () => {
+  let releaseTts!: (response: Response) => void;
+  const ttsPending = new Promise<Response>((resolve) => { releaseTts = resolve; });
+  fetchMock.mockImplementation((async (url, init) => {
+    const href = String(url);
+    if (href.endsWith("/template")) return jsonListResponse([savedTemplate()]);
+    if (href.endsWith("/api/v1/video-compositions/tts") && init?.method === "POST") return ttsPending;
+    return Response.json({});
+  }) as typeof fetch);
+
+  render(<ClientOverlayWorkspace />);
+  fireEvent.change(screen.getByLabelText(/标题文案/), { target: { value: "测试口播内容" } });
+  const submitBtn = screen.getByRole("button", { name: "提交云端 IMS 叠加" }) as HTMLButtonElement;
+  const audioInput = screen.getByLabelText(/可选配音 HTTPS 直链/) as HTMLInputElement;
+  expect(submitBtn.disabled).toBe(false);
+  expect(audioInput.disabled).toBe(false);
+
+  fireEvent.click(screen.getByRole("button", { name: "生成千问配音" }));
+  await waitFor(() => expect(submitBtn.disabled).toBe(true));
+  expect(audioInput.disabled).toBe(true);
+
+  await act(async () => {
+    releaseTts(
+      Response.json(
+        {
+          audioUrl: "https://oss.joyfile.net/imv/video_composition/tts/cd/cdef5678.wav",
+          duration: 5.0,
+          bytes: 480044,
+          sha256: "b".repeat(64),
+          voice: "Cherry",
+          reused: true,
+        },
+        { status: 201 },
+      ),
+    );
+  });
+
+  await waitFor(() =>
+    expect(audioInput.value).toBe("https://oss.joyfile.net/imv/video_composition/tts/cd/cdef5678.wav"),
+  );
+  expect(submitBtn.disabled).toBe(false);
+  expect(audioInput.disabled).toBe(false);
 });

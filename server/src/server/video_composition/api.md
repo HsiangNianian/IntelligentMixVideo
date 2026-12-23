@@ -14,6 +14,7 @@
 | POST | `/api/v1/video-compositions/overlays` | 上传端侧渲染的透明 WebM，无损重封装并发布至 ZOS 返回 `overlayUrl` |
 | POST | `/api/v1/video-compositions/materials/check` | 按 SHA-256 批量检查镜头素材是否已在 ZOS 存在（零流量秒传） |
 | POST | `/api/v1/video-compositions/materials` | 上传本地镜头视频/图片至 ZOS，按内容哈希自动去重复用 |
+| POST | `/api/v1/video-compositions/tts` | 调用千问 `qwen3-tts-flash` 按分镜时长合成配音并去重发布至 ZOS 返回 `audioUrl` |
 | GET | `/api/v1/video-compositions/{taskId}` | 查询状态和成片地址 |
 | GET | `/api/v1/video-compositions/{taskId}/logs?module=...` | 按模块读取本机任务日志或全部错误详情 |
 | POST | `/api/v1/video-compositions/{taskId}/segment-match-callback?token=...` | 素材库向 IMV 回传匹配结果 |
@@ -546,3 +547,5 @@ AccessKey ID/Secret 必填，临时凭据填写 SecurityToken；地域与官方 
 - 本地镜头素材复用与上传：
   - `POST /api/v1/video-compositions/materials/check` 接收 `{items: [{sha256, size, ext}]}`（最多 50 条，支持 `mp4/mov/webm/mkv/jpg/jpeg/png/webp`，`.jpeg` 规范化为 `.jpg`），按 `imv/video_composition/materials/{sha256[:2]}/{sha256}.{ext}` 对 ZOS 执行 `head_object` 与匿名读取核验，返回同序 `{items: [{sha256, exists, fileUrl, type}]}`，命中条目客户端可直接复用，无需重新上传视频字节。
   - `POST /api/v1/video-compositions/materials`（`multipart/form-data`，字段 `file` 及可选 `sha256`）对未命中素材流式校验体积（≤ 200 MiB，超限返回 413）、可选摘要一致性和媒体可读性。图片须在 4000 万像素内通过格式校验和像素解码，视频时长须在 600 秒内，上传与合成均只允许单流视频回退容器时长。非法素材返回 422。校验通过后经 `zos.upload_public_if_absent` 去重上传，返回 HTTP 201 与 `{fileUrl, type, sha256, bytes, reused}`（ZOS 不可用或缺少 `ffprobe` 返回 503）。
+- 千问 TTS 分镜配音合成：
+  - `POST /api/v1/video-compositions/tts` 接收 `{shots: [{text, durationSeconds}], voice, languageType}`（至少 1 镜有效口播，空口播镜自动补静音，总时长 ≤ 600 秒，默认音色 `Cherry`），按脚本哈希先查 ZOS `imv/video_composition/tts/{sha256[:2]}/{sha256}.wav`（命中即零调用复用，返回 `reused: true`），未命中时调用百炼 `qwen3-tts-flash` 逐镜合成并以 48 kHz 单声道 WAV 对齐时长后发布至 ZOS，返回 HTTP 201 与 `{audioUrl, duration, bytes, sha256, voice, reused}`（缺少密钥/ZOS/FFmpeg 返回 503，上游失败返回 502，超语速或参数非法返回 422）。
