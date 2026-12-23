@@ -205,13 +205,13 @@ export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, t
       {styleSwitches.length > 0 && <div className="space-y-2">
         <h3 className="text-xs font-medium">关键词样式</h3>
         {/* 四种局部样式可组合，按下即开启对应参数。 */}
-        <ToggleGroup type="multiple" variant="outline" size="sm" className="w-full"
+        <ToggleGroup type="multiple" spacing={1} className="grid w-full grid-cols-4 gap-1 rounded-full bg-raised p-1"
           value={styleSwitches.filter((item) => valueOf(item) === true).map(({ field }) => field.key)}
           onValueChange={(on) => styleSwitches.forEach((item) => {
             const value = on.includes(item.field.key);
             if (item.editable && value !== (valueOf(item) === true)) setValue(item, value);
           })}>
-          {styleSwitches.map(({ field, editable, label, Icon }) => <ToggleGroupItem key={field.key} value={field.key} aria-label={label} disabled={!editable} className="flex-1"><Icon aria-hidden="true" /></ToggleGroupItem>)}
+          {styleSwitches.map(({ field, editable, label, Icon }) => <ToggleGroupItem key={field.key} value={field.key} aria-label={label} disabled={!editable} className="h-7 w-full rounded-full border-0 bg-transparent text-fg-muted shadow-none transition-colors hover:bg-hover/60 hover:text-fg data-[state=on]:bg-brand-soft data-[state=on]:text-brand-soft-fg"><Icon aria-hidden="true" /></ToggleGroupItem>)}
         </ToggleGroup>
       </div>}
       {colorItem && <div className="space-y-2">
@@ -221,8 +221,8 @@ export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, t
         </div>
         <div className="flex items-center gap-3">
           <input type="color" aria-label={colorItem.field.label} value={String(valueOf(colorItem) || KEYWORD_COLOR_ON)} disabled={!colorItem.editable || valueOf(colorItem) === ""}
-            onChange={(event) => setValue(colorItem, event.target.value.toUpperCase())} className="h-9 w-14 rounded border bg-transparent p-1 disabled:cursor-not-allowed" />
-          <span className="text-xs text-muted-foreground">{String(valueOf(colorItem)) || "保持文字原色"}</span>
+            onChange={(event) => setValue(colorItem, event.target.value.toUpperCase())} className="h-8 w-11 shrink-0 cursor-pointer rounded-xl border border-line bg-surface p-1 transition-colors hover:border-line-strong disabled:cursor-not-allowed disabled:opacity-50" />
+          <span className="font-mono text-xs tabular-nums text-fg-muted">{String(valueOf(colorItem)) || "保持文字原色"}</span>
         </div>
       </div>}
       {sizeItem && <div className="space-y-2">
@@ -297,15 +297,15 @@ export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, t
         {exposedTransforms.includes("x") && <p className="text-[11px] text-muted-foreground">也可以在预览画面上拖动所选资产调整位置。</p>}
         {effectCards.length > 0 && <div className="space-y-2">
           <h3 className="text-xs font-medium">特效</h3>
-          {effectCards.map(({ title, rows }) => <section key={rows[0].field.key} aria-label={title} className="space-y-2 rounded-md border px-3 py-2">
+          {effectCards.map(({ title, rows }) => <section key={rows[0].field.key} aria-label={title} className="space-y-2.5 rounded-2xl border border-line bg-raised/40 px-3.5 py-3">
             {title && <h4 className="text-[11px] font-medium text-muted-foreground">{title}</h4>}
             {rows.map(parameterRow)}
           </section>)}
         </div>}
-        {overriddenInternal.length > 0 && <div className="space-y-1.5 rounded-md border px-3 py-2">
+        {overriddenInternal.length > 0 && <div className="space-y-2 rounded-2xl border border-line bg-raised/40 px-3.5 py-3">
           <p className="text-[11px] text-muted-foreground">下列设置不在模板里调整，但这次摆放仍带着覆盖值：</p>
           {overriddenInternal.map((item) => <div key={item.key} className="flex items-center justify-between gap-2 text-xs"><span className="min-w-0 truncate">{item.label} · 已覆盖</span>
-            <Button type="button" variant="ghost" size="sm" className="h-6 shrink-0 px-2 text-[11px]" aria-label={`恢复默认：${item.label}`} onClick={item.restore}>恢复默认</Button></div>)}
+            <Button type="button" variant="ghost" size="sm" className="h-6 shrink-0 rounded-full px-2.5 text-[11px]" aria-label={`恢复默认：${item.label}`} onClick={item.restore}>恢复默认</Button></div>)}
         </div>}
       </fieldset>
       <fieldset hidden={activeTab !== "appearance"} className="space-y-2 border-t px-4 py-3">
@@ -320,9 +320,9 @@ export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, t
     {asset && (!isText || (!clip.text_target && !fixed)) && <div className="space-y-3 border-t px-4 py-3">
       {isText ? <div className="space-y-2">
         <h3 className="text-xs font-medium">作用对象</h3>
-        <ToggleGroup type="single" variant="outline" size="sm" className="w-full flex-wrap" aria-label="字效作用对象" value=""
+        <ToggleGroup type="single" spacing={1} className="flex w-full flex-wrap gap-1 rounded-2xl bg-raised p-1" aria-label="字效作用对象" value=""
           onValueChange={(value) => { const option = textOptions.find((item) => item.value === value); if (option) onBind({ text_target: option.target, ...(option.language ? { language: option.language } : {}) }); }}>
-          {textOptions.map((option) => <ToggleGroupItem key={option.value} value={option.value} className="flex-1 text-xs">{option.label}</ToggleGroupItem>)}
+          {textOptions.map((option) => <ToggleGroupItem key={option.value} value={option.value} className="h-7 flex-1 rounded-full border-0 bg-transparent px-2 text-xs font-medium text-fg-muted shadow-none transition-colors hover:bg-hover/60 hover:text-fg data-[state=on]:bg-brand-soft data-[state=on]:text-brand-soft-fg">{option.label}</ToggleGroupItem>)}
         </ToggleGroup>
         <p className="text-[11px] text-muted-foreground">{legacyTextTarget ? `当前与 IMS ${textRoles[legacyTextTarget]}同时显示。重新选择作用对象后，将改为仅显示 Remotion 字效。` : "请选择作用的标题或底部字幕，否则无法保存模板。"}</p>
       </div> : isTransition ? <div className="space-y-2">

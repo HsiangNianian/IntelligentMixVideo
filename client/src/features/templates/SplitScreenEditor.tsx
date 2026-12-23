@@ -3,6 +3,7 @@ import { useId, type ReactNode } from "react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Switch } from "@/components/ui/switch";
 import { defaultSplitScreen, type SplitScreen, type ScreenWindow } from "./splitScreen";
 
 /** 参数直接保存在草稿；原生表单和保存入口共同阻止无效值提交。 */
@@ -22,7 +23,14 @@ export function SplitScreenEditor({ value, removeBackground = false, onChange, o
       {layout.layout === "split" && !(role === "avatar" && removeBackground) && <>
       {number(`${label}圆角 px`, w.radius, (radius) => update({ radius }), limit)}
       {number(`${label}边框 px`, w.borderWidth, (borderWidth) => update({ borderWidth }), limit)}
-      <label className="space-y-1 text-xs">边框颜色<Input aria-label={`${label}边框颜色`} type="color" value={w.borderColor} onChange={(event) => update({ borderColor: event.target.value })} /></label>
+      <div className="space-y-1 text-xs">
+        <Label htmlFor={`${id}-${role}-border-color`} className="text-xs font-normal">边框颜色</Label>
+        <div className="flex items-center gap-2">
+          <input id={`${id}-${role}-border-color`} aria-label={`${label}边框颜色`} type="color" value={w.borderColor} onChange={(event) => update({ borderColor: event.target.value })}
+            className="h-8 w-11 shrink-0 cursor-pointer rounded-xl border border-line bg-surface p-1 transition-colors hover:border-line-strong disabled:cursor-not-allowed disabled:opacity-50" />
+          <span className="font-mono text-[11px] tabular-nums text-fg-muted">{w.borderColor.toUpperCase()}</span>
+        </div>
+      </div>
       </>}
       {layout.layout === "split" && (
         <div className="space-y-1 text-xs">
@@ -41,7 +49,10 @@ export function SplitScreenEditor({ value, removeBackground = false, onChange, o
     </div></fieldset>;
   };
   return <section aria-label="素材与数字人同屏" className="p-4"><h2 className="text-sm font-semibold">素材与数字人同屏{layout.enabled ? " · 已开启" : ""}</h2><div className="mt-3 space-y-4">
-    <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={layout.enabled} onChange={(event) => onChange({ ...layout, enabled: event.target.checked })} />启用同屏</label>
+    <div className="flex items-center justify-between gap-3">
+      <Label htmlFor={`${id}-enabled`} className="cursor-pointer text-xs font-medium">启用同屏</Label>
+      <Switch id={`${id}-enabled`} checked={layout.enabled} onCheckedChange={(enabled) => onChange({ ...layout, enabled })} />
+    </div>
     <fieldset disabled={!layout.enabled} className="space-y-4 disabled:opacity-50">
       <div className="space-y-1.5 text-xs">
         <Label htmlFor={`${id}-layout`} className="text-xs font-normal">同屏布局</Label>
@@ -58,11 +69,21 @@ export function SplitScreenEditor({ value, removeBackground = false, onChange, o
       </div>
       {children}
       {onRemoveBackgroundChange && <div className="space-y-2">
-        <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={removeBackground} disabled={layout.layout === "circle"} onChange={(event) => onRemoveBackgroundChange(event.target.checked)} />同屏时去除数字人背景</label>
+        <div className="flex items-center justify-between gap-3">
+          <Label htmlFor={`${id}-remove-bg`} className="cursor-pointer text-xs font-normal">同屏时去除数字人背景</Label>
+          <Switch id={`${id}-remove-bg`} checked={removeBackground} disabled={!layout.enabled || layout.layout === "circle"} onCheckedChange={(checked) => onRemoveBackgroundChange(checked)} />
+        </div>
         <p className="text-xs leading-relaxed text-muted-foreground">{layout.layout === "circle" ? "圆形头像保留圆内背景，不使用人物抠像。" : "SDK 本地抠像仅供预览，与云端成片可能不一致；抠像时圆角和矩形边框不生效。"}</p>
       </div>}
       {layout.layout === "split" ? <>
-        <label className="flex items-center justify-between gap-3 text-xs">背景颜色<Input className="w-16" type="color" aria-label="同屏背景颜色" value={layout.backgroundColor} onChange={(event) => onChange({ ...layout, backgroundColor: event.target.value })} /></label>
+        <div className="flex items-center justify-between gap-3 text-xs">
+          <Label htmlFor={`${id}-bg-color`} className="text-xs font-normal">背景颜色</Label>
+          <div className="flex items-center gap-2">
+            <span className="font-mono text-[11px] tabular-nums text-fg-muted">{layout.backgroundColor.toUpperCase()}</span>
+            <input id={`${id}-bg-color`} type="color" aria-label="同屏背景颜色" value={layout.backgroundColor} onChange={(event) => onChange({ ...layout, backgroundColor: event.target.value })}
+              className="h-8 w-11 shrink-0 cursor-pointer rounded-xl border border-line bg-surface p-1 transition-colors hover:border-line-strong disabled:cursor-not-allowed disabled:opacity-50" />
+          </div>
+        </div>
         {window("material", "素材")}
       </> : <p className="text-xs text-muted-foreground">素材完整显示在全画布，空白处用模糊背景填充，不裁剪素材。</p>}
       {window("avatar", "数字人")}

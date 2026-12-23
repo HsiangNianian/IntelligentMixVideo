@@ -283,16 +283,16 @@ export async function captureTutorial(destination: string) {
       mark(tab("外观与效果"), { side: "left" }),
       mark(page.getByLabel("示例文字", { exact: true }), { side: "left" }),
       mark(page.getByRole("combobox", { name: "字体", exact: true }), { side: "left", shift: 0 }));
-    await page.getByRole("checkbox", { name: "中英双语", exact: true }).check();
+    await page.getByRole("switch", { name: "中英双语", exact: true }).click();
     await shot("bilingual-title.png",
-      mark(page.getByRole("checkbox", { name: "中英双语", exact: true }).locator(".."), { side: "left" }),
+      mark(page.getByRole("switch", { name: "中英双语", exact: true }).locator(".."), { side: "left" }),
       mark(object("英文标题"), { side: "left", shift: 12, padding: 2 }),
       mark(object("中文标题"), { side: "left", shift: -6, padding: 2 }));
     await object("底部字幕").click();
     await tab("外观与效果").click();
-    await page.getByRole("checkbox", { name: "中英双语", exact: true }).check();
+    await page.getByRole("switch", { name: "中英双语", exact: true }).click();
     await shot("bilingual-subtitles.png",
-      mark(page.getByRole("checkbox", { name: "中英双语", exact: true }).locator(".."), { side: "left" }),
+      mark(page.getByRole("switch", { name: "中英双语", exact: true }).locator(".."), { side: "left" }),
       mark(object("英文字幕"), { side: "left", shift: 12, padding: 2 }),
       mark(object("中文字幕"), { side: "left", shift: -6, padding: 2 }));
     await tab("关键词设置").click();

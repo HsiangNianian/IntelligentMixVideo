@@ -68,8 +68,8 @@ export function AvatarEffectsEditor({ value, onChange, onClose, onRemove, childr
 /** 点击即添加圆形开场；重复选择只打开该对象，不重置参数。 */
 export function AvatarMaskCard({ onSelect }: { onSelect: () => void }) {
   return <div className="px-4 pb-4"><button type="button" aria-label="添加圆形蒙版" onClick={onSelect}
-    className="w-full rounded-lg border bg-background p-3 text-left transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring">
-    <div className="mx-auto mb-3 flex h-28 w-20 items-center justify-center rounded bg-muted" aria-hidden="true"><span className="size-12 rounded-full border-2 border-foreground/50 bg-background" /></div>
+    className="w-full rounded-2xl border border-line bg-surface p-3.5 text-left transition-colors hover:border-brand/40 hover:bg-hover/60 focus-visible:outline-2 focus-visible:outline-ring">
+    <div className="mx-auto mb-3 flex h-28 w-20 items-center justify-center rounded-xl bg-raised" aria-hidden="true"><span className="size-12 rounded-full border-2 border-foreground/50 bg-surface" /></div>
     <span className="text-sm font-medium">圆形蒙版</span><span className="mt-1 block text-xs text-muted-foreground">点击添加，开场显示</span>
   </button></div>;
 }

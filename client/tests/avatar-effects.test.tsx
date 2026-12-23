@@ -198,9 +198,9 @@ test.each(["overlay", "circle"] as const)("工作区选择 %s 后保存模式和
   }
   expect(screen.queryByLabelText("素材宽度 %")).toBeNull();
   expect(screen.queryByRole("option", { name: "小窗画中画" })).toBeNull();
-  const checkbox = screen.getByLabelText<HTMLInputElement>("同屏时去除数字人背景");
-  expect(checkbox.checked).toBe(mode === "overlay");
-  expect(checkbox.disabled).toBe(mode === "circle");
+  const toggle = screen.getByRole<HTMLButtonElement>("switch", { name: "同屏时去除数字人背景" });
+  expect(toggle.getAttribute("aria-checked")).toBe(String(mode === "overlay"));
+  expect(toggle.disabled).toBe(mode === "circle");
   if (mode === "circle") expect(screen.getByLabelText("头部圆形留量（倍）").closest('section[aria-label="素材与数字人同屏"]')?.textContent).toContain("素材与数字人同屏");
   else expect(screen.queryByLabelText("头部圆形留量（倍）")).toBeNull();
   fireEvent.submit(screen.getByRole("button", { name: "保存模板" }).closest("form")!);
@@ -251,7 +251,7 @@ test("添加和移除圆形开场，保留上下蒙版、同屏头像、取景�
   expect(screen.getByRole("button", { name: "编辑上下蒙版对象" })).toBeDefined();
   fireEvent.click(screen.getByRole("tab", { name: "画面布局" }));
   expect(screen.getByRole("combobox", { name: "同屏布局" }).textContent).toBe("圆形头像");
-  expect(screen.getByLabelText<HTMLInputElement>("启用同屏").checked).toBe(true);
+  expect(screen.getByRole("switch", { name: "启用同屏" }).getAttribute("aria-checked")).toBe("true");
   expect(screen.getByLabelText<HTMLInputElement>("头部圆形留量（倍）").value).toBe("2.1");
   expect(screen.getByLabelText<HTMLInputElement>("预览取景 X（%）").value).toBe("27");
   expect(screen.getByLabelText("预览取景 X（%）").closest('section[aria-label="素材与数字人同屏"]')?.textContent).toContain("素材与数字人同屏");

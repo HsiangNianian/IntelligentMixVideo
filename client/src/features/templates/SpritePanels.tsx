@@ -129,7 +129,15 @@ export function SpriteCatalog({ catalog, placed, onAdd }: { catalog: Catalog; pl
       )}
       <Dialog open={renaming !== null} onOpenChange={(next) => { if (!next && !saving) setRenaming(null); }}>
         <DialogContent>
-          <DialogHeader><DialogTitle>重命名 AI 资产</DialogTitle><DialogDescription>{renaming?.kind === SpriteKind.TEXT && !renaming.bilingual ? "修改资产名称和字效分类，所有人可见；分类用于资产筛选，不改变模板中的作用对象。名称不要求唯一。" : "只修改资产库里显示的名称，所有人可见；代码、参数和已使用它的模板不受影响，名称不要求唯一。"}</DialogDescription></DialogHeader>
+          <DialogHeader className="flex-row items-start gap-3.5 pr-8 text-left">
+            <span className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-brand-soft text-brand" aria-hidden="true">
+              <Pencil className="size-4" />
+            </span>
+            <div className="min-w-0 space-y-1">
+              <DialogTitle>重命名 AI 资产</DialogTitle>
+              <DialogDescription>{renaming?.kind === SpriteKind.TEXT && !renaming.bilingual ? "修改资产名称和字效分类，所有人可见；分类用于资产筛选，不改变模板中的作用对象。名称不要求唯一。" : "只修改资产库里显示的名称，所有人可见；代码、参数和已使用它的模板不受影响，名称不要求唯一。"}</DialogDescription>
+            </div>
+          </DialogHeader>
           <form className="space-y-4" onSubmit={(event) => { event.preventDefault(); void rename(); }}>
             <div className="space-y-2">
               <Label htmlFor={`${renameId}-name`}>资产名称</Label>
@@ -144,14 +152,29 @@ export function SpriteCatalog({ catalog, placed, onAdd }: { catalog: Catalog; pl
               </Select>
             </div>}
             {renameError && <p role="alert" className="text-sm text-destructive">{renameError}</p>}
-            <DialogFooter><Button type="button" variant="outline" disabled={saving} onClick={() => setRenaming(null)}>取消</Button><Button type="submit" disabled={saving}>{saving ? "正在保存…" : renaming?.kind === SpriteKind.TEXT ? "保存修改" : "保存名称"}</Button></DialogFooter>
+            <DialogFooter>
+              <Button type="button" variant="outline" className="rounded-full px-5" disabled={saving} onClick={() => setRenaming(null)}>取消</Button>
+              <Button type="submit" className="rounded-full px-5" disabled={saving}>{saving ? "正在保存…" : renaming?.kind === SpriteKind.TEXT ? "保存修改" : "保存名称"}</Button>
+            </DialogFooter>
           </form>
         </DialogContent>
       </Dialog>
       <Dialog open={deleting !== null} onOpenChange={(next) => { if (!next && !removing) setDeleting(null); }}>
-        <DialogContent><DialogHeader><DialogTitle>删除 AI 资产</DialogTitle><DialogDescription>将从共享资产库永久删除「{deleting?.name}」，所有人都无法再添加它。仍被云端模板使用的资产不能删除；生成它的字效会话不受影响，可以重新保存到资产。</DialogDescription></DialogHeader>
+        <DialogContent>
+          <DialogHeader className="flex-row items-start gap-3.5 pr-8 text-left">
+            <span className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-danger/15 text-danger" aria-hidden="true">
+              <Icon name="trash-bin-minimalistic" variant="duotone" className="size-5" />
+            </span>
+            <div className="min-w-0 space-y-1">
+              <DialogTitle>删除 AI 资产</DialogTitle>
+              <DialogDescription>将从共享资产库永久删除「{deleting?.name}」，所有人都无法再添加它。仍被云端模板使用的资产不能删除；生成它的字效会话不受影响，可以重新保存到资产。</DialogDescription>
+            </div>
+          </DialogHeader>
           {removeError && <p role="alert" className="text-sm text-destructive">{removeError}</p>}
-          <DialogFooter><Button type="button" variant="outline" disabled={removing} onClick={() => setDeleting(null)}>取消</Button><Button type="button" variant="destructive" disabled={removing} onClick={() => void remove()}>{removing ? "正在删除…" : "确认删除"}</Button></DialogFooter>
+          <DialogFooter>
+            <Button type="button" variant="outline" className="rounded-full px-5" disabled={removing} onClick={() => setDeleting(null)}>取消</Button>
+            <Button type="button" variant="destructive" className="rounded-full px-5" disabled={removing} onClick={() => void remove()}>{removing ? "正在删除…" : "确认删除"}</Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </section>

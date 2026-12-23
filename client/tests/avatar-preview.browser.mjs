@@ -289,7 +289,7 @@ window.mount();
   assert.equal(await page.getByRole("button", { name: "编辑圆形蒙版" }).count(), 0);
   assert.equal(await page.getByLabel("圆形蒙版设置").count(), 0);
   await inspector.getByText("素材与数字人同屏", { exact: true }).click();
-  await inspector.getByLabel("启用同屏", { exact: true }).check();
+  await inspector.getByRole("switch", { name: "启用同屏", exact: true }).click();
   await inspector.getByRole("combobox", { name: "同屏布局", exact: true }).click();
   await page.getByRole("option", { name: "圆形头像", exact: true }).click();
   await inspector.getByLabel("数字人X %", { exact: true }).fill("60");

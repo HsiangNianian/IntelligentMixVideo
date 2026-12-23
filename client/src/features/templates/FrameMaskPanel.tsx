@@ -24,8 +24,8 @@ export function FrameMaskCard({ mask, onSelect }: { mask?: FrameMask; onSelect: 
   return <div className="space-y-3 p-4">
     <p className="text-xs text-muted-foreground">在原视频上叠加纯色、渐变或图片背景，不改变视频构图。</p>
     <button type="button" aria-label="选择上下蒙版" onClick={onSelect}
-      className="w-full rounded-lg border bg-background p-3 text-left transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring">
-      <div className="relative mx-auto mb-3 aspect-[9/16] h-28 overflow-hidden rounded bg-muted" aria-hidden="true">
+      className="w-full rounded-2xl border border-line bg-surface p-3.5 text-left transition-colors hover:border-brand/40 hover:bg-hover/60 focus-visible:outline-2 focus-visible:outline-ring">
+      <div className="relative mx-auto mb-3 aspect-[9/16] h-28 overflow-hidden rounded-xl bg-raised" aria-hidden="true">
         {(["top", "bottom"] as const).map((edge) => {
           const bar = mask?.[edge], gradient = bar?.gradient;
           return <div key={edge} className={`absolute inset-x-0 ${edge === "top" ? "top-0" : "bottom-0"}`}
@@ -127,11 +127,11 @@ export function FrameMaskPanel({ mask, onChange, onRemove, onClose, onUploadingC
           <Button type="button" variant="outline" size="sm" disabled={!!pending} onClick={() => inputs.current[edge]?.click()}>更换{label}图片</Button>
           <p className="text-xs text-muted-foreground">{bar.imageFit === "cover" ? "选区等比铺满，调整栏高后边缘可能被裁切。" : bar.imageFit === "contain" ? "整图等比显示，留白处透出视频。" : "旧图沿用原布局，重新选择原图可手动裁剪。"}</p>
         </div>}
-        {!bar.imageId && <div className="flex items-center gap-3"><Label>{colorLabel}</Label><Input aria-label={colorLabel} type="color" value={bar.color}
-          onChange={(event) => onChange({ ...mask, [edge]: { ...bar, color: event.target.value } })} className="h-8 w-12 p-1" /><span className="text-xs text-muted-foreground">{bar.color.toUpperCase()}</span></div>}
+        {!bar.imageId && <div className="flex items-center gap-3"><Label>{colorLabel}</Label><input aria-label={colorLabel} type="color" value={bar.color}
+          onChange={(event) => onChange({ ...mask, [edge]: { ...bar, color: event.target.value } })} className="h-8 w-11 shrink-0 cursor-pointer rounded-xl border border-line bg-surface p-1 transition-colors hover:border-line-strong" /><span className="font-mono text-xs tabular-nums text-fg-muted">{bar.color.toUpperCase()}</span></div>}
         {!bar.imageId && gradient.enabled && <>
-          <div className="flex items-center gap-3"><Label>{label}结束色</Label><Input aria-label={`${label}结束色`} type="color" value={gradient.endColor}
-            onChange={(event) => onChange({ ...mask, [edge]: { ...bar, gradient: { ...gradient, endColor: event.target.value } } })} className="h-8 w-12 p-1" /><span className="text-xs text-muted-foreground">{gradient.endColor.toUpperCase()}</span></div>
+          <div className="flex items-center gap-3"><Label>{label}结束色</Label><input aria-label={`${label}结束色`} type="color" value={gradient.endColor}
+            onChange={(event) => onChange({ ...mask, [edge]: { ...bar, gradient: { ...gradient, endColor: event.target.value } } })} className="h-8 w-11 shrink-0 cursor-pointer rounded-xl border border-line bg-surface p-1 transition-colors hover:border-line-strong" /><span className="font-mono text-xs tabular-nums text-fg-muted">{gradient.endColor.toUpperCase()}</span></div>
           <div className="space-y-2"><Label>{label}渐变方向</Label>
             <ToggleGroup type="single" spacing={1} aria-label={`${label}渐变方向`} value={gradient.direction}
               className="grid w-full grid-cols-2 gap-1 rounded-full bg-raised p-1"

@@ -386,10 +386,10 @@ test("字效归入所选字幕并随模板保存绑定", async () => {
   expect(within(inspector).queryByRole("radiogroup", { name: "字效作用对象" })).toBeNull();
   expect(within(inspector).getByLabelText("字号")).toBeTruthy();
   fireEvent.click(screen.getByRole("tab", { name: "关键词设置" }));
-  expect(screen.queryByRole("checkbox", { name: "中英双语" })).toBeNull();
+  expect(screen.queryByRole("switch", { name: "中英双语" })).toBeNull();
   fireEvent.click(screen.getByRole("tab", { name: "外观与效果" }));
-  expect(screen.getByRole("checkbox", { name: "中英双语" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("checkbox", { name: "中英双语" }));
+  expect(screen.getByRole("switch", { name: "中英双语" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("switch", { name: "中英双语" }));
   expect(within(inspector).queryByRole("button", { name: "编辑英文字幕" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "编辑英文字幕" }));
   expect(screen.getByRole("region", { name: "画面对象设置" })).toBeTruthy();
@@ -652,7 +652,7 @@ test.each(["资产目录", "右侧选择"])("双语字效从%s添加时自动绑
   const { template, saved } = sprites({ catalog: [bilingualAsset()] });
   render(<TemplateWorkspace selection={{ templateId: template.template_id }} onHome={() => {}} />);
   fireEvent.click(await screen.findByRole("button", { name: "编辑底部字幕" }));
-  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "中英双语" }).checked).toBe(false);
+  expect(screen.getByRole("switch", { name: "中英双语" }).getAttribute("aria-checked")).toBe("false");
   if (entry === "资产目录") {
     const catalog = await openAssets();
     fireEvent.click(await within(catalog).findByRole("button", { name: "添加 AI 资产：中英字幕" }));
@@ -660,17 +660,17 @@ test.each(["资产目录", "右侧选择"])("双语字效从%s添加时自动绑
     fireEvent.click(await screen.findByRole("combobox", { name: "用 Remotion 字效显示" }));
     fireEvent.click(await screen.findByRole("option", { name: "中英字幕" }));
   }
-  const toggle = screen.getByRole<HTMLInputElement>("checkbox", { name: "中英双语" });
-  expect(toggle.checked).toBe(true);
+  const toggle = screen.getByRole<HTMLButtonElement>("switch", { name: "中英双语" });
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
   expect(toggle.disabled).toBe(true);
   expect(screen.getByText(/双语字效已自动启用中英双语/)).toBeTruthy();
   fireEvent.click(screen.getAllByRole("button", { name: "编辑英文字幕" })[0]);
-  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "中英双语" }).disabled).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("switch", { name: "中英双语" }).disabled).toBe(true);
   expect(screen.getByText("双语字效请绑定中文标题或字幕，它会同时显示对应英文。")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "编辑中文字幕" }));
   expect(screen.queryByRole("radiogroup", { name: "字效作用对象" })).toBeNull();
-  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "中英双语" }).checked).toBe(true);
-  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "中英双语" }).disabled).toBe(true);
+  expect(screen.getByRole("switch", { name: "中英双语" }).getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByRole<HTMLButtonElement>("switch", { name: "中英双语" }).disabled).toBe(true);
   expect(screen.getByRole<HTMLInputElement>("textbox", { name: "示例文字（英文）" }).disabled).toBe(false);
   fireEvent.submit(screen.getByRole("button", { name: "保存模板" }).closest("form")!);
   await waitFor(() => expect(saved).toHaveLength(1));
@@ -685,15 +685,15 @@ test("移除双语字效后恢复手动控制翻译", async () => {
   render(<TemplateWorkspace selection={{ templateId: template.template_id }} onHome={() => {}} />);
   const catalog = await openAssets();
   fireEvent.click(await within(catalog).findByRole("button", { name: "添加 AI 资产：中英字幕" }));
-  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "中英双语" }).disabled).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("switch", { name: "中英双语" }).disabled).toBe(true);
   fireEvent.keyDown(document.body, { key: "Delete" });
   fireEvent.click(screen.getByRole("button", { name: "编辑中文标题" }));
   fireEvent.click(screen.getByRole("tab", { name: "外观与效果" }));
-  const toggle = screen.getByRole<HTMLInputElement>("checkbox", { name: "中英双语" });
+  const toggle = screen.getByRole<HTMLButtonElement>("switch", { name: "中英双语" });
   expect(toggle.disabled).toBe(false);
-  expect(toggle.checked).toBe(true);
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
   fireEvent.click(toggle);
-  expect(toggle.checked).toBe(false);
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
 });
 
 // 场景：模板里只调这次摆放的示例文字、字号与位置（百分比，像 IMS 文字）：恢复默认的参数不再出现在请求里；颜色、光晕等资产内部参数不提供控件，只在「资产默认参数」里说明并给出回字效工作区的入口。

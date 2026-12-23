@@ -138,14 +138,14 @@ test("画面布局独立切页并保留参数与保存校验", async () => {
     return jsonTemplateResponse(savedTemplate(), init?.method === "POST" ? "save" : "get");
   }) as typeof fetch);
   render(<TemplateWorkspace selection={{ templateId: null, name: "布局回归", description: "" }} onHome={() => {}} />);
-  expect(screen.queryByRole("checkbox", { name: "启用同屏" })).toBeNull();
+  expect(screen.queryByRole("switch", { name: "启用同屏" })).toBeNull();
   fireEvent.click(screen.getByRole("tab", { name: "画面布局" }));
   expect(screen.queryByRole("region", { name: "已添加特效" })).toBeNull();
-  fireEvent.click(screen.getByRole("checkbox", { name: "启用同屏" }));
+  fireEvent.click(screen.getByRole("switch", { name: "启用同屏" }));
   fireEvent.change(screen.getByRole("spinbutton", { name: "素材圆角 px" }), { target: { value: "20" } });
   fireEvent.change(screen.getByRole("spinbutton", { name: "素材宽度 %" }), { target: { value: "" } });
   fireEvent.click(screen.getByRole("tab", { name: "画面对象" }));
-  expect(screen.queryByRole("checkbox", { name: "启用同屏" })).toBeNull();
+  expect(screen.queryByRole("switch", { name: "启用同屏" })).toBeNull();
   fireEvent.submit(screen.getByRole("button", { name: "保存模板" }).closest("form")!);
   await screen.findByRole("button", { name: "保存模板" });
   expect(saved).toHaveLength(0);

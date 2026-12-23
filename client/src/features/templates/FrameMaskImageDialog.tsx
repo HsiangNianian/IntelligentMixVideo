@@ -122,10 +122,10 @@ export function FrameMaskImageDialog({ file, label, barHeight, uploading, error,
           {!image && <span className="absolute px-6 text-sm text-muted-foreground">{readError ? "无法预览" : "正在读取图片…"}</span>}
         </div>
         <div className="space-y-5">
-          <ToggleGroup type="single" variant="outline" size="sm" value={mode} aria-label="图片显示方式" disabled={!image || uploading}
-            className="w-full" onValueChange={(value) => { if (value === "cover" || value === "contain") setFit(value); }}>
-            <ToggleGroupItem className="flex-1" value="cover" disabled={!barHeight}>裁剪铺满</ToggleGroupItem>
-            <ToggleGroupItem className="flex-1" value="contain">保留整图</ToggleGroupItem>
+          <ToggleGroup type="single" spacing={1} value={mode} aria-label="图片显示方式" disabled={!image || uploading}
+            className="grid w-full grid-cols-2 gap-1 rounded-full bg-raised p-1" onValueChange={(value) => { if (value === "cover" || value === "contain") setFit(value); }}>
+            <ToggleGroupItem className="h-7 w-full rounded-full border-0 bg-transparent px-2 text-xs font-medium text-fg-muted shadow-none transition-colors hover:bg-hover/60 hover:text-fg data-[state=on]:bg-brand-soft data-[state=on]:text-brand-soft-fg" value="cover" disabled={!barHeight}>裁剪铺满</ToggleGroupItem>
+            <ToggleGroupItem className="h-7 w-full rounded-full border-0 bg-transparent px-2 text-xs font-medium text-fg-muted shadow-none transition-colors hover:bg-hover/60 hover:text-fg data-[state=on]:bg-brand-soft data-[state=on]:text-brand-soft-fg" value="contain">保留整图</ToggleGroupItem>
           </ToggleGroup>
           <div className="space-y-2">
             <div className="flex justify-between text-xs"><span>{label}预览</span><span className="tabular-nums text-muted-foreground">{PREVIEW_CANVAS.width} × {barHeight}</span></div>
@@ -144,8 +144,8 @@ export function FrameMaskImageDialog({ file, label, barHeight, uploading, error,
       </div>
       {(readError || error) && <p role="alert" className="px-6 pb-2 text-sm text-destructive">{readError || error}</p>}
       <DialogFooter note={image && `原图 ${width} × ${height}　选区 ${crop.width} × ${crop.height}`}>
-        <Button type="button" variant="outline" onClick={onCancel}>取消</Button>
-        <Button type="button" disabled={!image || uploading || !!readError} onClick={() => onConfirm(crop, mode)}>{uploading ? "正在上传…" : "确认上传"}</Button>
+        <Button type="button" variant="outline" className="rounded-full px-5" onClick={onCancel}>取消</Button>
+        <Button type="button" className="rounded-full px-5" disabled={!image || uploading || !!readError} onClick={() => onConfirm(crop, mode)}>{uploading ? "正在上传…" : "确认上传"}</Button>
       </DialogFooter>
     </DialogContent>
   </Dialog>;

@@ -232,7 +232,7 @@ export function ParameterControl({
               value={String(value).slice(0, 7)}
               disabled={disabled}
               onChange={(event) => edit(event.target.value + (String(value).length === 9 ? String(value).slice(7) : ""))}
-              className="size-9 shrink-0 cursor-pointer rounded border bg-transparent p-1"
+              className="h-9 w-11 shrink-0 cursor-pointer rounded-xl border border-line bg-surface p-1 transition-colors hover:border-line-strong disabled:cursor-not-allowed disabled:opacity-50"
             />
           )}
           {numeric && field.minimum !== undefined && field.maximum !== undefined && (

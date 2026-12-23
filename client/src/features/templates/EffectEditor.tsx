@@ -226,11 +226,11 @@ export function EffectEditor({
               <fieldset className="space-y-2">
                 <legend className="text-sm font-medium">关键词样式</legend>
                 {/* 四种局部样式可组合，多选切换组按下即开启对应字段。 */}
-                <ToggleGroup type="multiple" variant="outline" size="sm" className="w-full"
+                <ToggleGroup type="multiple" spacing={1} className="grid w-full grid-cols-4 gap-1 rounded-full bg-raised p-1"
                   value={keywordStyles(role).filter(([key]) => editor[key]).map(([key]) => key)}
                   onValueChange={(on) => onChange({ ...draft, editor: { ...editor, ...Object.fromEntries(keywordStyles(role).map(([key]) => [key, on.includes(key)])) } })}>
                   {keywordStyles(role).map(([key, label, Icon]) => (
-                    <ToggleGroupItem key={key} value={key} aria-label={label} className="flex-1"><Icon aria-hidden="true" /></ToggleGroupItem>
+                    <ToggleGroupItem key={key} value={key} aria-label={label} className="h-7 w-full rounded-full border-0 bg-transparent text-fg-muted shadow-none transition-colors hover:bg-hover/60 hover:text-fg data-[state=on]:bg-brand-soft data-[state=on]:text-brand-soft-fg"><Icon aria-hidden="true" /></ToggleGroupItem>
                   ))}
                 </ToggleGroup>
                 <div className="space-y-2">
@@ -240,8 +240,8 @@ export function EffectEditor({
                   </div>
                   <div className="flex items-center gap-3">
                     <Label htmlFor={`${id}-keyword-color`}>关键词颜色</Label>
-                    <input id={`${id}-keyword-color`} type="color" value={editor[`${role}KeywordColor`] || "#FFFF00"} disabled={!editor[`${role}KeywordColor`]} onChange={(event) => update(`${role}KeywordColor`, event.target.value.toUpperCase())} className="h-9 w-14 rounded border bg-background p-1 disabled:cursor-not-allowed" />
-                    <span className="text-xs text-muted-foreground">{editor[`${role}KeywordColor`] || `保持${role === "title" ? "标题" : "字幕"}原色`}</span>
+                    <input id={`${id}-keyword-color`} type="color" value={editor[`${role}KeywordColor`] || "#FFFF00"} disabled={!editor[`${role}KeywordColor`]} onChange={(event) => update(`${role}KeywordColor`, event.target.value.toUpperCase())} className="h-8 w-11 shrink-0 cursor-pointer rounded-xl border border-line bg-surface p-1 transition-colors hover:border-line-strong disabled:cursor-not-allowed disabled:opacity-50" />
+                    <span className="font-mono text-xs tabular-nums text-fg-muted">{editor[`${role}KeywordColor`] || `保持${role === "title" ? "标题" : "字幕"}原色`}</span>
                   </div>
                 </div>
                 <div className="space-y-2">

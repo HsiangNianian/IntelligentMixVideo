@@ -18,6 +18,8 @@ import { Button } from "@/components/ui/button";
 import { Hint } from "@/components/Hint";
 import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import * as api from "./api";
@@ -533,18 +535,20 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
 
   // 双语状态仍归文字对象所有，两种外观面板共用同一组控件。
   const bilingualControls = draft && bilingualTarget && <div className="space-y-2 border-b px-4 py-3">
-    <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={!!english && english.enabled !== false} disabled={bilingualRequired && !!english && english.enabled !== false} onChange={(event) => {
-      const enabled = event.target.checked;
-      if (!enabled && bilingualRequired) return;
-      editTrack(() => {
-        const next = setBilingual(draft, bilingualTarget, enabled);
-        if (!enabled && selectedText?.language === "en") {
-          const chinese = next.tracks.find((track) => track.target === bilingualTarget && track.language !== "en")!;
-          setTarget(chinese.id); lastTextTrack.current = chinese.id;
-        }
-        return next;
-      });
-    }} />中英双语</label>
+    <div className="flex items-center justify-between gap-3">
+      <Label htmlFor={`${inspectorId}-bilingual`} className="cursor-pointer text-xs font-medium">中英双语</Label>
+      <Switch id={`${inspectorId}-bilingual`} checked={!!english && english.enabled !== false} disabled={bilingualRequired && !!english && english.enabled !== false} onCheckedChange={(enabled) => {
+        if (!enabled && bilingualRequired) return;
+        editTrack(() => {
+          const next = setBilingual(draft, bilingualTarget, enabled);
+          if (!enabled && selectedText?.language === "en") {
+            const chinese = next.tracks.find((track) => track.target === bilingualTarget && track.language !== "en")!;
+            setTarget(chinese.id); lastTextTrack.current = chinese.id;
+          }
+          return next;
+        });
+      }} />
+    </div>
     <p className="text-[11px] text-muted-foreground">{bilingualRequired
       ? "双语字效已自动启用中英双语，合成时会翻译实际文案。若要关闭，请先移除该双语字效。"
       : "开启后，合成时会翻译实际文案并显示英文；关闭时不翻译此对象，也不输出英文。"}</p>
@@ -752,18 +756,34 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
       )}
       <Dialog open={!!assetError} onOpenChange={(open) => { if (!open) setAssetError(""); }}>
         <DialogContent>
-          <DialogHeader><DialogTitle>无法添加特效</DialogTitle><DialogDescription>{assetError}</DialogDescription></DialogHeader>
-          <DialogFooter><Button type="button" onClick={() => setAssetError("")}>知道了</Button></DialogFooter>
+          <DialogHeader className="flex-row items-start gap-3.5 pr-8 text-left">
+            <span className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-warning/15 text-warning" aria-hidden="true">
+              <Icon name="danger-triangle" variant="duotone" className="size-5" />
+            </span>
+            <div className="min-w-0 space-y-1">
+              <DialogTitle>无法添加特效</DialogTitle>
+              <DialogDescription>{assetError}</DialogDescription>
+            </div>
+          </DialogHeader>
+          <DialogFooter><Button type="button" className="rounded-full px-5" onClick={() => setAssetError("")}>知道了</Button></DialogFooter>
         </DialogContent>
       </Dialog>
       <Dialog open={!!action} onOpenChange={(open) => { if (!open && !busy && !loading) cancelOpening(); }}>
         <DialogContent showCloseButton={!busy && !loading}>
-          <DialogHeader><DialogTitle>保存当前修改？</DialogTitle><DialogDescription>切换前可以保存当前配置、放弃修改，或取消切换。</DialogDescription></DialogHeader>
+          <DialogHeader className="flex-row items-start gap-3.5 pr-8 text-left">
+            <span className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-warning/15 text-warning" aria-hidden="true">
+              <Icon name="danger-triangle" variant="duotone" className="size-5" />
+            </span>
+            <div className="min-w-0 space-y-1">
+              <DialogTitle>保存当前修改？</DialogTitle>
+              <DialogDescription>切换前可以保存当前配置、放弃修改，或取消切换。</DialogDescription>
+            </div>
+          </DialogHeader>
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           <DialogFooter>
-            <Button type="button" variant="outline" disabled={busy || loading} onClick={cancelOpening}>取消</Button>
-            <Button type="button" variant="outline" disabled={busy || loading} onClick={() => { setOpenRequest(action); setAttempt((value) => value + 1); }}>放弃修改</Button>
-            <Button type="button" disabled={busy || loading || maskUploading} onClick={() => { if (action) void persist(action); }}>保存并切换</Button>
+            <Button type="button" variant="outline" className="rounded-full px-5" disabled={busy || loading} onClick={cancelOpening}>取消</Button>
+            <Button type="button" variant="outline" className="rounded-full px-5" disabled={busy || loading} onClick={() => { setOpenRequest(action); setAttempt((value) => value + 1); }}>放弃修改</Button>
+            <Button type="button" className="rounded-full px-5" disabled={busy || loading || maskUploading} onClick={() => { if (action) void persist(action); }}>保存并切换</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

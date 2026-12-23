@@ -160,19 +160,19 @@ test("工作区双语开关保留英文设置", async () => {
   fetchMock.mockImplementation((async (_url) => jsonTemplateResponse(savedTemplate(), "get")) as typeof fetch);
   render(<TemplateWorkspace selection={{ templateId: savedTemplate().template_id }} onHome={() => {}} />);
   fireEvent.click(await screen.findByRole("tab", { name: "外观与效果" }));
-  fireEvent.click(screen.getByRole("checkbox", { name: "中英双语" }));
+  fireEvent.click(screen.getByRole("switch", { name: "中英双语" }));
   fireEvent.click(screen.getByRole("button", { name: "编辑英文标题" }));
   fireEvent.click(screen.getByRole("tab", { name: "外观与效果" }));
   expect(screen.queryByRole("tab", { name: "时间设置" })).toBeNull();
   fireEvent.change(screen.getByLabelText("字号"), { target: { value: "55" } });
-  fireEvent.click(screen.getByRole("checkbox", { name: "中英双语" }));
+  fireEvent.click(screen.getByRole("switch", { name: "中英双语" }));
   expect(screen.queryByRole("button", { name: "编辑英文标题" })).toBeNull();
-  fireEvent.click(screen.getByRole("checkbox", { name: "中英双语" }));
+  fireEvent.click(screen.getByRole("switch", { name: "中英双语" }));
   fireEvent.click(screen.getByRole("button", { name: "编辑英文标题" }));
   expect(screen.getByLabelText<HTMLInputElement>("字号").value).toBe("55");
   fireEvent.click(screen.getByRole("button", { name: "编辑底部字幕" }));
-  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "中英双语" }).checked).toBe(false);
-  fireEvent.click(screen.getByRole("checkbox", { name: "中英双语" }));
+  expect(screen.getByRole("switch", { name: "中英双语" }).getAttribute("aria-checked")).toBe("false");
+  fireEvent.click(screen.getByRole("switch", { name: "中英双语" }));
   expect(screen.getAllByRole("button", { name: "编辑英文字幕" })).toHaveLength(1);
 });
 
@@ -199,7 +199,7 @@ test("右栏可直接把英文字幕改由 Remotion 字效显示", async () => {
   }) as typeof fetch);
   render(<TemplateWorkspace selection={{ templateId: template.template_id }} onHome={() => {}} />);
   fireEvent.click(await screen.findByRole("button", { name: "编辑底部字幕" }));
-  fireEvent.click(screen.getByRole("checkbox", { name: "中英双语" }));
+  fireEvent.click(screen.getByRole("switch", { name: "中英双语" }));
   fireEvent.click(screen.getAllByRole("button", { name: "编辑英文字幕" })[0]);
   fireEvent.click(await screen.findByRole("combobox", { name: "用 Remotion 字效显示" }));
   fireEvent.click(await screen.findByRole("option", { name: /金色字幕/ }));
