@@ -77,7 +77,7 @@ _covers: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDicti
 _cover_slots = asyncio.Semaphore(2)
 # 封面截帧失败冷却时间（秒）；期间直接回 404，防止异常资产被反复重试。
 COVER_COOLDOWN = 120.0
-_cover_failed: dict[str, float] = {}
+_cover_failed: dict[str, tuple[str, float]] = {}  # 资产 ID → (封面指纹, 失败时间)
 # 静态封面最大边长（像素），控制在 ~5-15 KB WebP 体积内同时保证卡片清晰锐利。
 COVER_MAX_EDGE = 480.0
 
@@ -141,83 +141,86 @@ def _write_cover(store: Store, sprite: pb.PublishedSprite, webp: bytes) -> Path:
     return target
 
 
-async def cover_webp(service, sprite_id: str) -> tuple[bytes, str]:
-    """Return a Sprite's static transparent WebP cover from local disk cache, rendering it lazily on first request.
+async def _capture_cover(service, sprite: pb.PublishedSprite) -> bytes | None:
+    """Render one snapshot outside the publication lock so a slow capture never delays deletion or replacement."""
+    from .tool_validation import ToolValidator, ValidationUnavailable
+    from .tools.contracts import ComponentDefinition
 
-    Covers stay purely in the server's local `.data/cache/sprites/<id>/` directory and are never uploaded to
-    object storage. When rendering is unavailable or fails, raises NotFound (404) so the client falls back cleanly.
-    """
-    sprite = await run_in_threadpool(get, sprite_id)
-    etag = cover_etag(sprite)
-    target = cover_file(service.store, sprite)
-    if await run_in_threadpool(target.is_file):
-        return await run_in_threadpool(target.read_bytes), etag
-    failed = _cover_failed.get(sprite_id)
-    if failed is not None and monotonic() - failed < COVER_COOLDOWN:
-        raise NotFound("sprite cover unavailable")
-    sandbox_problem = getattr(service.harness.renderer, "sandbox_problem", None)
-    if callable(sandbox_problem) and sandbox_problem():
-        raise NotFound("sprite cover unavailable")
+    canvas = sprite.canvas
+    width = max(1, canvas.width or 1080)
+    height = max(1, canvas.height or 1920)
+    fps = max(1, canvas.fps or 30)
+    frames = max(1, canvas.preview_frames or 1)
+    mid = max(0, (frames - 1) // 2)
+    has_box = sprite.kind == pb.SPRITE_KIND_TEXT and sprite.content_box.width > 0 and sprite.content_box.height > 0
+    box = (
+        {"x": sprite.content_box.x, "y": sprite.content_box.y, "width": sprite.content_box.width, "height": sprite.content_box.height}
+        if has_box else {"x": 0.0, "y": 0.0, "width": float(width), "height": float(height)}
+    )
+    scale = min(1.0, COVER_MAX_EDGE / max(1.0, box["width"]), COVER_MAX_EDGE / max(1.0, box["height"]))
+    work = service.store.root / "sprites" / f".cover-{uuid4()}"
+    frames_dir = work / "out"
+    try:
+        component = ComponentDefinition(
+            code=sprite.tsx_code,
+            parameter_schema=json.loads(sprite.config_schema_json or "{}"),
+            default_parameters=json.loads(sprite.default_config_json or "{}"),
+        )
+        async with _cover_slots:
+            still = await ToolValidator(service.harness.renderer, work).capture_cover(
+                component,
+                {"width": width, "height": height, "fps": fps, "duration_frames": frames},
+                box, mid, scale, frames_dir,
+            )
+        return await run_in_threadpool(_encode_webp, still) if still is not None else None
+    except ValidationUnavailable:
+        return None
+    except Exception:
+        logging.getLogger(__name__).exception("Sprite cover render failed: %s", sprite.sprite_id)
+        return None
+    finally:
+        await run_in_threadpool(shutil.rmtree, work, True)
+
+
+async def cover_webp(service, sprite_id: str, version: str | None = None) -> tuple[bytes, str]:
+    """Read or render a local WebP for this publication. Missing or superseded versions fall back via 404."""
     async with _cover_lock(sprite_id):
         sprite = await run_in_threadpool(get, sprite_id)
+        if version and version != sprite.source_version_id:
+            raise NotFound("sprite cover version not found")
         etag = cover_etag(sprite)
-        target = cover_file(service.store, sprite)
-        if await run_in_threadpool(target.is_file):
-            return await run_in_threadpool(target.read_bytes), etag
-        failed = _cover_failed.get(sprite_id)
-        if failed is not None and monotonic() - failed < COVER_COOLDOWN:
-            raise NotFound("sprite cover unavailable")
-        canvas = sprite.canvas
-        width = max(1, canvas.width or 1080)
-        height = max(1, canvas.height or 1920)
-        fps = max(1, canvas.fps or 30)
-        frames = max(1, canvas.preview_frames or 1)
-        mid = max(0, (frames - 1) // 2)
-        has_box = sprite.kind == pb.SPRITE_KIND_TEXT and sprite.content_box.width > 0 and sprite.content_box.height > 0
-        box = (
-            {"x": sprite.content_box.x, "y": sprite.content_box.y, "width": sprite.content_box.width, "height": sprite.content_box.height}
-            if has_box else {"x": 0.0, "y": 0.0, "width": float(width), "height": float(height)}
-        )
-        scale = min(1.0, COVER_MAX_EDGE / max(1.0, box["width"]), COVER_MAX_EDGE / max(1.0, box["height"]))
-        work = service.store.root / "sprites" / f".cover-{uuid4()}"
-        frames_dir = work / "out"
         try:
-            from .tool_validation import ToolValidator, ValidationUnavailable
-            from .tools.contracts import ComponentDefinition
+            return await run_in_threadpool(cover_file(service.store, sprite).read_bytes), etag
+        except FileNotFoundError:
+            # The disk cache may also be evicted concurrently with this read.
+            pass
+        failed = _cover_failed.get(sprite.sprite_id)
+        if failed and failed[0] == etag and monotonic() - failed[1] < COVER_COOLDOWN:
+            raise NotFound("sprite cover unavailable")
+        sandbox_problem = getattr(service.harness.renderer, "sandbox_problem", None)
+        if callable(sandbox_problem) and sandbox_problem():
+            raise NotFound("sprite cover unavailable")
 
-            component = ComponentDefinition(
-                code=sprite.tsx_code,
-                parameter_schema=json.loads(sprite.config_schema_json or "{}"),
-                default_parameters=json.loads(sprite.default_config_json or "{}"),
-            )
-            async with _cover_slots:
-                still = await ToolValidator(service.harness.renderer, work).capture_cover(
-                    component,
-                    {"width": width, "height": height, "fps": fps, "duration_frames": frames},
-                    box, mid, scale, frames_dir,
-                )
-            if still is None:
-                _cover_failed[sprite_id] = monotonic()
-                raise NotFound("sprite cover unavailable")
-            webp = await run_in_threadpool(_encode_webp, still)
-            await run_in_threadpool(_write_cover, service.store, sprite, webp)
-            _cover_failed.pop(sprite_id, None)
-            return webp, etag
-        except NotFound:
-            raise
-        except ValidationUnavailable:
-            _cover_failed[sprite_id] = monotonic()
-            raise NotFound("sprite cover unavailable") from None
-        except Exception:
-            logging.getLogger(__name__).exception("Sprite cover render failed: %s", sprite_id)
-            _cover_failed[sprite_id] = monotonic()
-            raise NotFound("sprite cover unavailable") from None
-        finally:
-            await run_in_threadpool(shutil.rmtree, work, True)
+        webp = await _capture_cover(service, sprite)
+        # Both outcomes belong to the captured revision. Serialize only the final check and commit with mutations.
+        async with bundle_lock(sprite.sprite_id):
+            current = await run_in_threadpool(get, sprite.sprite_id)
+            if cover_etag(current) != etag:
+                raise NotFound("sprite cover version not found")
+            if webp is not None:
+                try:
+                    await run_in_threadpool(_write_cover, service.store, sprite, webp)
+                except OSError:
+                    logging.getLogger(__name__).exception("Sprite cover write failed: %s", sprite.sprite_id)
+                else:
+                    _cover_failed.pop(sprite.sprite_id, None)
+                    return webp, etag
+            _cover_failed[sprite.sprite_id] = (etag, monotonic())
+            raise NotFound("sprite cover unavailable")
 
 
 def bundle_lock(sprite_id: str) -> asyncio.Lock:
-    """The lock that serializes rebuilding and deleting one publication's player copy."""
+    """Serialize publication changes, player repairs and the final cover cache write for one Sprite."""
     lock = _bundles.get(sprite_id)
     if lock is None:
         lock = _bundles[sprite_id] = asyncio.Lock()
@@ -448,7 +451,7 @@ def catalog() -> list[pb.SpriteSummary]:
     return items
 
 
-async def preview_script(service, sprite_id: str) -> tuple[str, dict]:
+async def preview_script(service, sprite_id: str) -> tuple[str, dict, str | None]:
     """Read the sprite's own verified copy of the player bundle, rebuilding it from the published source when needed.
 
     A lost copy (missing or no longer matching its hash) is rebuilt, and the preview is a 404 if that fails. A copy
@@ -459,7 +462,8 @@ async def preview_script(service, sprite_id: str) -> tuple[str, dict]:
     and after a failed rebuild of a lost copy later previews answer 404 for `REBUILD_COOLDOWN` seconds instead of
     starting another isolated worker each. An unreachable object store is a 503.
 
-    Also returns what the page injects for the player: the published defaults and the content box.
+    Return the script and host data from one snapshot. Only a current bundle supplies a version for HTTP
+    revalidation, so a failed repair is retried on the next request.
     """
     store = service.store
     sprite = await run_in_threadpool(get, sprite_id)
@@ -482,7 +486,8 @@ async def preview_script(service, sprite_id: str) -> tuple[str, dict]:
                             logging.getLogger(__name__).exception("Sprite preview refresh not stored: %s", sprite.sprite_id)
     except ObjectStoreError as exc:
         raise HTTPException(503, "资产预览存储暂不可用，请稍后重试") from exc
-    return script.decode("utf-8"), {"config": json.loads(sprite.default_config_json or "{}"), "box": box_json(sprite)}
+    host = {"config": json.loads(sprite.default_config_json or "{}"), "box": box_json(sprite)}
+    return script.decode("utf-8"), host, sprite.source_version_id if current_bundle(script) else None
 
 
 async def _rebuilt(service, sprite: pb.PublishedSprite, *, throttle: bool = True) -> bytes | None:

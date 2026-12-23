@@ -137,9 +137,9 @@ async def get_sprite_render(task_id: UUID, service: Service) -> Response:
 async def sprite_cover(sprite_id: str, request: Request, service: Service, v: str | None = None) -> Response:
     """返回仅缓存在服务端本地磁盘的透明 WebP 缩略图，不上传对象存储；供资产列表用 `<img>` 快速展示。
 
-    携带版本参数 `v` 时返回长期不可变缓存头；未带版本号时使用 `no-cache` + `ETag` 协商 304。
+    版本参数 `v` 必须匹配实际封面，否则返回 404。只有匹配的版本允许长期缓存，省略版本时按 ETag 重新验证。
     """
-    webp, etag = await sprites.cover_webp(service, sprite_id)
+    webp, etag = await sprites.cover_webp(service, sprite_id, v)
     cache_control = "public, max-age=31536000, immutable" if v else "no-cache"
     headers = {"ETag": f'"{etag}"', "Cache-Control": cache_control}
     if _etag_matches(request.headers.get("if-none-match"), etag):
@@ -154,19 +154,17 @@ async def sprite_preview(
     """返回发布时复制的隔离播放器页面，不依赖源聊天仍然存在；副本丢失时按发布源码重建。
 
     `overlay=true` 使用透明背景，供模板编辑把资产叠在预览画面上；再加页面参数 `sync=1`
-    （新生成的资产支持）即由父页面通过消息逐帧驱动，无控制条和循环。携带与当前发布一致的 `version` 时启用不可变缓存与 ETag。
+    （新生成的资产支持）即由父页面通过消息逐帧驱动，无控制条和循环。同一版本也可能修复播放器或更新字体，
+    因此仅对版本匹配且协议有效的页面按完整 HTML 重新验证，旧协议降级页沿用 no-store。
     """
-    script, host = await sprites.preview_script(service, sprite_id)
+    script, host, preview_version = await sprites.preview_script(service, sprite_id)
     response = player_page(script, overlay=overlay, host=host, fonts=FontStore.for_settings(service.settings).listing())
-    if version:
-        sprite = await run_in_threadpool(sprites.get, sprite_id)
-        if sprite.source_version_id == version:
-            etag = hashlib.sha256(response.body).hexdigest()[:24]
-            headers = {"ETag": f'"{etag}"', "Cache-Control": "public, max-age=31536000, immutable"}
-            if _etag_matches(request.headers.get("if-none-match"), etag):
-                return Response(status_code=304, headers=headers)
-            response.headers["ETag"] = headers["ETag"]
-            response.headers["Cache-Control"] = headers["Cache-Control"]
+    if version and version == preview_version:
+        etag = hashlib.sha256(response.body).hexdigest()[:24]
+        headers = {"ETag": f'"{etag}"', "Cache-Control": "no-cache"}
+        if _etag_matches(request.headers.get("if-none-match"), etag):
+            return Response(status_code=304, headers=headers)
+        response.headers.update(headers)
     return response
 
 

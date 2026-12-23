@@ -712,7 +712,13 @@ because composition versions carry no such evidence, and `preview_url` serves th
 interactive player page rather than an MP4.
 
 `GET /api/sprites` lists summaries (no TSX) with `Cache-Control: no-cache` and an `ETag` (`304 Not Modified` when unchanged), so a CDN or proxy in front of the
-backend still revalidates on every request and never serves a catalog from before a deletion. `GET /api/sprites/{id}/cover` renders a transparent WebP thumbnail lazily on first request into the server's local `.data/cache/sprites/<id>/` directory (never uploaded to object storage) and serves it with `ETag` (and immutable caching when `?v=` is supplied). `GET /api/sprites/stream` is an SSE stream that sends
+backend still revalidates on every request and never serves a catalog from before a deletion.
+`GET /api/sprites/{id}/cover` renders a transparent WebP on demand and stores it only in the server's local
+`.data/cache/sprites/<id>/` directory. A matching `?v=<source_version_id>` permits immutable caching. A stale version
+returns 404 and an unversioned request revalidates by ETag. Capture runs outside the publication lock. Before
+writing the result or recording a failure cooldown, the renderer checks the cover fingerprint under that lock
+and discards the result if the publication changed or was deleted.
+`GET /api/sprites/stream` is an SSE stream that sends
 `catalog.changed` on connect and after every committed publish, rename or delete (`sprite_store` wakes the open
 streams through `sprite_events`, in-process like the work streams), and a named `ping` every 15 s while idle; the
 event carries no catalog, it only tells the template editor to read `GET /api/sprites` again. A record that cannot be parsed or fails its hash check is
@@ -798,8 +804,10 @@ choice) take turns, so a double click rebuilds once.
 A saved publication whose copy does not declare the current protocol is rebuilt from its published source on its first
 preview. Without the protocol line it cannot take placement transforms, so an asset saved before they existed would not
 follow position edits in the template editor; a version 1 copy would download its own fonts. A failed rebuild or store
-serves the old copy and the next preview retries. Concurrent previews
-of one Sprite rebuild once.
+serves the old copy and the next preview retries. Concurrent previews of one Sprite rebuild once.
+The HTML can change even when the source version stays the same. A current player with a matching
+`version` uses `Cache-Control: no-cache` and an ETag computed from the entire page. The server returns
+304 only for unchanged content. Old players and missing or mismatched version parameters use `no-store`.
 
 ## Overlay renders for the bus
 
