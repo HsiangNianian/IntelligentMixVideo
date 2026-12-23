@@ -547,7 +547,9 @@ cannot be combined with an explicit `line_count`.
 Text configuration comes from the manifest: 1 to 4 non-bilingual lines, one bilingual pair, or two bilingual pairs.
 `text` and `textEn` retain the two languages, with per-line fonts and size ratios, `lineGap`, `translationGap` (four-line bilingual only) and
 `lineStartFrames`. Every requested content group must exist. Lines may animate independently but cannot shift when
-another line starts; each line must render fully on the bus freeze frame. The shared `effect_contract` probes also
+another line starts. Each line must render fully on the bus freeze frame. Per-line checks use the zero-based
+`data-imv-tier` marker so repeated words on other lines cannot affect visibility or bounds. Components without
+markers keep the legacy text matching. Whole-text checks still measure all painted copies. The shared `effect_contract` probes also
 check injected content, keywords, font scaling and parameter wiring (see Free-form effects).
 
 Contract diagnostics retain source ranges and checked excerpts. `exec` and `spawn` are refused as bare identifiers;
@@ -563,6 +565,15 @@ plan revision numbers or batch counters does not count as progress.
 The threshold counts model rounds, not individual tool calls. A round counts
 at most once, and any new evidence in that round resets the counter even if
 later calls repeat earlier results.
+
+The same switch and threshold also bound repeated validation failures. Until a check passes or a save succeeds,
+each distinct blocking problem counts once per model round across `validate.check` and `effect.save`.
+Failed `effect_contract` probes count separately. Skipped stages (`not_run`) contribute no failures. Edits, batch
+changes and additional problems leave prior counts intact. A different jump distance on the same line still counts
+as the same problem. Repeated `VALIDATION_UNAVAILABLE` errors with the same message count even when the validator
+could not return a problem list. When a problem reaches the threshold the run stops with `no_progress` before
+the next model call.
+
 Only a successful generation-starting tool sets `generation_started`. A failed
 first attempt may still be followed by an explanatory answer; failure after a
 successful generation attempt does not remove the completion requirement.

@@ -220,7 +220,14 @@ class EffectTools:
         if report.passed:
             return [], sprite
         problems = [_diagnostic_problem(item) for item in report.code_validation.diagnostics if item.severity == "error"]
-        problems += [EffectProblem(check=item.name, message=item.message or f"{item.name} failed") for item in report.checks if item.status != "passed" and item.name != "code_contract"]
+        for item in report.checks:
+            # A skipped stage only echoes the earlier failure. Code errors already have their own diagnostics.
+            if item.status not in {"failed", "error"} or item.name == "code_contract":
+                continue
+            message = item.message or f"{item.name} failed"
+            # Only effect_contract reports one independent probe per line. Keep other multiline errors intact.
+            messages = message.split("\n") if item.name == "effect_contract" else [message]
+            problems.extend(EffectProblem(check=item.name, message=detail) for detail in messages if detail)
         return problems or [EffectProblem(check="render", message="The effect did not pass the render checks.")], None
 
     def _review_notes(self, notes: list[str], *, passed: bool = True) -> list[str]:

@@ -1252,6 +1252,27 @@ def test_real_browser_measures_every_line_of_a_multi_line_text(tmp_path, code, p
     assert not passed or "over 2 lines" in check.message
 
 
+@needs_node
+@needs_browser
+@pytest.mark.parametrize(("third", "move"), [
+    ("春日来信", False),
+    ("沿着河岸寻找春日来信", False),
+    ("春日来信", True),
+], ids=["substring", "identical", "real-jump"])
+def test_real_browser_measures_repeated_text_by_tier(tmp_path, third, move):
+    """第三行复用第二行部分或全部文字时不改变第二行的边界，真实的 32px 跳动仍须拦截。"""
+    code = MULTI_LINE_TEXT.replace("<div key={index}", "<div key={index} data-imv-tier={index}")
+    if move:
+        code = code.replace("color: index ?", 'transform: index === 1 && frame >= props.lineStartFrames[2] ? "translateY(32px)" : undefined, color: index ?')
+    defaults = {"text": f"今天一起去散步\n沿着河岸寻找春日来信\n{third}", "fontSize": 72, "lineStartFrames": [0, 5, 10]}
+    schema = {"lineStartFrames": {**LINE_STARTS_SCHEMA["lineStartFrames"], "minItems": 3, "maxItems": 3}}
+    report = browser_text_validate(tmp_path, code, 100, defaults=defaults, extra=schema, text_fit_parameters={})
+    check = next(item for item in report.checks if item.name == "text_fit")
+    assert (check.status == "passed") is (not move), check.message
+    if move:
+        assert "line 2 jumps 32px" in check.message
+
+
 # 倒置的 cue/hold：后续行尚未出现前把第一行隐藏掉，用于确认 3/4 行字效下 cueHoldProblem 真正执行并拦截。
 HIDDEN_HOLD_MULTI_LINE_TEXT = MULTI_LINE_TEXT.replace(
     "opacity: frame >= (props.lineStartFrames[index] ?? Infinity) ? 1 : 0",

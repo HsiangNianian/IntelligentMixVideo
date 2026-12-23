@@ -12,3 +12,4 @@ Remotion 字效服务见 `server/src/server/remotion_templates/AGENTS.md`。
 - worker 的私有日志只记浏览器启动、连接与稀疏的帧进度，不写业务正文。
 - 叠加名额与整片合成的默认并发各为 12，`assembling` 包含等待 CPU/内存、渲染与上传。普通 IMS 与操练场每任务最多同时处理两个 15 秒分块。编码器按绝对帧号接收同一次绘制的 PNG，颜色和遮罩必须共用帧时钟。
 - `imv-runtime.tsx` 是自由组件字效导入的内容运行时：`compose.mjs` 打包时把它内联进 Sprite（发布代码仍只导入 React 与 Remotion），`typescript.mjs` 按路径映射给类型检查，`tool-validation-worker.mjs` 的源码策略放行 `imv`。它的分行、关键词命中、行出现与测量标记必须与 `compose.mjs` 的文字块和合成侧的注入保持一致。
+- 逐行测量按从 0 开始的 `data-imv-tier` 区分物理行，避免其他行重复的文字混入当前行。没有行标记的旧组件保留原文字匹配。整段排版测量仍覆盖所有绘制副本。
