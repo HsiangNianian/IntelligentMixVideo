@@ -1,10 +1,11 @@
 /** AI 资产核心测试：版本卡片的资产分类与发布请求，以及云端模板编辑中的资产目录、片段编辑与随模板的原子保存；执行 bun run test。 */
 import { expect, spyOn, test } from "bun:test";
 import { create, fromBinary, fromJson, toBinary, toJson, type MessageInitShape } from "@bufbuild/protobuf";
-import { act, cleanup, fireEvent, render, screen, waitFor, waitForElementToBeRemoved, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, waitForElementToBeRemoved, within } from "@testing-library/react";
 import { VersionCard } from "@/features/remotion_templates/VersionCard";
 import { defaultKind, publishChoice } from "@/features/remotion_templates/spriteChoice";
 import { TemplateWorkspace } from "@/features/templates/TemplateWorkspace";
+import { useSpriteCatalog } from "@/features/templates/useSpriteCatalog";
 import { SpriteClips } from "@/features/templates/SpritePanels";
 import { SpriteClipInspector } from "@/features/templates/SpriteClipInspector";
 import { getTemplate, saveTemplate } from "@/features/templates/api";
@@ -385,10 +386,10 @@ test("字效归入所选字幕并随模板保存绑定", async () => {
   expect(within(inspector).queryByRole("radiogroup", { name: "字效作用对象" })).toBeNull();
   expect(within(inspector).getByLabelText("字号")).toBeTruthy();
   fireEvent.click(screen.getByRole("tab", { name: "关键词设置" }));
-  expect(screen.queryByRole("checkbox", { name: "中英双语" })).toBeNull();
+  expect(screen.queryByRole("switch", { name: "中英双语" })).toBeNull();
   fireEvent.click(screen.getByRole("tab", { name: "外观与效果" }));
-  expect(screen.getByRole("checkbox", { name: "中英双语" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("checkbox", { name: "中英双语" }));
+  expect(screen.getByRole("switch", { name: "中英双语" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("switch", { name: "中英双语" }));
   expect(within(inspector).queryByRole("button", { name: "编辑英文字幕" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "编辑英文字幕" }));
   expect(screen.getByRole("region", { name: "画面对象设置" })).toBeTruthy();
@@ -489,7 +490,7 @@ test("双语气泡字保存两栏固定文案", async () => {
 test("所作用文字不在预览内时字效标为未应用", () => {
   const asset: SpriteAsset = { id: "sprite-t", name: "金色标题", kind: SpriteKind.TEXT, seconds: 3, aspect: 9 / 16, width: 1080, height: 1920, fps: 30, box: { x: 0, y: 0, width: 1080, height: 1920 }, parameters: [] };
   const clip: RemotionClip = { id: "clip-t", sprite_id: "sprite-t", start: 0, duration: 3, parameters: {}, transform: {}, text_target: "title" };
-  const props: Parameters<typeof SpriteClips>[0] = { clips: [clip], catalog: { assets: [asset], error: "", refresh: () => {}, peek: () => {} }, duration: 30, selected: null, onSelect: () => {} };
+  const props: Parameters<typeof SpriteClips>[0] = { clips: [clip], catalog: { assets: [asset], error: "", open: () => {}, refresh: () => {}, peek: () => {} }, duration: 30, selected: null, onSelect: () => {} };
   const { rerender } = render(<SpriteClips {...props} />);
   expect(screen.getByRole("listitem", { name: "AI 资产：金色标题" }).textContent).toContain("顶部标题字效 · 0～3 秒");
   rerender(<SpriteClips {...props} hidden={new Set([clip.id])} />);
@@ -651,7 +652,7 @@ test.each(["资产目录", "右侧选择"])("双语字效从%s添加时自动绑
   const { template, saved } = sprites({ catalog: [bilingualAsset()] });
   render(<TemplateWorkspace selection={{ templateId: template.template_id }} onHome={() => {}} />);
   fireEvent.click(await screen.findByRole("button", { name: "编辑底部字幕" }));
-  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "中英双语" }).checked).toBe(false);
+  expect(screen.getByRole("switch", { name: "中英双语" }).getAttribute("aria-checked")).toBe("false");
   if (entry === "资产目录") {
     const catalog = await openAssets();
     fireEvent.click(await within(catalog).findByRole("button", { name: "添加 AI 资产：中英字幕" }));
@@ -659,17 +660,17 @@ test.each(["资产目录", "右侧选择"])("双语字效从%s添加时自动绑
     fireEvent.click(await screen.findByRole("combobox", { name: "用 Remotion 字效显示" }));
     fireEvent.click(await screen.findByRole("option", { name: "中英字幕" }));
   }
-  const toggle = screen.getByRole<HTMLInputElement>("checkbox", { name: "中英双语" });
-  expect(toggle.checked).toBe(true);
+  const toggle = screen.getByRole<HTMLButtonElement>("switch", { name: "中英双语" });
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
   expect(toggle.disabled).toBe(true);
   expect(screen.getByText(/双语字效已自动启用中英双语/)).toBeTruthy();
   fireEvent.click(screen.getAllByRole("button", { name: "编辑英文字幕" })[0]);
-  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "中英双语" }).disabled).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("switch", { name: "中英双语" }).disabled).toBe(true);
   expect(screen.getByText("双语字效请绑定中文标题或字幕，它会同时显示对应英文。")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "编辑中文字幕" }));
   expect(screen.queryByRole("radiogroup", { name: "字效作用对象" })).toBeNull();
-  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "中英双语" }).checked).toBe(true);
-  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "中英双语" }).disabled).toBe(true);
+  expect(screen.getByRole("switch", { name: "中英双语" }).getAttribute("aria-checked")).toBe("true");
+  expect(screen.getByRole<HTMLButtonElement>("switch", { name: "中英双语" }).disabled).toBe(true);
   expect(screen.getByRole<HTMLInputElement>("textbox", { name: "示例文字（英文）" }).disabled).toBe(false);
   fireEvent.submit(screen.getByRole("button", { name: "保存模板" }).closest("form")!);
   await waitFor(() => expect(saved).toHaveLength(1));
@@ -684,15 +685,15 @@ test("移除双语字效后恢复手动控制翻译", async () => {
   render(<TemplateWorkspace selection={{ templateId: template.template_id }} onHome={() => {}} />);
   const catalog = await openAssets();
   fireEvent.click(await within(catalog).findByRole("button", { name: "添加 AI 资产：中英字幕" }));
-  expect(screen.getByRole<HTMLInputElement>("checkbox", { name: "中英双语" }).disabled).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("switch", { name: "中英双语" }).disabled).toBe(true);
   fireEvent.keyDown(document.body, { key: "Delete" });
   fireEvent.click(screen.getByRole("button", { name: "编辑中文标题" }));
   fireEvent.click(screen.getByRole("tab", { name: "外观与效果" }));
-  const toggle = screen.getByRole<HTMLInputElement>("checkbox", { name: "中英双语" });
+  const toggle = screen.getByRole<HTMLButtonElement>("switch", { name: "中英双语" });
   expect(toggle.disabled).toBe(false);
-  expect(toggle.checked).toBe(true);
+  expect(toggle.getAttribute("aria-checked")).toBe("true");
   fireEvent.click(toggle);
-  expect(toggle.checked).toBe(false);
+  expect(toggle.getAttribute("aria-checked")).toBe("false");
 });
 
 // 场景：模板里只调这次摆放的示例文字、字号与位置（百分比，像 IMS 文字）：恢复默认的参数不再出现在请求里；颜色、光晕等资产内部参数不提供控件，只在「资产默认参数」里说明并给出回字效工作区的入口。
@@ -1072,6 +1073,41 @@ test("目录刷新后忽略迟到的旧空列表", async () => {
   expect(within(region).queryByRole("button", { name: "添加 AI 资产：金色标题" }) !== null).toBe(true);
 });
 
+// 回归：首次 GET 已取到旧快照，订阅建连前资产被删除，首条推送是唯一一次补读机会。
+test("建连推送使在途的旧目录失效，心跳正常时仍可复用补读结果", async () => {
+  const stale = Promise.withResolvers<Response>();
+  fetchMock.mockReturnValueOnce(stale.promise)
+    .mockResolvedValueOnce(binary(ListSpritesResponseSchema, create(ListSpritesResponseSchema)));
+  const { result } = renderHook(() => useSpriteCatalog(true));
+  const [source] = FakeEventSource.instances;
+  await act(async () => source.emit("catalog.changed"));
+  await act(async () => stale.resolve(binary(ListSpritesResponseSchema, create(ListSpritesResponseSchema, { sprites: [summary()] }))));
+  expect(result.current.assets).toEqual([]);
+  source.emit("ping");
+  await act(async () => { fireEvent.focus(window); result.current.open(); });
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+// 回归：推送读取失败后，正常的心跳不能代替成功的目录请求，聚焦和重开页签均能恢复。
+test.each(["聚焦", "重开页签"])("目录刷新失败后通过%s重试", async (trigger) => {
+  fetchMock.mockResolvedValueOnce(binary(ListSpritesResponseSchema, create(ListSpritesResponseSchema, { sprites: [summary()] })))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(binary(ListSpritesResponseSchema, create(ListSpritesResponseSchema)));
+  const { result } = renderHook(() => useSpriteCatalog(false));
+  await act(async () => result.current.open());
+  expect(result.current.assets).toHaveLength(1);
+  const [source] = FakeEventSource.instances;
+  await act(async () => source.emit("catalog.changed"));
+  expect(result.current.error).toContain("503");
+  source.emit("ping");
+  await act(async () => {
+    if (trigger === "聚焦") fireEvent.focus(window);
+    else result.current.open();
+  });
+  expect(result.current.error).toBe("");
+  expect(result.current.assets).toEqual([]);
+});
+
 // 场景（回归）：资产库共享，资产在别处被删除后，本窗口目录原先要手动刷新才更新；现在窗口重新聚焦时重新读取。
 // 右栏的字效入口也需要目录，进入页面时读一次，但资产区未展开时不订阅推送、聚焦也不再重读。
 test("窗口重新聚焦时刷新 AI 资产目录", async () => {
@@ -1145,6 +1181,33 @@ test("收到目录推送后刷新 AI 资产目录，未展开时不订阅、卸�
   expect(within(region).getByRole("button", { name: "添加 AI 资产：冷色光斑" })).toBeTruthy();
   unmount();
   expect(source.readyState).toBe(FakeEventSource.CLOSED);
+});
+
+// 场景：切回 AI 资产页签复用已读目录，且 SSE 刚收到心跳时窗口重新聚焦不重复拉取全量目录；手动点「刷新目录」仍立即重新读取。
+test("切页签复用目录且 SSE 健康时聚焦不重复拉取", async () => {
+  sprites({ catalog: [summary("sprite-1")] });
+  const fallback = fetchMock.getMockImplementation()!;
+  let listings = 0;
+  fetchMock.mockImplementation((async (url, init) => {
+    if (new URL(String(url)).pathname === "/api/sprites" && init?.method !== "DELETE") listings++;
+    return fallback(url, init);
+  }) as typeof fetch);
+  render(<TemplateWorkspace selection={{ templateId: null, name: "新模板", description: "" }} onHome={() => {}} />);
+  await screen.findByRole("tab", { name: "AI 资产" });
+  await waitFor(() => expect(listings).toBe(1));
+  const region = await openAssets();
+  await within(region).findByRole("button", { name: "添加 AI 资产：霓虹标题" });
+  expect(listings).toBe(1);
+  // 来回切换素材页签直接复用已加载目录。
+  fireEvent.click(screen.getByRole("tab", { name: "特效素材" }));
+  fireEvent.click(screen.getByRole("tab", { name: "AI 资产" }));
+  expect(listings).toBe(1);
+  // SSE 心跳正常时窗口聚焦跳过全量重拉；手动刷新仍强制请求。
+  FakeEventSource.instances[0].emit("ping");
+  fireEvent.focus(window);
+  expect(listings).toBe(1);
+  fireEvent.click(within(region).getByRole("button", { name: "刷新目录" }));
+  await waitFor(() => expect(listings).toBe(2));
 });
 
 /** 只模拟媒体元数据，让工作区计算时间线；用例结束时还原原型，不读取视频或执行 SDK。 */

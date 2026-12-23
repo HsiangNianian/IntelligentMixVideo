@@ -21,8 +21,19 @@ export function LineCountPicker({ value, bilingual, disabled, onChange }: Props)
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button type="button" variant="ghost" size="sm" disabled={disabled} aria-label="选择行数" className="text-xs text-muted-foreground">
-          行数 · {label}<ChevronDown className="size-3" />
+        <Button
+          type="button"
+          variant="ghost"
+          size="sm"
+          disabled={disabled}
+          aria-label="选择行数"
+          className="h-8 w-full justify-between gap-1.5 rounded-xl border border-line bg-raised/70 px-3 text-xs font-normal text-fg-muted hover:border-line-strong hover:bg-hover/60 hover:text-fg"
+        >
+          <span className="text-fg-muted">行数</span>
+          <span className="ml-auto flex items-center gap-1.5 font-medium text-fg">
+            <span>{label}</span>
+            <ChevronDown className="size-3.5 text-fg-subtle opacity-60" />
+          </span>
         </Button>
       </PopoverTrigger>
       <PopoverContent side="top" align="start" className="w-72 max-w-[calc(100vw-2rem)] rounded-2xl p-5" aria-label="行数选择">

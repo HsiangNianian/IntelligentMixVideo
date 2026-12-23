@@ -22,7 +22,7 @@ export function DialogContent({ children, busy, className }: { children: ReactNo
         onEscapeKeyDown={block}
         onPointerDownOutside={block}
         className={cn(
-          "fixed left-1/2 top-1/2 z-50 w-[min(480px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 rounded-[20px] border border-line-strong bg-overlay shadow-pop focus:outline-none data-[state=closed]:animate-dialog-out data-[state=open]:animate-dialog-in",
+          "fixed left-1/2 top-1/2 z-50 w-[min(480px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 rounded-[28px] border border-line-strong bg-overlay shadow-pop focus:outline-none data-[state=closed]:animate-dialog-out data-[state=open]:animate-dialog-in",
           className,
         )}
       >
@@ -30,7 +30,7 @@ export function DialogContent({ children, busy, className }: { children: ReactNo
         <DialogPrimitive.Close
           disabled={busy}
           aria-label="关闭"
-          className="absolute right-4 top-4 inline-flex size-8 items-center justify-center rounded-lg text-fg-subtle transition-colors hover:bg-raised hover:text-fg disabled:opacity-40"
+          className="absolute right-4 top-4 inline-flex size-8 items-center justify-center rounded-full text-fg-subtle transition-colors hover:bg-raised hover:text-fg disabled:opacity-40"
         >
           <Icon name="close" className="size-[18px]" />
         </DialogPrimitive.Close>
@@ -43,12 +43,12 @@ export function DialogContent({ children, busy, className }: { children: ReactNo
 export function DialogHeader({ icon, tone = "neutral", title, description }: { icon: ReactNode; tone?: "neutral" | "brand" | "danger"; title: string; description?: ReactNode }) {
   const tones = {
     neutral: "bg-raised text-fg-muted",
-    brand: "bg-brand/15 text-brand",
+    brand: "bg-brand-soft text-brand",
     danger: "bg-danger/15 text-danger",
   };
   return (
     <div className="flex gap-4 px-6 pb-2 pt-6 pr-14">
-      <span className={cn("flex size-10 shrink-0 items-center justify-center rounded-xl [&_svg]:size-5", tones[tone])}>{icon}</span>
+      <span className={cn("flex size-11 shrink-0 items-center justify-center rounded-2xl [&_svg]:size-5", tones[tone])}>{icon}</span>
       <div className="min-w-0 pt-0.5">
         <DialogPrimitive.Title className="text-[15px] font-semibold leading-tight tracking-tight">{title}</DialogPrimitive.Title>
         {/* 没有说明时仍渲染隐藏描述，满足 Radix 对 aria-describedby 的检查。 */}

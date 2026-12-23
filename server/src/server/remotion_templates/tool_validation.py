@@ -65,6 +65,7 @@ class FrameCapture(NamedTuple):
     directory: Path
     parameters: dict[str, Any] | None = None
     trace: list[int] | None = None
+    transparent: bool = False
 
 
 class FitSprite(NamedTuple):
@@ -272,7 +273,7 @@ class ToolValidator:
     async def validate_render(
         self, request: RenderValidationInput, *, transparency: bool = False, lengths: list[int] | None = None, text_fit: bool = False,
         capture: FrameCapture | None = None, text_fit_parameters: dict[str, bool] | None = None,
-        effect_contract: dict[str, Any] | None = None,
+        effect_contract: dict[str, Any] | None = None, composition: Composition | None = None,
     ) -> RenderValidationReport:
         """Run fixed-canvas default/configured mounts and each independent behavior script.
 
@@ -294,7 +295,7 @@ class ToolValidator:
         names = [test.name for test in request.tests]
         if len(names) != len(set(names)):
             raise ValueError("test names must be unique within one request")
-        composition = Composition(width=1080, height=1920, fps=30, duration_frames=request.duration_frames)
+        composition = composition or Composition(width=1080, height=1920, fps=30, duration_frames=request.duration_frames)
         contract_diagnostics = _contract_diagnostics(request.component)
         if contract_diagnostics:
             code = CodeValidationReport(passed=False, diagnostics=contract_diagnostics)
@@ -339,7 +340,12 @@ class ToolValidator:
         if effect_contract is not None:
             payload_request["effect_contract"] = effect_contract
         if capture:
-            payload_request["capture"] = {"frames": capture.frames, "box": capture.box, "scale": capture.scale, "parameters": capture.parameters or {}, **({"trace": capture.trace} if capture.trace else {})}
+            payload_request["capture"] = {
+                "frames": capture.frames, "box": capture.box, "scale": capture.scale,
+                "parameters": capture.parameters or {},
+                **({"trace": capture.trace} if capture.trace else {}),
+                **({"transparent": True} if capture.transparent else {}),
+            }
         (directory / "request.json").write_text(json.dumps(payload_request), encoding="utf-8")
         try:
             payload = await self.renderer.run_worker(directory, worker="tool-validation-worker.mjs")
@@ -541,3 +547,24 @@ class ToolValidator:
             CheckResult(name=str(item["name"]), status=_check_status(item.get("status")), **({"message": str(item["message"])[:6000]} if item.get("message") else {}))
             for item in reported
         ]
+
+    async def capture_cover(
+        self, component: ComponentDefinition, composition: dict[str, int], box: dict[str, float], frame: int, scale: float, directory: Path,
+    ) -> Path | None:
+        """Capture one transparent still PNG of a published Sprite for the local disk cover cache.
+
+        Returns the written `frame-<n>.png` path when rendering succeeds, or None when the component fails to mount.
+        """
+        comp = Composition(
+            width=max(1, int(composition["width"])),
+            height=max(1, int(composition["height"])),
+            fps=max(1, int(composition["fps"])),
+            duration_frames=max(1, int(composition["duration_frames"])),
+        )
+        report = await self.validate_render(
+            RenderValidationInput(component=component, duration_frames=comp.duration_frames, tests=[]),
+            capture=FrameCapture(frames=[frame], box=box, scale=scale, directory=directory, transparent=True),
+            composition=comp,
+        )
+        still = directory / f"frame-{frame}.png"
+        return still if report.passed and still.is_file() else None

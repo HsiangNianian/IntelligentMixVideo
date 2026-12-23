@@ -258,38 +258,43 @@ export function PlaygroundWorkspace({ active = true }: { active?: boolean }) {
   const pickDisabled = !key || loading || !!templateError || submitting || running || !!saved.pendingSubmission;
   const canSubmit = !!key && (!!saved.pendingSubmission || (!!selected && !selected.validation_error && !templateError)) && !submitting && !running;
   const settings = (
-    <ResizablePanel defaultSize="29%" minSize={300} className="min-w-0 max-lg:pb-[7px]">
-      <aside aria-label="合成设置" className="flex flex-col rounded-[7px] bg-surface lg:h-full">
-        <header className="px-5 pb-4 pt-6">
-          <p className="flex items-center gap-1.5 text-[11.5px] text-fg-subtle"><Icon name="clapperboard-edit" className="size-3.5" />视频合成</p>
-          <h1 className="mt-1.5 text-xl font-semibold tracking-tight">操练场</h1>
-          <p className="mt-1 text-[13px] text-fg-muted">同一份内容，换个模板看看效果。</p>
+    <ResizablePanel defaultSize="29%" minSize={300} className="min-w-0 max-lg:pb-[10px]">
+      <aside aria-label="合成设置" className="flex flex-col overflow-y-auto rounded-[18px] bg-surface shadow-xs lg:h-full">
+        <header className="flex items-start gap-3 px-5 pb-4 pt-5 [@media(max-height:680px)]:py-2">
+          <span className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-brand-soft text-brand" aria-hidden="true">
+            <Icon name="layers-minimalistic" variant="duotone" className="size-5" />
+          </span>
+          <div className="min-w-0">
+            <p className="flex items-center gap-1.5 text-[11px] text-fg-subtle [@media(max-height:680px)]:hidden">视频合成</p>
+            <h1 className="mt-0.5 text-xl font-semibold tracking-tight">操练场</h1>
+            <p className="mt-0.5 text-xs text-fg-muted">同一份内容，换个模板看看效果。</p>
+          </div>
         </header>
 
-        <fieldset className="px-5 pb-5">
-          <legend className="mb-2 text-[12px] font-medium text-fg-muted">内容样本</legend>
-          <div className="grid grid-cols-3 gap-1.5">
+        <fieldset className="px-5 pb-4 [@media(max-height:680px)]:pb-2">
+          <legend className="mb-2 text-xs font-medium text-fg-muted [@media(max-height:680px)]:mb-1">内容样本</legend>
+          <div className="grid grid-cols-3 gap-1 rounded-full bg-raised p-0.5">
             {(Object.keys(samples) as CompositionMode[]).map((mode) => <button key={mode} type="button" aria-pressed={saved.mode === mode} disabled={pickDisabled}
               onClick={() => { setError(""); void persist({ ...current.current, mode }); }}
-              className={cn("rounded-xl px-2 py-2.5 text-[13px] font-medium ring-1 disabled:cursor-not-allowed disabled:opacity-60",
-                saved.mode === mode ? "bg-brand/8 text-fg ring-brand/45" : "text-fg-muted ring-line ring-inset hover:bg-raised")}>
-              {samples[mode].label}<span className={cn("mt-0.5 block text-[10.5px] font-normal", saved.mode === mode ? "text-brand" : "text-fg-subtle")}>固定样本</span>
+              className={cn("flex h-7 w-full items-center justify-center rounded-full px-2 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60",
+                saved.mode === mode ? "bg-brand-soft text-brand-soft-fg" : "text-fg-muted hover:bg-hover/70 hover:text-fg")}>
+              {samples[mode].label}
             </button>)}
           </div>
-          <p className="mt-2.5 flex items-start gap-1.5 text-[11.5px] leading-relaxed text-fg-subtle"><Icon name="info-circle" className="mt-px size-3.5 shrink-0" />{samples[saved.mode].description}</p>
+          <p className="mt-2 flex items-start gap-1.5 text-[11.5px] leading-relaxed text-fg-subtle [@media(max-height:680px)]:mt-1"><Icon name="info-circle" className="mt-px size-3.5 shrink-0" />{samples[saved.mode].description}</p>
         </fieldset>
 
         <TemplatePicker templates={templates} loading={loading} error={templateError} value={saved.styleId} disabled={pickDisabled}
           onRefresh={() => setReload((value) => value + 1)} onChange={(styleId) => { void persist({ ...current.current, styleId }); }} />
 
-        <footer className="space-y-3 border-t border-line p-4">
-          {selected && <div className="flex items-center gap-2.5 rounded-xl bg-raised/70 p-2">
-            <span className="w-8 shrink-0 overflow-hidden rounded-md ring-1 ring-line"><TemplateCover template={selected} compact /></span>
+        <footer className="space-y-3 border-t border-line p-4 [@media(max-height:680px)]:space-y-2 [@media(max-height:680px)]:p-2">
+          {selected && <div className="flex items-center gap-2.5 rounded-2xl bg-raised/75 p-2.5">
+            <span className="w-8 shrink-0 overflow-hidden rounded-lg ring-1 ring-line"><TemplateCover template={selected} compact /></span>
             <span className="min-w-0 flex-1">
               <span className="block truncate text-[13px] font-medium">{selected.name}</span>
               <span className="block break-all font-mono text-[10.5px] text-fg-subtle">styleId {selected.template_id}</span>
             </span>
-            <IconButton label="复制 styleId" className="size-7" onClick={() => { void copy(selected.template_id, " styleId"); }}><Icon name="copy" /></IconButton>
+            <IconButton label="复制 styleId" className="size-8" onClick={() => { void copy(selected.template_id, " styleId"); }}><Icon name="copy" /></IconButton>
           </div>}
           <Button variant="primary" className="w-full" disabled={!canSubmit} onClick={() => { void submit(); }}>
             {submitting || running ? <Spinner /> : <Icon name="play" variant="duotone" />}{submitting ? "正在提交…" : running ? "正在合成…" : saved.pendingSubmission ? "重试提交" : "开始合成"}
@@ -310,13 +315,13 @@ export function PlaygroundWorkspace({ active = true }: { active?: boolean }) {
   );
   // 两层分栏分别在 1024px 和 1280px 以下改为纵排，不重新挂载播放器或模板列表。
   return <TooltipPrimitive.Provider delayDuration={350}>
-    <div className="h-full min-h-0 overflow-y-auto bg-sunken p-[7px] lg:overflow-hidden">
+    <div className="h-full min-h-0 overflow-y-auto bg-sunken p-[10px] lg:overflow-hidden">
       <ResizablePanelGroup orientation="horizontal" className="max-lg:block! max-lg:h-auto!">
         {settings}
         <ResizableHandle aria-label="调整合成设置与视频宽度" className={cn(studioDivider, "hidden lg:flex")} />
         <ResizablePanel minSize={340 + 7 + 280} className="min-w-0">
           <ResizablePanelGroup orientation="horizontal" className="max-xl:block! max-xl:h-auto!">
-            <ResizablePanel minSize={340} className="min-w-0 max-xl:pb-[7px]">
+            <ResizablePanel minSize={340} className="min-w-0 max-xl:pb-[10px]">
               <Stage saved={saved} busy={running || submitting} videoRef={video} mediaError={mediaError}
                 onMediaError={() => setMediaError(true)} onRetryMedia={() => { setMediaError(false); video.current?.load(); }} />
             </ResizablePanel>
@@ -350,15 +355,16 @@ function TemplatePicker({ templates, loading, error, value, disabled, onRefresh,
   const keyword = query.trim().toLowerCase();
   const shown = keyword ? templates.filter((template) => `${template.name} ${template.template_id}`.toLowerCase().includes(keyword)) : templates;
   const stale = !loading && !error && !!value && !templates.some((template) => template.template_id === value);
-  return <section aria-label="模板" className="flex min-h-[280px] flex-1 flex-col border-t border-line lg:min-h-0">
-    <div className="flex items-center gap-2 px-5 pb-2 pt-4">
+  // 并排布局为标题、搜索框和至少一行模板留出高度，更矮的窗口可滚动整个设置栏。
+  return <section aria-label="模板" className="flex min-h-[280px] flex-1 flex-col border-t border-line lg:min-h-[184px]">
+    <div className="flex items-center gap-2 px-5 pb-2 pt-4 [@media(max-height:680px)]:pb-1 [@media(max-height:680px)]:pt-2">
       <h2 className="text-[12px] font-medium text-fg-muted">模板</h2>
       {!loading && !error && <span className="rounded-full bg-raised px-1.5 font-mono text-[10.5px] leading-[18px] text-fg-muted">{templates.length}</span>}
       <IconButton label="刷新模板" className="ml-auto size-7" disabled={loading} onClick={onRefresh}><Icon name="restart" className={cn(loading && "animate-spin")} /></IconButton>
     </div>
-    <label className="mx-5 mb-2 flex h-8 items-center gap-2 rounded-lg border border-line bg-sunken px-2.5 focus-within:border-brand/50 focus-within:ring-[3px] focus-within:ring-brand/12">
+    <label className="mx-5 mb-2.5 flex h-9 items-center gap-2 rounded-full bg-raised px-3.5 transition-colors focus-within:ring-2 focus-within:ring-brand/30 [@media(max-height:680px)]:mb-1.5 [@media(max-height:680px)]:h-8">
       <Icon name="magnifier" className="size-3.5 shrink-0 text-fg-subtle" />
-      <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索名称或 styleId" aria-label="搜索模板" className="min-w-0 flex-1 bg-transparent text-[12.5px] text-fg outline-none placeholder:text-fg-subtle" />
+      <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索名称或 styleId…" aria-label="搜索模板" className="min-w-0 flex-1 bg-transparent text-xs text-fg outline-none placeholder:text-fg-subtle" />
     </label>
     {stale && <div className="mx-5 mb-2"><Alert>上次选择的模板已不可用，请重新选择。</Alert></div>}
     <div className="max-h-[360px] min-h-0 flex-1 overflow-y-auto px-3 pb-3 lg:max-h-none">
@@ -371,8 +377,8 @@ function TemplatePicker({ templates, loading, error, value, disabled, onRefresh,
             const invalid = !!template.validation_error;
             const checked = template.template_id === value;
             // 让绝对定位的 sr-only 单选框随行滚动，避免离屏选项撑高整个文档。
-            return <label key={template.template_id} className={cn("group relative flex items-center gap-3 rounded-xl px-2 py-1.5 transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-brand",
-              checked ? "bg-brand/8 ring-1 ring-inset ring-brand/40" : "hover:bg-raised/70", (disabled || invalid) ? "cursor-not-allowed" : "cursor-pointer", invalid && "opacity-60")}>
+            return <label key={template.template_id} className={cn("group relative flex items-center gap-3 rounded-2xl px-2.5 py-2 transition-colors has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-brand",
+              checked ? "bg-brand-soft/65 text-brand-soft-fg" : "hover:bg-raised/80", (disabled || invalid) ? "cursor-not-allowed" : "cursor-pointer", invalid && "opacity-60")}>
               <input type="radio" name="playground-template" className="sr-only" checked={checked} disabled={disabled || invalid} onChange={() => onChange(template.template_id)} />
               <span className="w-8 shrink-0 overflow-hidden rounded-md ring-1 ring-line">
                 {invalid ? <span className="flex aspect-[4/5] items-center justify-center bg-raised text-warning"><Icon name="danger-triangle" className="size-3.5" /></span> : <TemplateCover template={template} compact />}
@@ -400,11 +406,11 @@ function Stage({ saved, busy, videoRef, mediaError, onMediaError, onRetryMedia }
 }) {
   const shown = saved.video;
   const previous = busy && !!shown;
-  const frame = "relative w-[min(100cqw,calc(100cqh*9/16))] aspect-[9/16] overflow-hidden rounded-[14px]";
-  return <section aria-label="合成视频" className="flex min-h-[560px] flex-col overflow-hidden rounded-[7px] bg-surface xl:h-full xl:min-h-0">
+  const frame = "relative w-[min(100cqw,calc(100cqh*9/16))] aspect-[9/16] overflow-hidden rounded-2xl";
+  return <section aria-label="合成视频" className="flex min-h-[560px] flex-col overflow-hidden rounded-[18px] bg-surface shadow-xs xl:h-full xl:min-h-0">
     <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line bg-surface px-5">
       {shown ? <>
-        <span className={cn("shrink-0 rounded-md px-1.5 text-[11px] font-medium leading-5", previous ? "bg-raised text-fg-muted" : "bg-success/12 text-success")}>{previous ? "上一条成片" : "最新成片"}</span>
+        <span className={cn("shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-medium leading-4", previous ? "bg-raised text-fg-muted" : "bg-success/12 text-success")}>{previous ? "上一条成片" : "最新成片"}</span>
         <span className="truncate text-[13px] font-medium">{samples[shown.mode].label} · {shown.templateName}</span>
         <span className="shrink-0 text-[11.5px] tabular-nums text-fg-subtle">{duration(shown.durationSeconds)}</span>
         {previous && <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[11.5px] text-fg-muted"><Spinner className="size-3 text-brand" />新视频合成中，完成后替换</span>}
@@ -451,8 +457,8 @@ function TaskPanel({ task, mode, templateName, running, step, hasKey, querying, 
   const started = task?.createdAt ? Date.parse(task.createdAt) : NaN;
   const ended = running ? now : task?.updatedAt ? Date.parse(task.updatedAt) : NaN;
   const elapsed = Number.isFinite(started) && Number.isFinite(ended) ? (ended - started) / 1000 : null;
-  const tone = !task ? "bg-raised text-fg-muted" : failed ? "bg-danger/10 text-danger" : running ? "bg-brand/10 text-brand" : "bg-success/12 text-success";
-  return <section aria-label="合成任务" className="flex flex-col rounded-[7px] bg-surface xl:h-full">
+  const tone = !task ? "bg-raised text-fg-muted" : failed ? "bg-danger/10 text-danger" : running ? "bg-brand-soft text-brand-soft-fg" : "bg-success/12 text-success";
+  return <section aria-label="合成任务" className="flex flex-col overflow-hidden rounded-[18px] bg-surface shadow-xs xl:h-full">
     <header className="flex h-14 shrink-0 items-center justify-between gap-2 border-b border-line px-5">
       <h2 className="text-[13px] font-medium">合成任务</h2>
       <span role="status" className={cn("flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[11.5px] font-medium", tone)}>{task ? stages[task.stage] || "处理中" : "等待首次合成"}</span>
@@ -496,7 +502,7 @@ function TaskPanel({ task, mode, templateName, running, step, hasKey, querying, 
     <footer className="flex shrink-0 items-center gap-3 border-t border-line px-5 py-3">
       <p className="flex min-w-0 flex-1 items-center gap-1.5 text-[11.5px] text-fg-subtle"><Icon name="clock-circle" className="size-3.5 shrink-0" />
         <span className="truncate">{!task ? "还没有任务" : running ? (queryError ? "查询已暂停，可手动重试" : "每 15 秒自动查询") : "任务已结束"}</span></p>
-      <Button size="sm" disabled={!hasKey || !task || querying} onClick={onQuery}>{querying ? <Spinner /> : <Icon name="restart" />}{querying ? "查询中…" : "查询进度"}</Button>
+      <Button variant={task ? "secondary" : "ghost"} size="sm" className={cn(!task && "bg-raised text-fg-muted")} disabled={!hasKey || !task || querying} onClick={onQuery}>{querying ? <Spinner /> : <Icon name="restart" />}{querying ? "查询中…" : "查询进度"}</Button>
     </footer>
   </section>;
 }

@@ -399,7 +399,8 @@ async function captureFrames(page) {
   await page.evaluate((frames) => window.__imvTool.setDuration(frames), request.composition.duration_frames);
   await page.evaluate((values) => window.__imvTool.setParameters(values), { ...(request.parameters ?? {}), ...(request.capture.parameters ?? {}) });
   const client = page._client();
-  await client.send("Emulation.setDefaultBackgroundColorOverride", { color: { r: 128, g: 128, b: 128, a: 1 } });
+  const background = request.capture.transparent ? { r: 0, g: 0, b: 0, a: 0 } : { r: 128, g: 128, b: 128, a: 1 };
+  await client.send("Emulation.setDefaultBackgroundColorOverride", { color: background });
   try {
     const measured = request.capture.trace ?? [];
     const motion = {};

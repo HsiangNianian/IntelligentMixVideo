@@ -34,10 +34,21 @@ export function DurationPicker({ disabled, onChange }: Props) {
     onChange(durationFrames(Number(value === CUSTOM ? custom : value)));
   }
   return (
-    <div className="flex min-w-0 flex-wrap items-center gap-1">
+    <div className={cn("flex min-w-0 flex-wrap items-center gap-1.5", choice === CUSTOM && "col-span-2")}>
       <Select value={choice} disabled={disabled} onValueChange={choose}>
-        <SelectTrigger size="sm" aria-label="预览时长" title="只用于生成与预览，最终时长由合成决定" className="h-8 w-24 border-none bg-transparent text-xs shadow-none">
-          <SelectValue />
+        <SelectTrigger
+          size="sm"
+          aria-label="预览时长"
+          title="只用于生成与预览，最终时长由合成决定"
+          className={cn(
+            "h-8 gap-1.5 rounded-xl border border-line bg-raised/70 px-3 py-0 text-xs font-normal text-fg-muted shadow-none transition-colors hover:border-line-strong hover:bg-hover/60 hover:text-fg [&_svg]:size-3.5 [&_svg]:text-fg-subtle",
+            choice === CUSTOM ? "w-auto min-w-32" : "w-full",
+          )}
+        >
+          <span className="flex min-w-0 flex-1 items-center justify-between gap-2">
+            <span className="text-fg-muted">时长</span>
+            <span className="font-medium text-fg"><SelectValue /></span>
+          </span>
         </SelectTrigger>
         <SelectContent>
           {DURATION_PRESETS.map((seconds) => <SelectItem key={seconds} value={String(seconds)}>{seconds} 秒</SelectItem>)}
@@ -56,7 +67,7 @@ export function DurationPicker({ disabled, onChange }: Props) {
             placeholder="秒"
             disabled={disabled}
             value={custom}
-            className="h-8 w-20 text-xs"
+            className="h-8 w-20 rounded-xl px-2.5 text-xs"
             onChange={(event) => {
               setCustom(event.target.value);
               onChange(durationFrames(Number(event.target.value)));

@@ -1,7 +1,8 @@
 /** 当前会话的聊天展示与输入；每条消息最多附 4 张参考图（点击选择、拖入或粘贴），只作为生成参考，预览 URL 随组件卸载释放。 */
 import { cn } from "@/lib/utils";
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { ArrowUp, ImagePlus, Square, Sparkles, X } from "lucide-react";
+import { ArrowUp, ImagePlus, Square, X } from "lucide-react";
+import { Icon } from "@/components/studio/icons";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Hint } from "@/components/Hint";
@@ -19,6 +20,92 @@ import type { SpriteKind } from "@/generated/imv/sprite/v1/sprite_pb";
 import { LogoMark } from "@/components/studio/Logo";
 import { LoaderGooeyBlobs } from "@/components/ui/loaders-gooey-blobs";
 import { AnimatePresence, motion } from "motion/react";
+
+/** 匹配行内加粗、行内代码或 6 位十六进制色值，用于让 AI 回复里的关键信息一目了然。 */
+const INLINE_TOKEN = /(\*\*[^*\n]+\*\*|`[^`\n]+`|#[0-9A-Fa-f]{6}\b)/g;
+
+/** 渲染单行中的加粗、代码与色值小圆点；保留原始文本内容以兼容搜索与断言。 */
+function renderInline(line: string): ReactNode[] {
+  return line.split(INLINE_TOKEN).filter(Boolean).map((part, index) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return <strong key={index} className="font-semibold text-fg">{part.slice(2, -2)}</strong>;
+    }
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      return <code key={index} className="rounded-md bg-surface/90 px-1.5 py-0.5 font-mono text-[12px] text-fg ring-1 ring-line/70">{part.slice(1, -1)}</code>;
+    }
+    if (/^#[0-9A-Fa-f]{6}$/.test(part)) {
+      return (
+        <span key={index} className="mx-0.5 inline-flex items-center gap-1 rounded-full bg-surface/90 px-1.5 py-0.5 align-baseline font-mono text-[11.5px] leading-none text-fg ring-1 ring-line/70">
+          <span aria-hidden="true" className="inline-block size-2.5 shrink-0 rounded-full ring-1 ring-black/15 dark:ring-white/20" style={{ backgroundColor: part }} />
+          {part}
+        </span>
+      );
+    }
+    return <Fragment key={index}>{part}</Fragment>;
+  });
+}
+
+/** 将 AI 回复按段落与条目列表轻量结构化展示，不引入重型 Markdown 依赖。 */
+function AssistantText({ text }: { text: string }) {
+  type ListBlock = { kind: "ol" | "ul"; items: string[] };
+  const blocks: ({ kind: "paragraph"; lines: string[]; lead?: boolean } | ListBlock)[] = [];
+  let list: ListBlock | null = null;
+  let paragraph: string[] | null = null;
+  const flushParagraph = (lead = false) => {
+    if (paragraph?.length) blocks.push({ kind: "paragraph", lines: paragraph, lead });
+    paragraph = null;
+  };
+  const flushList = () => {
+    if (list) blocks.push(list);
+    list = null;
+  };
+  for (const raw of text.split(/\r?\n/)) {
+    const trimmed = raw.trim();
+    const bullet = trimmed.match(/^(?:([-•*])\s+|\d+[.)]\s+|\d+、\s*)(.+)$/);
+    if (!trimmed) {
+      flushParagraph();
+      flushList();
+    } else if (bullet) {
+      if (paragraph?.length === 1 && /[:：]$/.test(paragraph[0])) flushParagraph(true);
+      else flushParagraph();
+      // 编号可能不连续，也可能用于后续选择。保留原文，避免浏览器从 1 重新编号。
+      const kind = bullet[1] ? "ul" : "ol";
+      if (list && list.kind !== kind) flushList();
+      (list ??= { kind, items: [] }).items.push(kind === "ol" ? trimmed : bullet[2]);
+    } else {
+      flushList();
+      (paragraph ??= []).push(trimmed);
+    }
+  }
+  flushParagraph();
+  flushList();
+
+  return (
+    <div className="space-y-2.5 break-words text-[13.5px] leading-relaxed text-fg/90">
+      {blocks.map((block, index) =>
+        block.kind !== "paragraph" ? (
+          <block.kind key={index} className="list-none space-y-1.5 pl-0.5">
+            {block.items.map((item, itemIndex) => (
+              <li key={itemIndex} className="flex items-start gap-2">
+                {block.kind === "ul" && <span aria-hidden="true" className="mt-2 size-1.5 shrink-0 rounded-full bg-brand/70" />}
+                <span className="min-w-0 flex-1">{renderInline(item)}</span>
+              </li>
+            ))}
+          </block.kind>
+        ) : (
+          <p key={index} className={cn("whitespace-pre-wrap", block.lead && "pt-0.5 text-xs font-semibold text-fg")}>
+            {block.lines.map((line, lineIndex) => (
+              <Fragment key={lineIndex}>
+                {lineIndex > 0 && <br />}
+                {renderInline(line)}
+              </Fragment>
+            ))}
+          </p>
+        ),
+      )}
+    </div>
+  );
+}
 
 /** 本地图片预览不上传到第三方，替换文件和清空会话时清理 object URL。 */
 function ReferenceImage({ file }: { file: File }) {
@@ -207,13 +294,16 @@ export function ChatPanel({
   return (
     <section
       aria-label="字效聊天"
-      className={cn("studio-chat flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-surface", !messages.length && "studio-chat-empty")}
+      className="studio-chat flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-surface"
     >
-      <div className="flex h-14 shrink-0 items-center gap-2 border-b px-5 text-sm font-medium">
-        <Sparkles className="size-4 text-brand" /> 创作对话{" "}
-        <span className="ml-auto text-xs font-normal text-muted-foreground">
-          当前会话
-        </span>
+      <div className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-5 text-sm font-medium">
+        <Icon name="stars" variant="duotone" className="size-4 shrink-0 text-entry-spark" />
+        <span className="shrink-0">创作对话</span>
+        {configuration ?? (
+          <span className="ml-auto rounded-full bg-raised px-2.5 py-0.5 text-xs font-normal text-fg-muted">
+            当前会话
+          </span>
+        )}
       </div>
       {job && "created_at" in job && !job.progress?.length && (
         <TaskStatus job={job} />
@@ -222,7 +312,10 @@ export function ChatPanel({
         role="log"
         aria-label="聊天消息"
         aria-live="polite"
-        className="studio-chat-log min-h-0 flex-1 space-y-5 overflow-x-hidden overflow-y-auto p-5"
+        className={cn(
+          "studio-chat-log min-h-0 flex-1 overflow-x-hidden overflow-y-auto p-5",
+          messages.length ? "space-y-5" : "flex flex-col",
+        )}
         onScroll={(event) => {
           const log = event.currentTarget;
           following.current =
@@ -240,26 +333,14 @@ export function ChatPanel({
           </Button>
         )}
         {!messages.length && (
-          <div className="flex flex-col items-center justify-center gap-3 pt-4 text-center text-sm">
-            <LogoMark className="mb-2 size-14" />
-            <h2 aria-label="把想法，变成画面" className="sketch-text text-[22px]">把想法，变成画面</h2>
-            <p className="max-w-72 leading-6 text-muted-foreground">
+          <div className="flex flex-1 flex-col items-center justify-center gap-2.5 py-4 text-center">
+            <LogoMark className="mb-1 size-12" />
+            <h2 aria-label="把想法，变成画面" className="text-[19px] font-semibold tracking-tight text-fg">把想法，变成画面</h2>
+            <p className="max-w-72 text-xs leading-relaxed text-fg-muted">
               描述文字、颜色、位置和出场方式，也可以上传、拖入或粘贴参考图片。
             </p>
-            <button
-              type="button"
-              className="mt-2 rounded-xl border bg-muted/40 p-3 text-left text-xs leading-5 hover:bg-muted"
-              onClick={() =>
-                setText(
-                  "制作一个白色粗体居中标题，文字是「今日灵感」，带黄色下划线。",
-                )
-              }
-            >
-              试试：白色粗体居中标题，带黄色下划线 ↗
-            </button>
           </div>
         )}
-        {configuration}
         {versionNotice}
         {messages.map((message, index) => (
           <Fragment key={message.id}>
@@ -272,12 +353,39 @@ export function ChatPanel({
             >
               <div
                 className={cn(
-                  "max-w-[90%] space-y-2 rounded-2xl px-4 py-3 text-sm leading-6",
+                  "space-y-2.5 rounded-2xl text-sm leading-6",
                   message.role === "user"
-                    ? "rounded-br-md bg-raised"
-                    : "rounded-bl-md px-0 bg-transparent",
+                    ? "max-w-[88%] rounded-br-md bg-brand-soft/65 px-4 py-3 text-brand-soft-fg"
+                    : "w-full rounded-tl-md border border-line/80 bg-raised/55 px-4 py-3.5 text-fg",
                 )}
               >
+                {message.role === "assistant" ? (
+                  <div className="flex items-center justify-between gap-2 border-b border-line/60 pb-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-fg">
+                      <span className="flex size-5 items-center justify-center rounded-full bg-entry-spark-soft text-entry-spark" aria-hidden="true">
+                        <Icon name="stars" variant="duotone" className="size-3" />
+                      </span>
+                      AI 助手
+                    </span>
+                    {message.created_at && (
+                      <time
+                        dateTime={message.created_at}
+                        className="font-mono text-[10.5px] tabular-nums text-fg-subtle"
+                      >
+                        {new Date(message.created_at).toLocaleString("zh-CN")}
+                      </time>
+                    )}
+                  </div>
+                ) : (
+                  message.created_at && (
+                    <time
+                      dateTime={message.created_at}
+                      className="block font-mono text-[10px] tabular-nums text-brand-soft-fg/70"
+                    >
+                      {new Date(message.created_at).toLocaleString("zh-CN")}
+                    </time>
+                  )
+                )}
                 {!!(message.images?.length || message.image_asset_ids?.length) && (
                   <div className="flex flex-wrap gap-2">
                     {message.images?.map((file, index) => (
@@ -288,26 +396,32 @@ export function ChatPanel({
                     ))}
                   </div>
                 )}
-                {message.created_at && (
-                  <time
-                    dateTime={message.created_at}
-                    className="block font-mono text-[10px] text-fg-subtle"
-                  >
-                    {new Date(message.created_at).toLocaleString("zh-CN")}
-                  </time>
+                {message.role === "assistant" ? (
+                  <AssistantText text={message.text || "请参考这张图片制作字效。"} />
+                ) : (
+                  <p className="whitespace-pre-wrap break-words">
+                    {message.text || "请参考这张图片制作字效。"}
+                  </p>
                 )}
-                <p className="whitespace-pre-wrap break-words">
-                  {message.text || "请参考这张图片制作字效。"}
-                </p>
                 {/* 最新回复里的建议方向：点选即作为下一条指令发送，与输入框发送同样受任务锁约束。 */}
                 {message.role === "assistant" && !!message.suggestions?.length && index === messages.length - 1 && (
-                  <div className="flex flex-wrap gap-2" aria-label="可选的修改方向">
-                    {message.suggestions.map((suggestion) => (
-                      <Button key={suggestion} type="button" variant="outline" size="sm" className="h-auto whitespace-normal py-1 text-left text-xs"
-                        disabled={disabled} onClick={() => onSend(suggestion, [])}>
-                        {suggestion}
-                      </Button>
-                    ))}
+                  <div className="space-y-1.5 border-t border-line/60 pt-2.5">
+                    <p className="text-[11px] font-medium text-fg-subtle">继续微调</p>
+                    <div className="flex flex-wrap gap-1.5" aria-label="可选的修改方向">
+                      {message.suggestions.map((suggestion) => (
+                        <Button
+                          key={suggestion}
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-auto min-w-0 max-w-full shrink whitespace-normal wrap-anywhere rounded-full border-line bg-surface px-3 py-1 text-left text-xs font-normal text-fg-muted hover:border-brand/40 hover:bg-brand-soft/45 hover:text-brand-soft-fg"
+                          disabled={disabled}
+                          onClick={() => onSend(suggestion, [])}
+                        >
+                          {suggestion}
+                        </Button>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>
@@ -353,7 +467,7 @@ export function ChatPanel({
       {/* 输入区接受拖入或粘贴参考图：拖放始终阻止浏览器默认打开文件，避免离开应用；未锁定时附图并显示遮罩。粘贴只截获图片，文字照常输入。 */}
       <form
         className={cn(
-          "studio-composer relative m-4 mt-0 shrink-0 rounded-2xl border border-line-strong bg-surface p-3 shadow-sm transition-colors focus-within:border-brand/40 focus-within:ring-4 focus-within:ring-brand/5",
+          "studio-composer relative m-4 mt-0 shrink-0 rounded-[22px] border border-line-strong bg-surface p-3.5 shadow-xs transition-[border-color,box-shadow] focus-within:border-brand/60 focus-within:ring-4 focus-within:ring-brand/10 dark:bg-raised/55",
           dragging && "border-primary/60",
         )}
         onSubmit={(event) => {
@@ -432,7 +546,7 @@ export function ChatPanel({
           value={text}
           maxLength={8192}
           onChange={(event) => setText(event.target.value)}
-          className="min-h-24 resize-none border-0 p-0 shadow-none focus-visible:ring-0"
+          className="min-h-20 resize-none border-0 bg-transparent p-0 text-sm leading-relaxed shadow-none focus-visible:ring-0 dark:bg-transparent"
           onKeyDown={(event) => {
             if (
               event.key === "Enter" &&
@@ -458,8 +572,38 @@ export function ChatPanel({
         {disabled && disabledReason && (
           <p className="pt-2 text-xs text-muted-foreground">{disabledReason}</p>
         )}
-        {/* 窄聊天栏放不下时整行换行，发送按钮靠右另起一行，不被外层 overflow-hidden 裁掉。 */}
-        <div className="mt-2 flex flex-wrap items-center justify-between gap-x-1 gap-y-2">
+        {/* 首轮生成参数按 2×2 等高（32px）对称网格排列：上行开关、下行下拉，任何栏宽都不折行错位。 */}
+        {first && (
+          <div className="mt-2.5 grid grid-cols-2 gap-1.5">
+            <div
+              title="让关键词带自己的字效（如弹跳、发光、描边），之后可在本会话继续修改；未打开时由 Agent 按描述与参考图判断"
+              className={cn(
+                "flex h-8 w-full items-center justify-between gap-2 rounded-xl border px-3 text-xs transition-colors",
+                keywordEffect
+                  ? "border-brand/40 bg-brand-soft/45 text-brand-soft-fg"
+                  : "border-line bg-raised/70 text-fg-muted hover:border-line-strong hover:text-fg",
+              )}
+            >
+              <label htmlFor={`${switchId}-keyword`} className="cursor-pointer select-none truncate">关键词字效</label>
+              <Switch id={`${switchId}-keyword`} checked={keywordEffect} disabled={disabled} onCheckedChange={setKeywordEffect} className="shrink-0 scale-90" />
+            </div>
+            <div
+              title="每组文字带中文与英文；行数按中英文合计，可选两行或四行；未打开时由 Agent 按描述与参考图判断"
+              className={cn(
+                "flex h-8 w-full items-center justify-between gap-2 rounded-xl border px-3 text-xs transition-colors",
+                bilingual
+                  ? "border-brand/40 bg-brand-soft/45 text-brand-soft-fg"
+                  : "border-line bg-raised/70 text-fg-muted hover:border-line-strong hover:text-fg",
+              )}
+            >
+              <label htmlFor={`${switchId}-bilingual`} className="cursor-pointer select-none truncate">双语字幕</label>
+              <Switch id={`${switchId}-bilingual`} checked={bilingual} disabled={disabled} onCheckedChange={changeBilingual} className="shrink-0 scale-90" />
+            </div>
+            <DurationPicker disabled={disabled} onChange={setFrames} />
+            <LineCountPicker value={lineCount} bilingual={bilingual} disabled={disabled} onChange={setLineCount} />
+          </div>
+        )}
+        <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-line/70 pt-2.5">
           <input
             ref={picker}
             disabled={disabled}
@@ -474,52 +618,31 @@ export function ChatPanel({
               attach(files);
             }}
           />
-          <div className="flex min-w-0 flex-wrap items-center gap-1">
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              disabled={disabled}
-              onClick={() => picker.current?.click()}
-            >
-              <ImagePlus />
-              图片
-            </Button>
-            {first && <DurationPicker disabled={disabled} onChange={setFrames} />}
-            {first && (
-              <div
-                title="让关键词带自己的字效（如弹跳、发光、描边），之后可在本会话继续修改；未打开时由 Agent 按描述与参考图判断"
-                className="flex items-center gap-1.5 px-2 text-xs text-muted-foreground"
-              >
-                <Switch id={`${switchId}-keyword`} checked={keywordEffect} disabled={disabled} onCheckedChange={setKeywordEffect} />
-                <label htmlFor={`${switchId}-keyword`}>关键词字效</label>
-              </div>
-            )}
-            {first && <LineCountPicker value={lineCount} bilingual={bilingual} disabled={disabled} onChange={setLineCount} />}
-            {first && (
-              <div
-                title="每组文字带中文与英文；行数按中英文合计，可选两行或四行；未打开时由 Agent 按描述与参考图判断"
-                className="flex items-center gap-1.5 px-2 text-xs text-muted-foreground"
-              >
-                <Switch id={`${switchId}-bilingual`} checked={bilingual} disabled={disabled} onCheckedChange={changeBilingual} />
-                <label htmlFor={`${switchId}-bilingual`}>双语字幕</label>
-              </div>
-            )}
-          </div>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            disabled={disabled}
+            className="h-8 rounded-full border border-line bg-raised/70 px-3.5 text-xs font-medium text-fg-muted hover:border-line-strong hover:bg-hover/60 hover:text-fg"
+            onClick={() => picker.current?.click()}
+          >
+            <ImagePlus className="size-3.5" />
+            图片
+          </Button>
           {busy && canStop ? (
-            <Button type="button" variant="outline" size="sm" className="ml-auto" onClick={onStop}>
-              <Square />
+            <Button type="button" variant="outline" size="sm" className="h-8 rounded-full px-4 text-xs" onClick={onStop}>
+              <Square className="size-3.5" />
               停止
             </Button>
           ) : (
             <Button
               type="submit"
               size="sm"
-              className="ml-auto bg-brand text-brand-ink hover:bg-brand-hover"
+              className="h-8 rounded-full bg-brand px-4 text-xs font-medium text-brand-ink hover:bg-brand-hover"
               disabled={disabled || (!text.trim() && !images.length) || (first && frames === null)}
             >
               发送
-              <ArrowUp />
+              <ArrowUp className="size-3.5" />
             </Button>
           )}
         </div>

@@ -515,7 +515,8 @@ def test_old_republish_cannot_replace_a_newer_preview(client, published, monkeyp
             await asyncio.wait_for(resave, 5)
         stored = sprites.get(first.sprite_id)
         assert (stored.source_version_id, stored.tsx_code, stored.name) == (str(newer.id), new_code, "新版名称")
-        script, _host = await sprites.preview_script(published.service, first.sprite_id)
+        script, _host, version = await sprites.preview_script(published.service, first.sprite_id)
+        assert version == str(newer.id)
         assert "// V2 player" in script and "// V1 player" not in script
 
     asyncio.run(asyncio.wait_for(scenario(), 15))
@@ -681,7 +682,9 @@ def test_published_sprite_survives_chat_delete_api(
     published.service.store = restarted
     listed = client.get("/api/sprites")
     assert listed.status_code == 200
-    assert listed.headers["cache-control"] == "no-store"
+    assert listed.headers["cache-control"] == "no-cache"
+    assert listed.headers["etag"]
+    assert client.get("/api/sprites", headers={"If-None-Match": listed.headers["etag"]}).status_code == 304
     assert list(pb.ListSpritesResponse.FromString(listed.content).sprites) == [summary]
     preview = client.get(summary.preview_url)
     assert preview.status_code == 200 and "// rebuilt" in preview.text
@@ -766,7 +769,7 @@ def test_concurrent_previews_of_a_lost_bundle_rebuild_it_once(client: TestClient
         return await asyncio.gather(*(sprites.preview_script(published.service, summary.sprite_id) for _ in range(3)))
 
     scripts = asyncio.run(together())
-    assert all("// rebuilt" in script for script, _ in scripts)
+    assert all("// rebuilt" in script for script, _, _ in scripts)
     assert len(published.renderer.requests) == 1
 
 
@@ -1135,10 +1138,15 @@ def test_previewing_an_asset_saved_with_an_outdated_player_rebuilds_it_once(clie
     published.renderer.failure = RuntimeError("sandbox unavailable")
     summary = published_sprite(client, published.version.id)
     published.renderer.requests.clear()
-    assert "offline Player fixture" in client.get(summary.preview_url).text
+    url = f"{summary.preview_url}?overlay=true&sync=1&fonts=host&version={summary.source_version_id}"
+    fallback = client.get(url)
+    assert fallback.status_code == 200 and "offline Player fixture" in fallback.text
+    assert fallback.headers["cache-control"] == "no-store"
     assert len(published.renderer.requests) == 1
     published.renderer.failure = None
-    assert "// rebuilt" in client.get(summary.preview_url).text
+    repaired = client.get(url)
+    assert repaired.status_code == 200 and "// rebuilt" in repaired.text
+    assert repaired.headers["cache-control"] == "no-cache"
     copied = objects(published.store) / "sprites" / summary.sprite_id / "interactive.js"
     assert current_bundle(copied.read_bytes())
     assert "// rebuilt" in client.get(summary.preview_url).text
@@ -1275,7 +1283,7 @@ def test_deleting_an_unused_sprite_removes_its_record_and_bundle(client: TestCli
     summary = published_sprite(client, published.version.id)
     assert client.get(summary.preview_url).status_code == 200
     # 目录不可缓存：删除后客户端刷新拿到的不能是 CDN 或代理保存的旧目录。
-    assert client.get("/api/sprites").headers["Cache-Control"] == "no-store"
+    assert client.get("/api/sprites").headers["Cache-Control"] == "no-cache"
     assert client.delete(f"/api/sprites/{summary.sprite_id}").status_code == 204
     assert pb.ListSpritesResponse.FromString(client.get("/api/sprites").content).sprites == []
     assert not (objects(published.store) / "sprites" / summary.sprite_id).exists()
@@ -1533,3 +1541,136 @@ def test_a_stale_preview_hash_refresh_does_not_undo_a_rename(client: TestClient,
     stored = sprite_store.get(summary.sprite_id)
     assert stored["name"] == "改名后"
     assert stored["preview_sha256"] == hashlib.sha256(b"// refreshed").hexdigest()
+
+
+def test_sprite_cover_caches_transparent_webp_on_local_disk_only(client: TestClient, published, monkeypatch) -> None:
+    """静态封面懒渲染为透明 RGBA WebP 并仅缓存在服务端本地磁盘（不上传对象存储），二次命中磁盘且支持 ETag/304 与覆盖/删除清理。"""
+    import io
+    from PIL import Image
+    from server.remotion_templates.tool_validation import ToolValidator
+
+    summary = published_sprite(client, published.version.id)
+    calls = 0
+
+    async def fake_capture(self, component, composition, box, frame, scale, directory):
+        """输出一张带透明通道的 PNG，记录实际渲染次数。"""
+        nonlocal calls
+        calls += 1
+        directory.mkdir(parents=True, exist_ok=True)
+        out = directory / f"frame-{frame}.png"
+        Image.new("RGBA", (32, 24), (255, 200, 0, 180)).save(out, format="PNG")
+        return out
+
+    monkeypatch.setattr(ToolValidator, "capture_cover", fake_capture)
+    first = client.get(f"/api/sprites/{summary.sprite_id}/cover?v={summary.source_version_id}")
+    assert first.status_code == 200
+    assert first.headers["content-type"] == "image/webp"
+    assert first.headers["cache-control"] == "public, max-age=31536000, immutable"
+    assert calls == 1
+    with Image.open(io.BytesIO(first.content)) as decoded:
+        assert decoded.format == "WEBP" and decoded.mode == "RGBA" and decoded.size == (32, 24)
+    # 封面只留在本地 .data/cache/sprites/<id>/，绝不上传对象存储。
+    assert [item.name for item in (objects(published.store) / "sprites" / summary.sprite_id).iterdir()] == ["interactive.js"]
+    assert list((published.store.root / "cache" / "sprites" / summary.sprite_id).glob("cover-*.webp"))
+
+    # 二次请求和重命名都直接复用本地 WebP 缓存，不再启动渲染；带匹配 ETag 返回 304。
+    assert rename(client, summary.sprite_id, "改名不重渲封面").status_code == 200
+    second = client.get(f"/api/sprites/{summary.sprite_id}/cover")
+    assert second.status_code == 200 and second.headers["cache-control"] == "no-cache" and calls == 1
+    assert client.get(f"/api/sprites/{summary.sprite_id}/cover", headers={"If-None-Match": second.headers["etag"]}).status_code == 304
+
+    # 覆盖新版本后自动清理旧封面缓存并重新生成新版本封面；删除资产一并删除本地缓存目录。
+    newer = another_version(published, code=CODE + "\n// cover-v2")
+    overwritten = published_sprite(client, newer.id, target_sprite_id=summary.sprite_id)
+    assert list((published.store.root / "cache" / "sprites" / summary.sprite_id).glob("cover-*.webp")) == []
+    stale = client.get(f"/api/sprites/{summary.sprite_id}/cover?v={summary.source_version_id}")
+    assert stale.status_code == 404 and calls == 1
+    third = client.get(f"/api/sprites/{summary.sprite_id}/cover?v={overwritten.source_version_id}")
+    assert third.status_code == 200 and third.headers["etag"] != first.headers["etag"] and calls == 2
+    # 命中磁盘时也不能用旧地址缓存新图或错误地为旧版本回 304。
+    assert client.get(str(stale.url), headers={"If-None-Match": third.headers["etag"]}).status_code == 404
+    assert client.delete(f"/api/sprites/{summary.sprite_id}").status_code == 204
+    assert not (published.store.root / "cache" / "sprites" / summary.sprite_id).exists()
+
+
+@pytest.mark.parametrize("mutation", ["delete", "overwrite", "overwrite_after_failure"])
+def test_cover_in_flight_does_not_restore_stale_files_or_cooldown(client: TestClient, published, monkeypatch, mutation) -> None:
+    """截帧期间可删除或覆盖资产，旧结果不能写回缓存或阻止新版本立即生成封面。"""
+    from server.remotion_templates.sprite_router import delete_sprite
+
+    summary = published_sprite(client, published.version.id)
+    newer = another_version(published, code=CODE + "\n// new cover") if mutation != "delete" else None
+    started, resume = asyncio.Event(), asyncio.Event()
+
+    async def capture(service, sprite):
+        """暂停旧版截帧，覆盖后的新版本直接成功。"""
+        if sprite.source_version_id != summary.source_version_id:
+            return b"new cover"
+        started.set()
+        await asyncio.wait_for(resume.wait(), 5)
+        return None if mutation == "overwrite_after_failure" else b"stale cover"
+
+    async def mutate_during_capture():
+        """让真实删除或发布流程先完成，随后放行在途截帧。"""
+        pending = asyncio.create_task(sprites.cover_webp(published.service, summary.sprite_id))
+        try:
+            await asyncio.wait_for(started.wait(), 2)
+            if newer is None:
+                response = await delete_sprite(summary.sprite_id, published.service)
+                assert response.status_code == 204
+            else:
+                request = publish_request(newer.id, target_sprite_id=summary.sprite_id)
+                await sprites.publish(published.service, request, DEVICE)
+        finally:
+            resume.set()
+        with pytest.raises(sprites.NotFound):
+            await pending
+
+    monkeypatch.setattr(sprites, "_capture_cover", capture)
+    asyncio.run(asyncio.wait_for(mutate_during_capture(), 10))
+    cache = published.store.root / "cache" / "sprites" / summary.sprite_id
+    assert not list(cache.glob("cover-*.webp"))
+    if newer is None:
+        assert client.get(summary.preview_url).status_code == 404
+        assert not cache.exists()
+    else:
+        fresh = client.get(f"/api/sprites/{summary.sprite_id}/cover?v={newer.id}")
+        assert fresh.status_code == 200 and fresh.content == b"new cover"
+
+
+def test_sprite_preview_versioned_cache_and_selective_gzip(client: TestClient, published, monkeypatch) -> None:
+    """预览按 HTML 的 ETag 协商，重建同版本后重新传输；大响应启用压缩，封面图片跳过压缩。"""
+    from PIL import Image
+    from server.remotion_templates.tool_validation import ToolValidator
+
+    summary = published_sprite(client, published.version.id)
+    # 构造超过 1 KiB 的现行协议预览脚本，验证 FastAPI GZip 中间件压缩与缓存头。
+    large_bundle = PREVIEW_PROTOCOL + b"\n" + (b"console.log('sprite-preview-payload');\n" * 60)
+    sprites._store_bundle(published.store, sprites.get(summary.sprite_id), large_bundle)
+    url = f"/api/sprites/{summary.sprite_id}/preview?overlay=true&sync=1&version={summary.source_version_id}"
+    preview = client.get(url, headers={"Accept-Encoding": "gzip"})
+    assert preview.status_code == 200
+    assert preview.headers["cache-control"] == "no-cache"
+    assert preview.headers.get("content-encoding") == "gzip"
+    conditional = {"If-None-Match": preview.headers["etag"]}
+    unchanged = client.get(url, headers=conditional)
+    assert unchanged.status_code == 304 and unchanged.headers["cache-control"] == "no-cache"
+    sprites._store_bundle(published.store, sprites.get(summary.sprite_id), large_bundle + b"\n// fixed")
+    updated = client.get(url, headers=conditional)
+    assert updated.status_code == 200 and "// fixed" in updated.text
+    assert updated.headers["etag"] != preview.headers["etag"]
+    assert client.get(f"{summary.preview_url}?version=old").headers["cache-control"] == "no-store"
+    # 未带 version 仍保持 no-store，不错误缓存可变入口。
+    unversioned = client.get(f"/api/sprites/{summary.sprite_id}/preview")
+    assert unversioned.headers["cache-control"] == "no-store"
+
+    async def fake_capture(self, component, composition, box, frame, scale, directory):
+        """仅提供封面编码所需的 PNG，不启动真实浏览器。"""
+        directory.mkdir(parents=True, exist_ok=True)
+        out = directory / f"frame-{frame}.png"
+        Image.new("RGBA", (240, 160), (40, 120, 220, 255)).save(out, format="PNG")
+        return out
+
+    monkeypatch.setattr(ToolValidator, "capture_cover", fake_capture)
+    cover = client.get(f"/api/sprites/{summary.sprite_id}/cover?v={summary.source_version_id}", headers={"Accept-Encoding": "gzip"})
+    assert cover.status_code == 200 and cover.headers.get("content-encoding") is None

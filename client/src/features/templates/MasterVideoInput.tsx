@@ -5,6 +5,7 @@
  */
 import { useEffect, useId, useRef, useState } from "react";
 import { FileVideo, FolderOpen, Upload, X } from "lucide-react";
+import { Icon } from "@/components/studio/icons";
 import { Button } from "@/components/ui/button";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
@@ -119,24 +120,35 @@ export function MasterVideoInput({ media, onChange }: { media?: PreviewMedia; on
   return <Dialog open={open} onOpenChange={changeOpen}>
     <DialogTrigger asChild><Button type="button" variant="ghost" size="sm" disabled={restoring} className="template-master-video-trigger h-8 gap-1.5 px-2 text-[11px]"><Upload className="size-3.5" aria-hidden="true" />加载预览视频</Button></DialogTrigger>
     <DialogContent data-update-draft={sources.some((source, i) => source.url !== originalSources.current[i].url || source.kind !== originalSources.current[i].kind) ? "模板 · 预览视频来源" : undefined} onKeyDown={(event) => { if (event.key === "Enter" && event.target instanceof HTMLInputElement && event.target.type !== "file") { event.preventDefault(); if (!loading) void load(); } }}>
-      <DialogHeader><DialogTitle>加载预览视频</DialogTitle><DialogDescription>设置三个视频的 URL 或选择本地文件，URL 视频各使用前 10 秒（不足 10 秒时使用完整视频），本地文件使用完整时长。本地文件只保存在本机、不上传服务器：桌面客户端重启后保留，浏览器刷新后恢复默认。</DialogDescription></DialogHeader>
+      <DialogHeader className="flex-row items-start gap-3.5 pr-8 text-left">
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-brand-soft text-brand" aria-hidden="true">
+          <Icon name="video-frame-play-vertical" variant="duotone" className="size-5" />
+        </span>
+        <div className="min-w-0 space-y-1">
+          <DialogTitle>加载预览视频</DialogTitle>
+          <DialogDescription>设置三个视频的 URL 或选择本地文件，URL 视频各使用前 10 秒（不足 10 秒时使用完整视频），本地文件使用完整时长。本地文件只保存在本机、不上传服务器：桌面客户端重启后保留，浏览器刷新后恢复默认。</DialogDescription>
+        </div>
+      </DialogHeader>
       <div className="space-y-4">{sources.map((source, index) => <div key={index} className="space-y-2">
         <Label htmlFor={`${id}-${index}`}>{source.kind === "url" ? `视频 ${index + 1} URL` : `视频 ${index + 1} 本地文件`}</Label>
         <div className="flex gap-2">
           {source.kind === "url"
             ? <Input id={`${id}-${index}`} value={source.url} disabled={loading} placeholder="HTTPS 视频直链或 /video.mp4" onChange={(event) => setSource(index, { kind: "url", url: event.target.value })} />
-            : <div className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-md border px-3 text-sm">
+            : <div className="flex h-9 min-w-0 flex-1 items-center gap-2 rounded-xl border border-input bg-sunken/70 px-3 text-sm dark:bg-raised/60">
               <FileVideo className="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
               <output id={`${id}-${index}`} className="min-w-0 flex-1 truncate" title={source.name}>{source.name}</output>
               <Button type="button" variant="ghost" size="icon-xs" disabled={loading} aria-label={`移除视频 ${index + 1} 的本地文件`} onClick={() => setSource(index, { kind: "url", url: previewVideoUrl(index as 0 | 1 | 2) })}><X aria-hidden="true" /></Button>
             </div>}
           <input ref={(element) => { pickers.current[index] = element; }} type="file" accept="video/*" aria-label={`视频 ${index + 1} 本地视频文件`} className="sr-only" tabIndex={-1}
             onChange={(event) => { pick(index, event.target.files?.[0]); event.target.value = ""; }} />
-          <Button type="button" variant="outline" disabled={loading} aria-label={`为视频 ${index + 1} 选择本地文件`} onClick={() => pickers.current[index]?.click()}><FolderOpen aria-hidden="true" />本地文件</Button>
+          <Button type="button" variant="outline" className="rounded-full px-3.5" disabled={loading} aria-label={`为视频 ${index + 1} 选择本地文件`} onClick={() => pickers.current[index]?.click()}><FolderOpen aria-hidden="true" />本地文件</Button>
         </div>
       </div>)}</div>
       {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
-      <DialogFooter><Button type="button" variant="outline" disabled={saving} onClick={() => changeOpen(false)}>取消</Button><Button type="button" disabled={loading} onClick={() => void load()}>{loading && <Spinner />}{loading ? "正在读取…" : "加载"}</Button></DialogFooter>
+      <DialogFooter>
+        <Button type="button" variant="outline" className="rounded-full px-5" disabled={saving} onClick={() => changeOpen(false)}>取消</Button>
+        <Button type="button" className="rounded-full px-5" disabled={loading} onClick={() => void load()}>{loading && <Spinner />}{loading ? "正在读取…" : "加载"}</Button>
+      </DialogFooter>
     </DialogContent>
   </Dialog>;
 }

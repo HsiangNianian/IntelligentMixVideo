@@ -1,6 +1,8 @@
 /** 聊天中的成功版本卡片：独立预览、按需读取默认参数导出与选择资产分类，折叠和复制不会改变预览选择；保存资产在工作区顶栏。 */
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, Code2, Copy, Play } from "lucide-react";
+import { Check, ChevronDown, Code2 } from "lucide-react";
+import { Icon } from "@/components/studio/icons";
+import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import {
   Collapsible,
@@ -52,19 +54,24 @@ export function VersionCard({
   const [code, setCode] = useState(acceptedCode ?? "");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
+  const [copied, setCopied] = useState(false);
+  const [copyError, setCopyError] = useState("");
   const [items, setItems] = useState<Diagnostic[]>([]);
   const [diagnosticsNotice, setDiagnosticsNotice] = useState("");
   const [diagnosticsFailed, setDiagnosticsFailed] = useState(false);
   const request = useRef<Promise<string> | null>(null);
   const diagnosticRequest = useRef<Promise<void> | null>(null);
+  const copyTimer = useRef<number | undefined>(undefined);
   const [loaded, setLoaded] = useState(false);
   const scope = useRef(new AbortController());
   const copyAllowed = useRef(!disabled);
   copyAllowed.current = !disabled;
   useEffect(() => {
     scope.current = new AbortController();
-    return () => scope.current.abort();
+    return () => {
+      window.clearTimeout(copyTimer.current);
+      scope.current.abort();
+    };
   }, []);
   useEffect(() => {
     if (acceptedCode) setCode(acceptedCode);
@@ -132,10 +139,10 @@ export function VersionCard({
     void load().catch(() => {});
     void loadDiagnostics();
   }
-  /** 复制固定版本的 Export.tsx；剪贴板失败时展开相同代码供手动复制。 */
+  /** 复制固定版本的 Export.tsx；成功使用全局 Toast 避免撑开卡片，剪贴板失败时展开代码并内联提示。 */
   async function copy() {
     if (disabled || loading) return;
-    setNotice("");
+    setCopyError("");
     let value: string;
     try {
       value = await load();
@@ -145,11 +152,16 @@ export function VersionCard({
     if (scope.current.signal.aborted || !copyAllowed.current) return;
     try {
       await navigator.clipboard.writeText(value);
-      if (!scope.current.signal.aborted) setNotice("已复制");
+      if (!scope.current.signal.aborted) {
+        setCopied(true);
+        window.clearTimeout(copyTimer.current);
+        copyTimer.current = window.setTimeout(() => setCopied(false), 2000);
+        toast.success("已复制");
+      }
     } catch {
       if (!scope.current.signal.aborted) {
         setOpen(true);
-        setNotice("复制失败，请展开代码后手动选择复制。");
+        setCopyError("复制失败，请展开代码后手动选择复制。");
       }
     }
   }
@@ -158,8 +170,8 @@ export function VersionCard({
       open={open}
       onOpenChange={expand}
       className={cn(
-        "min-w-0 overflow-hidden rounded-xl border bg-background transition-colors",
-        selected ? "border-primary/40 ring-1 ring-primary/10" : "border-border",
+        "min-w-0 overflow-hidden rounded-2xl border bg-surface transition-colors",
+        selected ? "border-brand/50 ring-2 ring-brand/15" : "border-line",
       )}
       aria-label={`成功版本 V${version.number}`}
     >
@@ -171,14 +183,14 @@ export function VersionCard({
         aria-pressed={selected}
         className="flex w-full items-center gap-3 p-3.5 text-left hover:bg-muted/50 focus-visible:outline-2 focus-visible:outline-ring disabled:cursor-not-allowed disabled:opacity-60"
       >
-        <span className="flex size-10 shrink-0 items-center justify-center rounded-lg bg-primary/8 text-primary">
+        <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-brand-soft text-brand">
           <Code2 className="size-5" />
         </span>
         <span className="min-w-0 flex-1">
           <span className="flex flex-wrap items-center gap-2 text-sm font-medium">
             V{version.number} · {version.spec.name}
             {latest && (
-              <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+              <span className="rounded-full bg-brand-soft/75 px-2 py-0.5 text-[10px] font-medium text-brand-soft-fg">
                 最新
               </span>
             )}
@@ -193,8 +205,8 @@ export function VersionCard({
             })}
           </span>
         </span>
-        <span className="flex shrink-0 items-center gap-1 text-xs text-primary">
-          <Play className="size-3" />
+        <span className="flex shrink-0 items-center gap-1 rounded-full bg-brand-soft/60 px-2.5 py-1 text-xs font-medium text-brand-soft-fg">
+          <Icon name="play" variant="duotone" className="size-3" />
           {selected ? "预览中" : "预览"}
         </span>
       </button>
@@ -229,14 +241,14 @@ export function VersionCard({
             disabled={disabled || loading}
             onClick={() => void copy()}
           >
-            {notice === "已复制" ? <Check /> : <Copy />}
+            {copied ? <Check className="text-success" /> : <Icon name="copy" className="size-3.5" />}
             {loading ? "读取中…" : "复制代码"}
           </Button>
         </div>
       </div>
-      {notice && (
-        <p role="status" className="px-3 pb-2 text-xs text-muted-foreground">
-          {notice}
+      {copyError && (
+        <p role="alert" className="px-3 pb-2 text-xs text-destructive">
+          {copyError}
         </p>
       )}
       {error && (

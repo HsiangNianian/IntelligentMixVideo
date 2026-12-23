@@ -52,10 +52,11 @@ try {
   const errors = [], failures = [], covers = [];
   page.on("pageerror", error => errors.push(error.message));
   await page.route("**/api/**", route => route.fulfill({ status: 404 }));
-  await page.route("**/api/sprites/*/preview**", route => route.fulfill({ contentType: "text/html", body: `<html><style>html,body{margin:0;height:100%;background:transparent}</style><script>parent.postMessage({type:'imv-preview-ready',channel:location.hash.slice(1),sync:true},'*')</script></html>` }));
+  const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==", "base64");
+  await page.route("**/api/sprites/*/cover**", route => route.fulfill({ contentType: "image/png", body: pixel }));
   await page.route("**/template/*/cover", route => {
     covers.push(route.request().url());
-    return route.fulfill({ contentType: "image/png", body: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==", "base64") });
+    return route.fulfill({ contentType: "image/png", body: pixel });
   });
   await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__asset_layout_test`);
   /** 汇总独立布局问题，让一次基线运行能复现所有几何回归。 */
@@ -71,15 +72,8 @@ try {
       const panel = document.querySelector("main.template-workspace");
       return panel?.clientWidth === target && panel.querySelector(".template-asset-card")?.getAnimations().length === 0;
     }, width);
-    for (const [name, aspect] of [["portrait", 9 / 16], ["landscape", 16 / 9]]) {
-      const frame = page.locator(`iframe[title="AI 资产封面：${name}"]`);
-      await frame.waitFor({ state: "visible" });
-      await check(`${width}px ${name} 画布完整`, async () => {
-        const { box, slot } = await frame.evaluate(element => ({ box: element.getBoundingClientRect().toJSON(), slot: element.parentElement.parentElement.getBoundingClientRect().toJSON() }));
-        assert.ok(Math.abs(box.width / box.height - aspect) < 0.01);
-        assert.ok(box.x >= slot.x - 1 && box.y >= slot.y - 1 && box.right <= slot.right + 1 && box.bottom <= slot.bottom + 1, JSON.stringify({ box, slot }));
-      });
-    }
+    // 列表封面使用普通懒加载 img，不挂载任何 iframe。
+    assert.equal(await page.locator("iframe").count(), 0);
     const cards = page.getByRole("button", { name: /^添加 AI 资产：/ });
     const first = await cards.nth(0).boundingBox(), second = await cards.nth(1).boundingBox();
     // 不依赖悬停或更多菜单。最窄素材栏也能直接点到完整的气泡字按钮。
@@ -90,12 +84,10 @@ try {
     assert.equal(first.y, second.y);
     assert.ok(second.x >= first.x + first.width);
     assert.equal(await cards.first().innerText(), "");
-    const detail = page.locator('iframe[title="AI 资产封面：窄幅字效"]');
-    await detail.waitFor({ state: "visible" });
-    assert.equal(new URL(await detail.getAttribute("src")).searchParams.get("overlay"), "true");
-    const preview = await detail.boundingBox(), tile = await cards.nth(2).boundingBox();
-    assert.ok(Math.abs(preview.width * 960 / 1080 - (tile.width - 2)) < 1);
-    assert.ok(Math.abs(preview.y + preview.height / 2 - tile.y - tile.height / 2) < 1);
+    const detailImg = cards.nth(2).locator("img");
+    await detailImg.waitFor({ state: "visible" });
+    assert.match(await detailImg.getAttribute("src"), /\/api\/sprites\/detail\/cover/);
+    assert.equal(await detailImg.getAttribute("loading"), "lazy");
     await page.screenshot({ path: join(screenshots, `assets-${width}.png`) });
     // 场景：默认窗口的素材栏宽约 252px，悬停后点击中心只添加一次，不打开重命名弹窗。
     if (width === 252) {
@@ -123,15 +115,21 @@ try {
   await page.getByRole("dialog", { name: "重命名 AI 资产" }).waitFor();
   await page.getByRole("button", { name: "取消" }).click();
 
-  // 场景：纵向分类只按上下键移动焦点；选择资产仍只调用添加动作一次。
+  // 场景：横向分类胶囊完整显示所有名称不截断，只按左右键移动焦点；选择资产仍只调用添加动作一次。
   const categories = page.getByRole("radiogroup", { name: "AI 资产分类" });
+  await check("所有分类名称完整不截断", async () => {
+    const clipped = await categories.getByRole("radio").evaluateAll((buttons) =>
+      buttons.filter((button) => button.scrollWidth > button.clientWidth + 1).map((button) => button.textContent?.trim()),
+    );
+    assert.deepEqual(clipped, []);
+  });
   const title = categories.getByRole("radio", { name: "标题字效", exact: true });
   await title.focus();
-  await title.press("ArrowDown");
+  await title.press("ArrowRight");
   await page.waitForFunction(() => document.activeElement?.textContent.startsWith("字幕字效"));
-  await check("纵向分类忽略横向键", async () => {
+  await check("横向分类忽略纵向键", async () => {
     const subtitle = categories.getByRole("radio", { name: "字幕字效", exact: true });
-    await subtitle.press("ArrowRight");
+    await subtitle.press("ArrowDown");
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     assert.ok(await subtitle.evaluate(element => element === document.activeElement));
   });

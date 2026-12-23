@@ -11,12 +11,15 @@ import { apiBase } from "@/lib/api-base";
 import { beginDiagnostic, briefly } from "@/lib/diagnostics";
 import { recovery } from "@/features/updates/recovery";
 import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { CircleCheck, Pencil, Redo2, SquarePen, Undo2 } from "lucide-react";
+import { Pencil, Redo2, SquarePen, Undo2 } from "lucide-react";
+import { Icon } from "@/components/studio/icons";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Hint } from "@/components/Hint";
 import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Switch } from "@/components/ui/switch";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from "@/components/ui/resizable";
 import * as api from "./api";
@@ -66,7 +69,7 @@ function WorkspaceColumns({ assets, canvas, inspector }: {
   }, []);
   // 窄屏通过样式隐藏分隔线并纵向排列面板，避免窗口缩放时重复注册分栏。
   return <ResizablePanelGroup orientation="horizontal" className="template-workspace-columns">
-    <ResizablePanel id="assets" data-workspace-panel="assets" defaultSize="20%" minSize={240} maxSize="36%">{assets}</ResizablePanel>
+    <ResizablePanel id="assets" data-workspace-panel="assets" defaultSize="23%" minSize={268} maxSize="40%">{assets}</ResizablePanel>
     <ResizableHandle aria-label="调整资产与画布宽度" className="template-workspace-handle" />
     <ResizablePanel id="editing" data-workspace-panel="editing" minSize={640}>
       <ResizablePanelGroup orientation="vertical" className="template-workspace-columns">
@@ -90,9 +93,11 @@ function WorkspaceColumns({ assets, canvas, inspector }: {
 export interface EditingState { id: string | null; name: string; dirty: boolean; pendingCovers?: ReadonlyMap<string, string> }
 
 /** 只有成功读取或明确放弃时才替换草稿；保存始终使用当前模板的 ID。 */
-export function TemplateWorkspace({ selection = null, deletedTemplate = null, onHome, onOpenRemotion, onEditingState, onSaved, active = true }: {
+export function TemplateWorkspace({ selection = null, deletedTemplate = null, onHome, onOpenRemotion, onEditingState, onOpenRequestChange, onSaved, active = true }: {
   active?: boolean;
   onEditingState?: (state: EditingState | null) => void;
+  /** 读取失败时保留目标供重试，成功、取消或删除后解除。 */
+  onOpenRequestChange?: (pending: boolean) => void;
   /** 模板写入或封面发布成功后通知主页刷新列表。 */
   onSaved?: () => void;
   selection?: TemplateSelection | null;
@@ -121,6 +126,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
   const [catalog, setCatalog] = useState<EffectAsset[]>(() => readCatalog());
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const formLocked = busy || loading;
   const [maskUploading, setMaskUploading] = useState(false);
   const [error, setError] = useState("");
   const [assetError, setAssetError] = useState("");
@@ -156,7 +162,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
   });
   const circleAvatar = !!draft?.split_screen?.enabled && draft.split_screen.layout === "circle";
   const avatarPreview = draft?.avatar_preview ?? defaultAvatarPreview;
-  const avatarPreviewControls = <AvatarPreviewControls source={avatarPreview.source} center={target === "avatar-mask" || circleAvatar ? avatarPreview : undefined}
+  const avatarPreviewControls = <AvatarPreviewControls disabled={formLocked} source={avatarPreview.source} center={target === "avatar-mask" || circleAvatar ? avatarPreview : undefined}
     onSourceChange={(source) => { if (draft) editTrack(() => ({ ...draft, avatar_preview: { ...defaultAvatarPreview, source } })); }}
     onCenterChange={(point) => { if (draft) editTrack(() => ({ ...draft, avatar_preview: { ...avatarPreview, ...point } })); }} />;
   const timedDraft = useMemo(() => draft && preview.timeline ? timeClips(draft, preview.timeline) : draft, [draft, preview.timeline]);
@@ -164,6 +170,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
   const dirty = draft !== null && (current === null || mediaChanged || JSON.stringify(draft) !== baseline || (editing !== null && editing.value !== draft[editing.field]));
   useUpdateBlocker("模板正在处理", busy || loading || maskUploading || pendingCovers.size > 0);
   useEffect(() => { recovery.template = current ? { templateId: current.template_id } : null; }, [current]);
+  useEffect(() => { onOpenRequestChange?.(openRequest !== null); }, [openRequest, onOpenRequestChange]);
   useEffect(() => { onEditingState?.(draft ? { id: current?.template_id ?? null, name: draft.name, dirty, pendingCovers } : null); }, [draft?.name, !!draft, current?.template_id, dirty, pendingCovers, onEditingState]);
   const selectedTrack = draft?.tracks.find((track) => track.id === target);
   const assetTrack = selectedTrack ?? draft?.tracks.find((track) => track.id === lastTextTrack.current);
@@ -182,7 +189,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
     && spriteCatalog.assets?.some((asset) => asset.id === clip.sprite_id && asset.bilingual)) === true;
 
   // 固定文字只允许移除绑定的字效。布局页和转场列表不代表选中了某个可删除的对象。
-  const editingLocked = busy || loading || maskUploading || !!editing;
+  const editingLocked = formLocked || maskUploading || !!editing;
   const removable = !editingLocked && inspectorPage === "objects" && (
     !!selectedClip || (!!selectedTrack && selectedTrack.target !== "title" && selectedTrack.target !== "subtitle")
     || (target === FRAME_MASK_OBJECT_ID && !!draft?.frame_mask) || (target === "avatar-mask" && !!draft?.avatar_effects?.openingEnabled)
@@ -330,6 +337,8 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
 
   /** 添加资产失败时使用提示框；参数错误显示在工作区，失败时保留当前草稿。 */
   function editTrack(change: () => Draft, addingAsset = false) {
+    // 元数据失焦可在下拉框打开时触发保存，锁定后不再接受迟到的选择，也不写入撤销历史。
+    if (lock.current || formLocked) return;
     try {
       const next = change();
       history.record(next);
@@ -532,18 +541,20 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
 
   // 双语状态仍归文字对象所有，两种外观面板共用同一组控件。
   const bilingualControls = draft && bilingualTarget && <div className="space-y-2 border-b px-4 py-3">
-    <label className="flex items-center gap-2 text-xs"><input type="checkbox" checked={!!english && english.enabled !== false} disabled={bilingualRequired && !!english && english.enabled !== false} onChange={(event) => {
-      const enabled = event.target.checked;
-      if (!enabled && bilingualRequired) return;
-      editTrack(() => {
-        const next = setBilingual(draft, bilingualTarget, enabled);
-        if (!enabled && selectedText?.language === "en") {
-          const chinese = next.tracks.find((track) => track.target === bilingualTarget && track.language !== "en")!;
-          setTarget(chinese.id); lastTextTrack.current = chinese.id;
-        }
-        return next;
-      });
-    }} />中英双语</label>
+    <div className="flex items-center justify-between gap-3">
+      <Label htmlFor={`${inspectorId}-bilingual`} className="cursor-pointer text-xs font-medium">中英双语</Label>
+      <Switch id={`${inspectorId}-bilingual`} checked={!!english && english.enabled !== false} disabled={bilingualRequired && !!english && english.enabled !== false} onCheckedChange={(enabled) => {
+        if (!enabled && bilingualRequired) return;
+        editTrack(() => {
+          const next = setBilingual(draft, bilingualTarget, enabled);
+          if (!enabled && selectedText?.language === "en") {
+            const chinese = next.tracks.find((track) => track.target === bilingualTarget && track.language !== "en")!;
+            setTarget(chinese.id); lastTextTrack.current = chinese.id;
+          }
+          return next;
+        });
+      }} />
+    </div>
     <p className="text-[11px] text-muted-foreground">{bilingualRequired
       ? "双语字效已自动启用中英双语，合成时会翻译实际文案。若要关闭，请先移除该双语字效。"
       : "开启后，合成时会翻译实际文案并显示英文；关闭时不翻译此对象，也不输出英文。"}</p>
@@ -573,7 +584,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
         </section>
       ) : (
         <form ref={form} {...history.bindings} noValidate className="template-workspace min-h-0 flex-1 overflow-hidden" onSubmit={(event) => { event.preventDefault(); void persist(); }}>
-          <fieldset disabled={busy || loading} className="min-w-0 disabled:opacity-60">
+          <fieldset disabled={formLocked} className="min-w-0 disabled:opacity-60">
             <section aria-label="模板信息" className="template-workspace-header flex flex-wrap items-center justify-between gap-2 px-2 py-1.5 sm:px-3">
               <dl className="flex min-w-0 flex-1 flex-col gap-1 max-sm:basis-full sm:flex-row sm:items-center sm:gap-4">
                 {(["name", "description"] as const).map((field) => {
@@ -603,18 +614,22 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                 <div className="flex items-center gap-1">
                   <Hint label="撤销（Ctrl+Z / ⌘Z）"><Button type="button" variant="ghost" size="icon-sm" aria-label="撤销" aria-keyshortcuts="Control+Z Meta+Z" disabled={editingLocked || !history.canUndo} onClick={() => history.step("undo")}><Undo2 /></Button></Hint>
                   <Hint label="重做（Ctrl+Y / ⇧⌘Z）"><Button type="button" variant="ghost" size="icon-sm" aria-label="重做" aria-keyshortcuts="Control+Y Control+Shift+Z Meta+Shift+Z" disabled={editingLocked || !history.canRedo} onClick={() => history.step("redo")}><Redo2 /></Button></Hint>
+                  <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-line" />
+                  <Hint label="删除所选（Delete / Backspace）"><Button type="button" variant="ghost" size="icon-sm" aria-label="删除所选" aria-keyshortcuts="Delete Backspace" disabled={!removable || !effectiveTarget} className="hover:bg-destructive/10 hover:text-destructive" onClick={() => { if (removable && effectiveTarget) removeObject(effectiveTarget); }}><Icon name="trash-bin-minimalistic" className="size-4" /></Button></Hint>
                 </div>
                 {covering && <span role="status" className="text-[11px] text-muted-foreground">封面更新中…</span>}
-                <span className="template-workspace-status flex items-center gap-2 text-[11px] text-muted-foreground"><span className={`size-1.5 rounded-full ${dirty ? "bg-warning" : "bg-success"}`} />{current ? dirty ? "有未保存的修改" : "已保存" : "新模板 · 尚未保存"}</span>
-                <Button data-update-draft={`模板 · ${draft.name || "未命名模板"}`} data-update-invalid-only={!dirty || undefined} type="submit" disabled={maskUploading} className="template-workspace-save h-8 gap-1.5 rounded-md px-3 text-sm">{busy ? <Spinner /> : <CircleCheck className="size-4" aria-hidden="true" />}{busy ? "正在保存…" : "保存模板"}</Button>
+                <span className={cn("template-workspace-status flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium", dirty ? "bg-warning/12 text-warning" : "bg-success/12 text-success")}><span className={`size-1.5 rounded-full ${dirty ? "bg-warning" : "bg-success"}`} />{current ? dirty ? "有未保存的修改" : "已保存" : "新模板 · 尚未保存"}</span>
+                <Button data-update-draft={`模板 · ${draft.name || "未命名模板"}`} data-update-invalid-only={!dirty || undefined} type="submit" disabled={maskUploading} className="template-workspace-save h-8 gap-1.5 rounded-full px-4 text-sm">{busy ? <Spinner /> : <Icon name="check-circle" variant="duotone" className="size-4" />}{busy ? "正在保存…" : "保存模板"}</Button>
               </div>
             </section>
             <WorkspaceColumns
               assets={<aside className="template-workspace-assets h-full min-w-0 overflow-y-auto">
-                <div className="sticky top-0 z-10 flex h-10 items-center justify-center gap-1 border-b border-line bg-card" role="tablist" aria-label="素材来源">
-                  <button type="button" role="tab" aria-selected={assetSource === "effects"} className="studio-source-tab" onClick={() => setAssetSource("effects")}>特效素材</button>
-                  <button type="button" role="tab" aria-selected={assetSource === "ai"} className="studio-source-tab" onClick={() => { setAssetSource("ai"); spriteCatalog.refresh(); }}>AI 资产</button>
-                  <button type="button" role="tab" aria-selected={assetSource === "masks"} className="studio-source-tab" onClick={() => setAssetSource("masks")}>蒙版</button>
+                <div className="sticky top-0 z-10 border-b border-line bg-card px-3 py-2" role="tablist" aria-label="素材来源">
+                  <div className="grid w-full grid-cols-3 gap-1 rounded-full bg-raised p-1">
+                    <button type="button" role="tab" aria-selected={assetSource === "effects"} className="studio-source-tab" onClick={() => setAssetSource("effects")}>特效素材</button>
+                    <button type="button" role="tab" aria-selected={assetSource === "ai"} className="studio-source-tab" onClick={() => { setAssetSource("ai"); spriteCatalog.open(); }}>AI 资产</button>
+                    <button type="button" role="tab" aria-selected={assetSource === "masks"} className="studio-source-tab" onClick={() => setAssetSource("masks")}>蒙版</button>
+                  </div>
                 </div>
                 <div hidden={assetSource !== "effects"}><EffectAssets editor={assetTrack?.editor} catalog={catalog} textTarget={textTarget} textTracks={visibleDraft!.tracks} selectedText={lastTextTrack.current} onSelectText={selectTarget} textEditor={draft.tracks.find((track) => track.id === lastTextTrack.current)?.editor} onTextTarget={(role) => {
                   setTextTarget(role);
@@ -661,8 +676,10 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                 />
               </main>}
               inspector={<aside className="template-workspace-inspector relative h-full min-w-0 overflow-y-auto">
-                <div role="tablist" aria-label="模板设置分类" className="sticky top-0 z-10 grid grid-cols-2 border-b bg-card px-4">
-                  {([["objects", "画面对象"], ["layout", "画面布局"]] as const).map(([page, label]) => <button key={page} type="button" role="tab" id={`${inspectorId}-${page}`} aria-controls={`${inspectorId}-panel-${page}`} aria-selected={inspectorPage === page} onClick={() => setInspectorPage(page)} className="border-b-2 border-transparent px-1 py-3 text-xs text-muted-foreground data-[selected=true]:border-primary data-[selected=true]:text-primary" data-selected={inspectorPage === page}>{label}</button>)}
+                <div role="tablist" aria-label="模板设置分类" className="sticky top-0 z-10 border-b border-line bg-card px-3 py-2">
+                  <div className="grid w-full grid-cols-2 gap-1 rounded-full bg-raised p-1">
+                    {([["objects", "画面对象"], ["layout", "画面布局"]] as const).map(([page, label]) => <button key={page} type="button" role="tab" id={`${inspectorId}-${page}`} aria-controls={`${inspectorId}-panel-${page}`} aria-selected={inspectorPage === page} onClick={() => setInspectorPage(page)} className="flex h-7 w-full items-center justify-center rounded-full px-2 text-xs font-medium text-fg-muted transition-colors hover:text-fg data-[selected=true]:bg-brand-soft data-[selected=true]:text-brand-soft-fg" data-selected={inspectorPage === page}>{label}</button>)}
+                  </div>
                 </div>
                 <div role="tabpanel" id={`${inspectorId}-panel-objects`} aria-labelledby={`${inspectorId}-objects`} hidden={inspectorPage !== "objects"}>
                 <AppliedEffects draft={visibleDraft!} catalog={catalog} sprites={spriteCatalog.assets} resolved={preview.timeline} selected={selectedText?.id ?? target} onSelect={selectTarget} />
@@ -731,7 +748,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                 }, true)} onRemove={() => removeObject(selectedTrack.id)} onClose={() => setTarget(null)} />}
                 </div>
                 <div role="tabpanel" id={`${inspectorId}-panel-layout`} aria-labelledby={`${inspectorId}-layout`} hidden={inspectorPage !== "layout"}>
-                <SplitScreenEditor value={draft.split_screen} removeBackground={draft.avatar_effects?.removeBackground} onRemoveBackgroundChange={(removeBackground) => editTrack(() => ({ ...draft, avatar_effects: { ...defaultAvatarEffects(), ...draft.avatar_effects, removeBackground } }))} onChange={(split_screen) => editTrack(() => ({ ...draft, split_screen,
+                <SplitScreenEditor disabled={formLocked} value={draft.split_screen} removeBackground={draft.avatar_effects?.removeBackground} onRemoveBackgroundChange={(removeBackground) => editTrack(() => ({ ...draft, avatar_effects: { ...defaultAvatarEffects(), ...draft.avatar_effects, removeBackground } }))} onChange={(split_screen) => editTrack(() => ({ ...draft, split_screen,
                   ...(split_screen.layout !== (draft.split_screen?.layout ?? "split") ? { avatar_effects: { ...defaultAvatarEffects(), ...draft.avatar_effects, removeBackground: split_screen.layout === "overlay" } } : {}),
                 }))}>{draft.split_screen?.enabled && <>
                   {circleAvatar && <AvatarCircleControls value={draft.avatar_effects} onChange={(avatar_effects) => editTrack(() => ({ ...draft, avatar_effects }))} />}
@@ -745,18 +762,34 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
       )}
       <Dialog open={!!assetError} onOpenChange={(open) => { if (!open) setAssetError(""); }}>
         <DialogContent>
-          <DialogHeader><DialogTitle>无法添加特效</DialogTitle><DialogDescription>{assetError}</DialogDescription></DialogHeader>
-          <DialogFooter><Button type="button" onClick={() => setAssetError("")}>知道了</Button></DialogFooter>
+          <DialogHeader className="flex-row items-start gap-3.5 pr-8 text-left">
+            <span className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-warning/15 text-warning" aria-hidden="true">
+              <Icon name="danger-triangle" variant="duotone" className="size-5" />
+            </span>
+            <div className="min-w-0 space-y-1">
+              <DialogTitle>无法添加特效</DialogTitle>
+              <DialogDescription>{assetError}</DialogDescription>
+            </div>
+          </DialogHeader>
+          <DialogFooter><Button type="button" className="rounded-full px-5" onClick={() => setAssetError("")}>知道了</Button></DialogFooter>
         </DialogContent>
       </Dialog>
       <Dialog open={!!action} onOpenChange={(open) => { if (!open && !busy && !loading) cancelOpening(); }}>
         <DialogContent showCloseButton={!busy && !loading}>
-          <DialogHeader><DialogTitle>保存当前修改？</DialogTitle><DialogDescription>切换前可以保存当前配置、放弃修改，或取消切换。</DialogDescription></DialogHeader>
+          <DialogHeader className="flex-row items-start gap-3.5 pr-8 text-left">
+            <span className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-warning/15 text-warning" aria-hidden="true">
+              <Icon name="danger-triangle" variant="duotone" className="size-5" />
+            </span>
+            <div className="min-w-0 space-y-1">
+              <DialogTitle>保存当前修改？</DialogTitle>
+              <DialogDescription>切换前可以保存当前配置、放弃修改，或取消切换。</DialogDescription>
+            </div>
+          </DialogHeader>
           {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
           <DialogFooter>
-            <Button type="button" variant="outline" disabled={busy || loading} onClick={cancelOpening}>取消</Button>
-            <Button type="button" variant="outline" disabled={busy || loading} onClick={() => { setOpenRequest(action); setAttempt((value) => value + 1); }}>放弃修改</Button>
-            <Button type="button" disabled={busy || loading || maskUploading} onClick={() => { if (action) void persist(action); }}>保存并切换</Button>
+            <Button type="button" variant="outline" className="rounded-full px-5" disabled={busy || loading} onClick={cancelOpening}>取消</Button>
+            <Button type="button" variant="outline" className="rounded-full px-5" disabled={busy || loading} onClick={() => { setOpenRequest(action); setAttempt((value) => value + 1); }}>放弃修改</Button>
+            <Button type="button" className="rounded-full px-5" disabled={busy || loading || maskUploading} onClick={() => { if (action) void persist(action); }}>保存并切换</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>

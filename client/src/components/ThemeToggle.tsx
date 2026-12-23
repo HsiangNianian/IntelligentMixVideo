@@ -2,7 +2,7 @@
 import { useState } from "react";
 import { Moon, Sun } from "lucide-react";
 
-/** 按钮统一显示「主题」，图标表示当前模式；存储不可用时仍可在当前窗口切换。 */
+/** 仅展示直观的主题图标并保留无障碍名称「主题」与悬停说明；存储不可用时仍可在当前窗口切换。 */
 export function ThemeToggle() {
   const [dark, setDark] = useState(() => document.documentElement.classList.contains("dark"));
   const label = dark ? "切换到亮色主题" : "切换到暗色主题";
@@ -15,10 +15,17 @@ export function ThemeToggle() {
     setDark(next);
   }
 
-  return <button type="button" aria-label="主题" aria-pressed={dark} title={label} onClick={toggle} className="group flex w-full flex-col items-center justify-center gap-1 py-1.5 @min-[110px]/rail:flex-row @min-[110px]/rail:justify-start @min-[110px]/rail:gap-3 @min-[110px]/rail:px-3">
-    <span className="flex h-8 items-center justify-center text-fg-muted transition-colors group-hover:text-fg">
-      <Icon className="size-[21px]" strokeWidth={1.75} aria-hidden="true" />
-    </span>
-    <span className="text-[10px] leading-none text-fg-muted group-hover:text-fg @min-[110px]/rail:font-serif @min-[110px]/rail:text-base">主题</span>
-  </button>;
+  return (
+    <button
+      type="button"
+      aria-label="主题"
+      aria-pressed={dark}
+      title={label}
+      onClick={toggle}
+      className="grid size-8 shrink-0 place-items-center rounded-full text-fg-muted transition-colors hover:bg-hover hover:text-fg"
+    >
+      <Icon className="size-[18px]" strokeWidth={1.75} aria-hidden="true" />
+      <span className="sr-only">主题</span>
+    </button>
+  );
 }

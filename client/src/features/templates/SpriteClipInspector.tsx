@@ -152,22 +152,37 @@ export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, t
   /** 写入参数覆盖；与发布默认值相同时清除覆盖。 */
   const setValue = ({ field, defaultValue }: NonNullable<typeof asset>["parameters"][number], value: ParameterValue) =>
     onParameter(field.key, JSON.stringify(value) === JSON.stringify(defaultValue) ? undefined : value);
-  /** 单个参数控件，已改动时附「恢复默认」。 */
+  /** 覆盖标识与恢复默认按钮放在参数标签行右侧，保持两者等高（20px）且下方控件占满整宽。 */
+  const overrideAction = (label: string, onReset: () => void) => (
+    <span className="inline-flex shrink-0 items-center gap-1">
+      <span className="inline-flex h-5 items-center rounded-full bg-brand-soft/70 px-2 text-[10.5px] font-medium text-brand-soft-fg">已覆盖</span>
+      <Hint label={`恢复默认：${label}`}>
+        <Button type="button" variant="ghost" size="icon-xs" className="size-5 rounded-full text-fg-muted hover:text-fg" aria-label={`恢复默认：${label}`} onClick={onReset}>
+          <RotateCcw className="size-3" aria-hidden="true" />
+        </Button>
+      </Hint>
+    </span>
+  );
+  /** 单个参数控件，已改动时在标签行右侧附「已覆盖」与「恢复默认」。 */
   const parameterRow = ({ field, editable, defaultValue }: NonNullable<typeof asset>["parameters"][number]) => {
     const changed = Object.prototype.hasOwnProperty.call(clip.parameters, field.key);
-    return <div key={field.key} className="flex items-end gap-1.5">
-      <ParameterControl className="min-w-0 flex-1" field={field} value={changed ? clip.parameters[field.key]! : defaultValue} disabled={!editable}
-        onChange={(value) => onParameter(field.key, JSON.stringify(value) === JSON.stringify(defaultValue) ? undefined : value)} />
-      {changed && <span className="mb-2.5 shrink-0 text-[10px] text-primary">已覆盖</span>}
-      {changed && <Hint label={`恢复默认：${field.label}`}><Button type="button" variant="ghost" size="icon" className="mb-0.5 size-8 shrink-0" aria-label={`恢复默认：${field.label}`} onClick={() => onParameter(field.key, undefined)}><RotateCcw className="size-3.5" aria-hidden="true" /></Button></Hint>}
-    </div>;
+    return (
+      <ParameterControl
+        key={field.key}
+        field={field}
+        value={changed ? clip.parameters[field.key]! : defaultValue}
+        disabled={!editable}
+        labelAction={changed ? overrideAction(field.label, () => onParameter(field.key, undefined)) : undefined}
+        onChange={(value) => onParameter(field.key, JSON.stringify(value) === JSON.stringify(defaultValue) ? undefined : value)}
+      />
+    );
   };
   const category = asset ? CATEGORIES.find((item) => item.id === categoryOf(asset))?.label : undefined;
   return <section aria-label="AI 资产设置" className="min-w-0">
     <div className="flex items-start justify-between gap-2 px-4 pb-2 pt-3">
       <div className="flex min-w-0 items-center gap-2.5">
         {fixed ? <ObjectIcon target="bubble" /> : textTrack && <ObjectIcon target={textTrack.target} />}
-        <div className="min-w-0"><h2 className="truncate text-[13px] font-semibold leading-5">{fixed ? "AI 气泡字" : textTrack ? trackLabel(textTrack, textTracks ?? [textTrack]) : asset?.name ?? "未找到的资产"}</h2><p title={asset?.name} className="mt-0.5 line-clamp-2 text-[11px] leading-5 text-muted-foreground">{asset ? textTrack || fixed ? `AI 字效 · ${asset.name}` : category : "资产已不可用，保存前请按 Delete 或 Backspace 移除"}</p></div>
+        <div className="min-w-0"><h2 className="truncate text-[13px] font-semibold leading-5">{fixed ? "AI 气泡字" : textTrack ? trackLabel(textTrack, textTracks ?? [textTrack]) : asset?.name ?? "未找到的资产"}</h2><p title={asset?.name} className="mt-0.5 line-clamp-2 text-[11px] leading-5 text-muted-foreground">{asset ? textTrack || fixed ? `AI 字效 · ${asset.name}` : category : "资产已不可用，保存前请点击顶栏删除按钮或按 Delete 移除"}</p></div>
       </div>
       <Hint label="关闭资产设置"><Button type="button" variant="ghost" size="icon" className="size-6 shrink-0" aria-label="关闭资产设置" onClick={onClose}><X className="size-3.5" aria-hidden="true" /></Button></Hint>
     </div>
@@ -190,13 +205,13 @@ export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, t
       {styleSwitches.length > 0 && <div className="space-y-2">
         <h3 className="text-xs font-medium">关键词样式</h3>
         {/* 四种局部样式可组合，按下即开启对应参数。 */}
-        <ToggleGroup type="multiple" variant="outline" size="sm" className="w-full"
+        <ToggleGroup type="multiple" spacing={1} className="grid w-full grid-cols-4 gap-1 rounded-full bg-raised p-1"
           value={styleSwitches.filter((item) => valueOf(item) === true).map(({ field }) => field.key)}
           onValueChange={(on) => styleSwitches.forEach((item) => {
             const value = on.includes(item.field.key);
             if (item.editable && value !== (valueOf(item) === true)) setValue(item, value);
           })}>
-          {styleSwitches.map(({ field, editable, label, Icon }) => <ToggleGroupItem key={field.key} value={field.key} aria-label={label} disabled={!editable} className="flex-1"><Icon aria-hidden="true" /></ToggleGroupItem>)}
+          {styleSwitches.map(({ field, editable, label, Icon }) => <ToggleGroupItem key={field.key} value={field.key} aria-label={label} disabled={!editable} className="h-7 w-full rounded-full border-0 bg-transparent text-fg-muted shadow-none transition-colors hover:bg-hover/60 hover:text-fg data-[state=on]:bg-brand-soft data-[state=on]:text-brand-soft-fg"><Icon aria-hidden="true" /></ToggleGroupItem>)}
         </ToggleGroup>
       </div>}
       {colorItem && <div className="space-y-2">
@@ -206,8 +221,8 @@ export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, t
         </div>
         <div className="flex items-center gap-3">
           <input type="color" aria-label={colorItem.field.label} value={String(valueOf(colorItem) || KEYWORD_COLOR_ON)} disabled={!colorItem.editable || valueOf(colorItem) === ""}
-            onChange={(event) => setValue(colorItem, event.target.value.toUpperCase())} className="h-9 w-14 rounded border bg-transparent p-1 disabled:cursor-not-allowed" />
-          <span className="text-xs text-muted-foreground">{String(valueOf(colorItem)) || "保持文字原色"}</span>
+            onChange={(event) => setValue(colorItem, event.target.value.toUpperCase())} className="h-8 w-11 shrink-0 cursor-pointer rounded-xl border border-line bg-surface p-1 transition-colors hover:border-line-strong disabled:cursor-not-allowed disabled:opacity-50" />
+          <span className="font-mono text-xs tabular-nums text-fg-muted">{String(valueOf(colorItem)) || "保持文字原色"}</span>
         </div>
       </div>}
       {sizeItem && <div className="space-y-2">
@@ -268,27 +283,29 @@ export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, t
           const percent = name === "x" || name === "y";
           const stored = clip.transform[name];
           const current = stored ?? fallback(asset.box);
-          return <div key={name} className="flex items-end gap-1.5">
-            <ParameterControl className="min-w-0 flex-1" disabled={false}
+          return (
+            <ParameterControl
+              key={name}
+              disabled={false}
               field={percent ? { ...field, label: name === "x" ? "水平位置 %" : "垂直位置 %", minimum: 0, maximum: 100 } : field}
               value={percent ? pixelsToPercent(current, total) : current}
-              onChange={(value) => onTransform({ [name]: percent ? percentToPixels(value as number, total) : value as number })} />
-            {stored !== undefined && <span className="mb-2.5 shrink-0 text-[10px] text-primary">已覆盖</span>}
-            {stored !== undefined && <Hint label={`恢复默认：${field.label}`}><Button type="button" variant="ghost" size="icon" className="mb-0.5 size-8 shrink-0" aria-label={`恢复默认：${field.label}`} onClick={() => onTransform({ [name]: undefined })}><RotateCcw className="size-3.5" aria-hidden="true" /></Button></Hint>}
-          </div>;
+              labelAction={stored !== undefined ? overrideAction(field.label, () => onTransform({ [name]: undefined })) : undefined}
+              onChange={(value) => onTransform({ [name]: percent ? percentToPixels(value as number, total) : value as number })}
+            />
+          );
         })}
         {exposedTransforms.includes("x") && <p className="text-[11px] text-muted-foreground">也可以在预览画面上拖动所选资产调整位置。</p>}
         {effectCards.length > 0 && <div className="space-y-2">
           <h3 className="text-xs font-medium">特效</h3>
-          {effectCards.map(({ title, rows }) => <section key={rows[0].field.key} aria-label={title} className="space-y-2 rounded-md border px-3 py-2">
+          {effectCards.map(({ title, rows }) => <section key={rows[0].field.key} aria-label={title} className="space-y-2.5 rounded-2xl border border-line bg-raised/40 px-3.5 py-3">
             {title && <h4 className="text-[11px] font-medium text-muted-foreground">{title}</h4>}
             {rows.map(parameterRow)}
           </section>)}
         </div>}
-        {overriddenInternal.length > 0 && <div className="space-y-1.5 rounded-md border px-3 py-2">
+        {overriddenInternal.length > 0 && <div className="space-y-2 rounded-2xl border border-line bg-raised/40 px-3.5 py-3">
           <p className="text-[11px] text-muted-foreground">下列设置不在模板里调整，但这次摆放仍带着覆盖值：</p>
           {overriddenInternal.map((item) => <div key={item.key} className="flex items-center justify-between gap-2 text-xs"><span className="min-w-0 truncate">{item.label} · 已覆盖</span>
-            <Button type="button" variant="ghost" size="sm" className="h-6 shrink-0 px-2 text-[11px]" aria-label={`恢复默认：${item.label}`} onClick={item.restore}>恢复默认</Button></div>)}
+            <Button type="button" variant="ghost" size="sm" className="h-6 shrink-0 rounded-full px-2.5 text-[11px]" aria-label={`恢复默认：${item.label}`} onClick={item.restore}>恢复默认</Button></div>)}
         </div>}
       </fieldset>
       <fieldset hidden={activeTab !== "appearance"} className="space-y-2 border-t px-4 py-3">
@@ -303,9 +320,9 @@ export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, t
     {asset && (!isText || (!clip.text_target && !fixed)) && <div className="space-y-3 border-t px-4 py-3">
       {isText ? <div className="space-y-2">
         <h3 className="text-xs font-medium">作用对象</h3>
-        <ToggleGroup type="single" variant="outline" size="sm" className="w-full flex-wrap" aria-label="字效作用对象" value=""
+        <ToggleGroup type="single" spacing={1} className="flex w-full flex-wrap gap-1 rounded-2xl bg-raised p-1" aria-label="字效作用对象" value=""
           onValueChange={(value) => { const option = textOptions.find((item) => item.value === value); if (option) onBind({ text_target: option.target, ...(option.language ? { language: option.language } : {}) }); }}>
-          {textOptions.map((option) => <ToggleGroupItem key={option.value} value={option.value} className="flex-1 text-xs">{option.label}</ToggleGroupItem>)}
+          {textOptions.map((option) => <ToggleGroupItem key={option.value} value={option.value} className="h-7 flex-1 rounded-full border-0 bg-transparent px-2 text-xs font-medium text-fg-muted shadow-none transition-colors hover:bg-hover/60 hover:text-fg data-[state=on]:bg-brand-soft data-[state=on]:text-brand-soft-fg">{option.label}</ToggleGroupItem>)}
         </ToggleGroup>
         <p className="text-[11px] text-muted-foreground">{legacyTextTarget ? `当前与 IMS ${textRoles[legacyTextTarget]}同时显示。重新选择作用对象后，将改为仅显示 Remotion 字效。` : "请选择作用的标题或底部字幕，否则无法保存模板。"}</p>
       </div> : isTransition ? <div className="space-y-2">
