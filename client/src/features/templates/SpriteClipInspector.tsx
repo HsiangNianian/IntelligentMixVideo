@@ -152,15 +152,30 @@ export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, t
   /** 写入参数覆盖；与发布默认值相同时清除覆盖。 */
   const setValue = ({ field, defaultValue }: NonNullable<typeof asset>["parameters"][number], value: ParameterValue) =>
     onParameter(field.key, JSON.stringify(value) === JSON.stringify(defaultValue) ? undefined : value);
-  /** 单个参数控件，已改动时附「恢复默认」。 */
+  /** 覆盖标识与恢复默认按钮放在参数标签行右侧，保持两者等高（20px）且下方控件占满整宽。 */
+  const overrideAction = (label: string, onReset: () => void) => (
+    <span className="inline-flex shrink-0 items-center gap-1">
+      <span className="inline-flex h-5 items-center rounded-full bg-brand-soft/70 px-2 text-[10.5px] font-medium text-brand-soft-fg">已覆盖</span>
+      <Hint label={`恢复默认：${label}`}>
+        <Button type="button" variant="ghost" size="icon-xs" className="size-5 rounded-full text-fg-muted hover:text-fg" aria-label={`恢复默认：${label}`} onClick={onReset}>
+          <RotateCcw className="size-3" aria-hidden="true" />
+        </Button>
+      </Hint>
+    </span>
+  );
+  /** 单个参数控件，已改动时在标签行右侧附「已覆盖」与「恢复默认」。 */
   const parameterRow = ({ field, editable, defaultValue }: NonNullable<typeof asset>["parameters"][number]) => {
     const changed = Object.prototype.hasOwnProperty.call(clip.parameters, field.key);
-    return <div key={field.key} className="flex items-end gap-1.5">
-      <ParameterControl className="min-w-0 flex-1" field={field} value={changed ? clip.parameters[field.key]! : defaultValue} disabled={!editable}
-        onChange={(value) => onParameter(field.key, JSON.stringify(value) === JSON.stringify(defaultValue) ? undefined : value)} />
-      {changed && <span className="mb-2.5 shrink-0 text-[10px] text-primary">已覆盖</span>}
-      {changed && <Hint label={`恢复默认：${field.label}`}><Button type="button" variant="ghost" size="icon" className="mb-0.5 size-8 shrink-0" aria-label={`恢复默认：${field.label}`} onClick={() => onParameter(field.key, undefined)}><RotateCcw className="size-3.5" aria-hidden="true" /></Button></Hint>}
-    </div>;
+    return (
+      <ParameterControl
+        key={field.key}
+        field={field}
+        value={changed ? clip.parameters[field.key]! : defaultValue}
+        disabled={!editable}
+        labelAction={changed ? overrideAction(field.label, () => onParameter(field.key, undefined)) : undefined}
+        onChange={(value) => onParameter(field.key, JSON.stringify(value) === JSON.stringify(defaultValue) ? undefined : value)}
+      />
+    );
   };
   const category = asset ? CATEGORIES.find((item) => item.id === categoryOf(asset))?.label : undefined;
   return <section aria-label="AI 资产设置" className="min-w-0">
@@ -268,14 +283,16 @@ export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, t
           const percent = name === "x" || name === "y";
           const stored = clip.transform[name];
           const current = stored ?? fallback(asset.box);
-          return <div key={name} className="flex items-end gap-1.5">
-            <ParameterControl className="min-w-0 flex-1" disabled={false}
+          return (
+            <ParameterControl
+              key={name}
+              disabled={false}
               field={percent ? { ...field, label: name === "x" ? "水平位置 %" : "垂直位置 %", minimum: 0, maximum: 100 } : field}
               value={percent ? pixelsToPercent(current, total) : current}
-              onChange={(value) => onTransform({ [name]: percent ? percentToPixels(value as number, total) : value as number })} />
-            {stored !== undefined && <span className="mb-2.5 shrink-0 text-[10px] text-primary">已覆盖</span>}
-            {stored !== undefined && <Hint label={`恢复默认：${field.label}`}><Button type="button" variant="ghost" size="icon" className="mb-0.5 size-8 shrink-0" aria-label={`恢复默认：${field.label}`} onClick={() => onTransform({ [name]: undefined })}><RotateCcw className="size-3.5" aria-hidden="true" /></Button></Hint>}
-          </div>;
+              labelAction={stored !== undefined ? overrideAction(field.label, () => onTransform({ [name]: undefined })) : undefined}
+              onChange={(value) => onTransform({ [name]: percent ? percentToPixels(value as number, total) : value as number })}
+            />
+          );
         })}
         {exposedTransforms.includes("x") && <p className="text-[11px] text-muted-foreground">也可以在预览画面上拖动所选资产调整位置。</p>}
         {effectCards.length > 0 && <div className="space-y-2">

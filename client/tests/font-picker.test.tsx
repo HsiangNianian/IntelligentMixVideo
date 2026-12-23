@@ -556,3 +556,15 @@ test("侧栏可以进入字体库页面", async () => {
   expect(listed()).toBe(2);
   expect(server.uploads).toEqual([]);
 });
+
+// 场景：点击底部上传说明打开弹窗查看完整规则，关闭后回到字体库。
+test("点击字体库上传说明以弹窗展示完整说明", async () => {
+  fontServer();
+  render(<FontLibrary previewer={async () => null} />);
+  await screen.findByText("共 2 个字体");
+  fireEvent.click(screen.getByRole("button", { name: /上传说明/ }));
+  const dialog = await screen.findByRole("dialog", { name: "字体上传说明" });
+  expect(dialog.textContent).toContain("支持 .ttf 与 .otf，同一个文件只能上传一次");
+  fireEvent.click(within(dialog).getByRole("button", { name: "知道了" }));
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "字体上传说明" })).toBeNull());
+});

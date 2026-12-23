@@ -102,13 +102,13 @@
   @keyframes fade-out {
     to { opacity: 0; }
   }
-  /* 对话框居中依赖 translate(-50%, -50%)，动画关键帧必须带上同样的平移。 */
+  /* Tailwind v4 的 -translate-x-1/2 -translate-y-1/2 已通过独立 translate 属性居中，动画只做轻缩放与纵向位移，避免叠加出 -100% 闪跳到左上角。 */
   @keyframes dialog-in {
-    from { opacity: 0; transform: translate(-50%, -47%) scale(0.97); }
-    to { opacity: 1; transform: translate(-50%, -50%) scale(1); }
+    from { opacity: 0; transform: translateY(8px) scale(0.97); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
   }
   @keyframes dialog-out {
-    to { opacity: 0; transform: translate(-50%, -49%) scale(0.98); }
+    to { opacity: 0; transform: translateY(4px) scale(0.98); }
   }
   @keyframes pop-in {
     from { opacity: 0; transform: translateY(4px) scale(0.98); }

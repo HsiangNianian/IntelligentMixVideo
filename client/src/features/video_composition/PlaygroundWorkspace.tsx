@@ -276,7 +276,7 @@ export function PlaygroundWorkspace({ active = true }: { active?: boolean }) {
           <div className="grid grid-cols-3 gap-1 rounded-full bg-raised p-0.5">
             {(Object.keys(samples) as CompositionMode[]).map((mode) => <button key={mode} type="button" aria-pressed={saved.mode === mode} disabled={pickDisabled}
               onClick={() => { setError(""); void persist({ ...current.current, mode }); }}
-              className={cn("rounded-full px-2 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60",
+              className={cn("flex h-7 w-full items-center justify-center rounded-full px-2 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60",
                 saved.mode === mode ? "bg-brand-soft text-brand-soft-fg" : "text-fg-muted hover:bg-hover/70 hover:text-fg")}>
               {samples[mode].label}
             </button>)}
@@ -357,12 +357,12 @@ function TemplatePicker({ templates, loading, error, value, disabled, onRefresh,
   const stale = !loading && !error && !!value && !templates.some((template) => template.template_id === value);
   // 并排布局为标题、搜索框和至少一行模板留出高度，更矮的窗口可滚动整个设置栏。
   return <section aria-label="模板" className="flex min-h-[280px] flex-1 flex-col border-t border-line lg:min-h-[184px]">
-    <div className="flex items-center gap-2 px-5 pb-2 pt-4">
+    <div className="flex items-center gap-2 px-5 pb-2 pt-4 [@media(max-height:680px)]:pb-1 [@media(max-height:680px)]:pt-2">
       <h2 className="text-[12px] font-medium text-fg-muted">模板</h2>
       {!loading && !error && <span className="rounded-full bg-raised px-1.5 font-mono text-[10.5px] leading-[18px] text-fg-muted">{templates.length}</span>}
       <IconButton label="刷新模板" className="ml-auto size-7" disabled={loading} onClick={onRefresh}><Icon name="restart" className={cn(loading && "animate-spin")} /></IconButton>
     </div>
-    <label className="mx-5 mb-2.5 flex h-9 items-center gap-2 rounded-full bg-raised px-3.5 transition-colors focus-within:ring-2 focus-within:ring-brand/30">
+    <label className="mx-5 mb-2.5 flex h-9 items-center gap-2 rounded-full bg-raised px-3.5 transition-colors focus-within:ring-2 focus-within:ring-brand/30 [@media(max-height:680px)]:mb-1.5 [@media(max-height:680px)]:h-8">
       <Icon name="magnifier" className="size-3.5 shrink-0 text-fg-subtle" />
       <input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="搜索名称或 styleId…" aria-label="搜索模板" className="min-w-0 flex-1 bg-transparent text-xs text-fg outline-none placeholder:text-fg-subtle" />
     </label>

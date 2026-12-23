@@ -21,6 +21,15 @@ const ClientOverlayWorkspace = lazy(() =>
   })),
 );
 
+/** 子工作区在顶栏面包屑展示的当前位置名称，主页不重复展示第二级。 */
+const pageLabels: Record<Exclude<Page, "home">, string> = {
+  editor: "模板编辑",
+  effects: "AI 字效",
+  fonts: "字体库",
+  playground: "操练场",
+  overlay: "端侧叠加",
+};
+
 /** 保留主页列表和工作区草稿，模板成功保存后才更新列表版本。 */
 export default function HomePage({ logoHidden = false, showOverlay = isClientOverlayEnabled() }: { logoHidden?: boolean; showOverlay?: boolean }) {
   const [page, setPage] = useState<Page>(() => restored.workspace === "library" ? "editor" : restored.workspace === "remotion" ? "effects" : restored.workspace === "fonts" ? "fonts" : restored.workspace === "playground" ? "playground" : restored.workspace === "overlay" && showOverlay ? "overlay" : "home");
@@ -31,14 +40,18 @@ export default function HomePage({ logoHidden = false, showOverlay = isClientOve
   const [templateRevision, setTemplateRevision] = useState(0);
   const [review, setReview] = useState<{ panel?: string }>();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [creatingTemplate, setCreatingTemplate] = useState(false);
   const [playgroundOpened, setPlaygroundOpened] = useState(restored.workspace === "playground");
   const [overlayOpened, setOverlayOpened] = useState(showOverlay && restored.workspace === "overlay");
   // 沿用已发布更新快照的工作区标识，重启后恢复模板与会话位置。
   useEffect(() => { recovery.workspace = page === "editor" ? "library" : page === "effects" ? "remotion" : page; }, [page]);
   function navigate(next: Page, preserveSelection = false) {
     if (next === "overlay" && !showOverlay) return;
-    // 未打开任何模板时直接点击侧栏「模板编辑」，视作新建空白模板并立即进入编辑。
-    if (next === "editor" && !preserveSelection && !editing) setSelection({ templateId: null, name: "未命名模板", description: "", implicit: true });
+    // 未打开任何模板时直接点击侧栏「模板编辑」，弹出「新建云端模板」对话框。
+    if (next === "editor" && !preserveSelection && !editing) {
+      setCreatingTemplate(true);
+      return;
+    }
     if (next === "home" || next === "editor" || next === "effects") setOpened((value) => ({ ...value, [next]: true }));
     if (next === "playground") setPlaygroundOpened(true);
     if (next === "overlay") setOverlayOpened(true);
@@ -46,11 +59,11 @@ export default function HomePage({ logoHidden = false, showOverlay = isClientOve
   }
   return <Tooltip.Provider delayDuration={350}>
     <div className="flex h-dvh flex-col overflow-hidden bg-rail text-fg">
-      <TitleBar logoHidden={logoHidden} title={page === "editor" ? editing?.name : undefined} onHome={() => navigate("home")} onSettings={() => setSettingsOpen(true)} />
+      <TitleBar logoHidden={logoHidden} location={page === "home" ? undefined : pageLabels[page]} title={page === "editor" ? editing?.name : undefined} onHome={() => navigate("home")} onSettings={() => setSettingsOpen(true)} />
       <div className="flex min-h-0 flex-1">
         {page === "home" && <Rail onNavigate={navigate} editing={editing?.name ?? null} dirty={editing?.dirty ?? false} version={APP_VERSION} showOverlay={showOverlay} />}
         <main className={cn("min-w-0 flex-1 overflow-auto bg-canvas", page === "home" && "rounded-tl-[24px]")}>
-          <div hidden={page !== "home"} className="h-full">{opened.home && <TemplateHome active={page === "home" && !settingsOpen} revision={templateRevision} onDelete={setDeletedTemplate} editing={editing} onOpenSettings={() => setSettingsOpen(true)} onSelect={(next) => { setSelection(next); navigate("editor", true); }} onOpenRemotion={() => navigate("effects")} />}</div>
+          <div hidden={page !== "home"} className="h-full">{opened.home && <TemplateHome active={page === "home" && !settingsOpen} revision={templateRevision} creating={creatingTemplate} onCreatingChange={setCreatingTemplate} onDelete={setDeletedTemplate} editing={editing} onOpenSettings={() => setSettingsOpen(true)} onSelect={(next) => { setSelection(next); navigate("editor", true); }} onOpenRemotion={() => navigate("effects")} />}</div>
           <div data-update-workspace="editor" hidden={page !== "editor"} className="h-full">{opened.editor && <TemplateWorkspace selection={selection} deletedTemplate={deletedTemplate} onHome={() => navigate("home")} onOpenRemotion={() => navigate("effects")} onEditingState={setEditing} onSaved={() => setTemplateRevision((value) => value + 1)} active={page === "editor" && !settingsOpen} />}</div>
           <div data-update-workspace="effects" hidden={page !== "effects"} className="h-full">{opened.effects && <RemotionWorkspace review={review} />}</div>
           <div hidden={page !== "playground"} className="h-full">{playgroundOpened && <PlaygroundWorkspace active={page === "playground"} />}</div>

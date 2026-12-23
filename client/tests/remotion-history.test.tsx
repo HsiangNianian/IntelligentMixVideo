@@ -349,3 +349,32 @@ test("加载更早消息不会把阅读位置拉回底部", () => {
       Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
   }
 });
+
+// 场景：AI 回复以带身份顶栏的独立卡片呈现，自动把列表条目、行内代码与十六进制色值结构化展示。
+test("AI 回复卡片结构化展示列表、代码与色值", () => {
+  render(
+    <ChatPanel
+      busy={false}
+      disabled={false}
+      canStop={false}
+      first={false}
+      onSend={() => {}}
+      onStop={() => {}}
+      messages={[
+        {
+          id: "reply-1",
+          sequence: 1,
+          role: "assistant",
+          created_at: "2026-12-22T10:31:05.000Z",
+          text: "已更新 `font_size` 与黄底（#FFDD33）。\n\n我是这样理解的：\n- **字体更小**：字号改为 58\n- 保持紫色描边不变",
+        },
+      ]}
+    />,
+  );
+  const log = screen.getByRole("log");
+  expect(within(log).getByText("AI 助手")).toBeTruthy();
+  expect(within(log).getByText("font_size").tagName).toBe("CODE");
+  expect(within(log).getByText("#FFDD33")).toBeTruthy();
+  expect(within(log).getByText("字体更小").tagName).toBe("STRONG");
+  expect(within(log).getAllByRole("listitem")).toHaveLength(2);
+});

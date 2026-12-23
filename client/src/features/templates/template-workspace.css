@@ -134,8 +134,8 @@ form.template-workspace {
 .template-workspace .template-preview-progress::-moz-range-thumb { width: 9px; height: 9px; border: 2px solid var(--background); border-radius: 50%; background: var(--primary); box-shadow: 0 1px 4px rgb(0 0 0 / 40%); }
 .template-workspace .template-preview-progress:disabled { cursor: default; opacity: .45; }
 
-/* 来源页签与胶囊工作台；实际 SDK 画布和时间轴仍由业务组件驱动，不加装饰纹理。 */
-.studio-source-tab { padding: 5px 12px; border-radius: 9999px; font-size: 12px; font-weight: 500; color: var(--color-fg-muted); transition: background-color 180ms var(--ease-emphasized), color 180ms var(--ease-emphasized); }
+/* 来源页签与胶囊工作台；与右侧「画面对象 / 画面布局」等高（28px）且全宽等分，保持左右分隔线齐平。 */
+.studio-source-tab { display: flex; align-items: center; justify-content: center; width: 100%; height: 28px; padding-inline: 8px; border-radius: 9999px; font-size: 12px; font-weight: 500; white-space: nowrap; color: var(--color-fg-muted); transition: background-color 180ms var(--ease-emphasized), color 180ms var(--ease-emphasized); }
 .studio-source-tab:hover { color: var(--color-fg); background: var(--color-hover); }
 .studio-source-tab[aria-selected="true"] { background: var(--color-brand-soft); color: var(--color-brand-soft-fg); }
 .template-workspace .template-category-pill { height: 28px; border-radius: 9999px; font-size: 11px; padding-inline: 10px; }

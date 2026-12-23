@@ -105,7 +105,6 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
   // 设置页可以切换服务，仍在编辑的模板和封面修订只属于读取或保存它们的服务。
   const [current, setCurrent] = useState<(Template & { address: string; coverError?: string }) | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
-  const [implicitDraft, setImplicitDraft] = useState(false);
   const [editing, setEditing] = useState<{ field: "name" | "description"; value: string } | null>(null);
   const [media, setMedia] = useState<PreviewMedia>();
   const playhead = useRef<() => number>(null);
@@ -163,7 +162,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
     onCenterChange={(point) => { if (draft) editTrack(() => ({ ...draft, avatar_preview: { ...avatarPreview, ...point } })); }} />;
   const timedDraft = useMemo(() => draft && preview.timeline ? timeClips(draft, preview.timeline) : draft, [draft, preview.timeline]);
   const timedClips = timedDraft ? activeDraft(timedDraft).clips : undefined;
-  const dirty = draft !== null && ((current === null && !implicitDraft) || mediaChanged || JSON.stringify(draft) !== baseline || (editing !== null && editing.value !== draft[editing.field]));
+  const dirty = draft !== null && (current === null || mediaChanged || JSON.stringify(draft) !== baseline || (editing !== null && editing.value !== draft[editing.field]));
   useUpdateBlocker("模板正在处理", busy || loading || maskUploading || pendingCovers.size > 0);
   useEffect(() => { recovery.template = current ? { templateId: current.template_id } : null; }, [current]);
   useEffect(() => { onEditingState?.(draft ? { id: current?.template_id ?? null, name: draft.name, dirty, pendingCovers } : null); }, [draft?.name, !!draft, current?.template_id, dirty, pendingCovers, onEditingState]);
@@ -237,7 +236,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
     }
     if (!current || deletedTemplate.templateId !== current.template_id) return;
     history.reset();
-    setCurrent(null); setDraft(null); setImplicitDraft(false); setEditing(null); setBaseline(""); setError("");
+    setCurrent(null); setDraft(null); setEditing(null); setBaseline(""); setError("");
   }, [deletedTemplate, current, openRequest]);
 
   // 默认地址（本机保存的本地视频优先）与弹窗均读取真实元数据；已选择来源时不再启动默认读取。
@@ -291,7 +290,6 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
           description: openRequest.templateId === null ? openRequest.description : "",
         };
         setCurrent(template && { ...template, address });
-        setImplicitDraft(!template && Boolean(openRequest.templateId === null && openRequest.implicit));
         setMediaChanged(false);
         history.reset();
         setDraft(next);
@@ -500,7 +498,6 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
       trace.step(`模板 ${saved.template_id} 已保存`);
       if (!mounted.current) { trace.finish("保存已完成，页面已卸载，跳过界面更新"); return; }
       if (nextSelection) setAction(null);
-      setImplicitDraft(false);
       setMediaChanged(false);
       const next = toDraft(saved);
       setCurrent(item => {
@@ -617,8 +614,8 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
             </section>
             <WorkspaceColumns
               assets={<aside className="template-workspace-assets h-full min-w-0 overflow-y-auto">
-                <div className="sticky top-0 z-10 flex items-center justify-center border-b border-line bg-card px-3 py-2" role="tablist" aria-label="素材来源">
-                  <div className="inline-flex items-center gap-0.5 rounded-full bg-raised p-1">
+                <div className="sticky top-0 z-10 border-b border-line bg-card px-3 py-2" role="tablist" aria-label="素材来源">
+                  <div className="grid w-full grid-cols-3 gap-1 rounded-full bg-raised p-1">
                     <button type="button" role="tab" aria-selected={assetSource === "effects"} className="studio-source-tab" onClick={() => setAssetSource("effects")}>特效素材</button>
                     <button type="button" role="tab" aria-selected={assetSource === "ai"} className="studio-source-tab" onClick={() => { setAssetSource("ai"); spriteCatalog.open(); }}>AI 资产</button>
                     <button type="button" role="tab" aria-selected={assetSource === "masks"} className="studio-source-tab" onClick={() => setAssetSource("masks")}>蒙版</button>
@@ -670,8 +667,8 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
               </main>}
               inspector={<aside className="template-workspace-inspector relative h-full min-w-0 overflow-y-auto">
                 <div role="tablist" aria-label="模板设置分类" className="sticky top-0 z-10 border-b border-line bg-card px-3 py-2">
-                  <div className="grid grid-cols-2 gap-1 rounded-full bg-raised p-1">
-                    {([["objects", "画面对象"], ["layout", "画面布局"]] as const).map(([page, label]) => <button key={page} type="button" role="tab" id={`${inspectorId}-${page}`} aria-controls={`${inspectorId}-panel-${page}`} aria-selected={inspectorPage === page} onClick={() => setInspectorPage(page)} className="rounded-full px-2 py-1.5 text-xs font-medium text-fg-muted transition-colors hover:text-fg data-[selected=true]:bg-brand-soft data-[selected=true]:text-brand-soft-fg" data-selected={inspectorPage === page}>{label}</button>)}
+                  <div className="grid w-full grid-cols-2 gap-1 rounded-full bg-raised p-1">
+                    {([["objects", "画面对象"], ["layout", "画面布局"]] as const).map(([page, label]) => <button key={page} type="button" role="tab" id={`${inspectorId}-${page}`} aria-controls={`${inspectorId}-panel-${page}`} aria-selected={inspectorPage === page} onClick={() => setInspectorPage(page)} className="flex h-7 w-full items-center justify-center rounded-full px-2 text-xs font-medium text-fg-muted transition-colors hover:text-fg data-[selected=true]:bg-brand-soft data-[selected=true]:text-brand-soft-fg" data-selected={inspectorPage === page}>{label}</button>)}
                   </div>
                 </div>
                 <div role="tabpanel" id={`${inspectorId}-panel-objects`} aria-labelledby={`${inspectorId}-objects`} hidden={inspectorPage !== "objects"}>

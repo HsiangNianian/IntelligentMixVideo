@@ -416,15 +416,19 @@ async function createFromHome(name = "旅行模板") {
   return screen.findByLabelText("模板信息");
 }
 
-// 场景：主页保留主导航，进入任一工作区后从顶栏返回。
-test.each(["模板编辑", "AI 字效", "字体库", "操练场"])("%s 隐藏侧栏，顶栏返回后恢复", label => {
+// 场景：主页保留主导航，进入任一工作区后顶栏面包屑标明当前位置并可点击「主页」返回。
+test.each(["AI 字效", "字体库", "操练场"])("%s 隐藏侧栏，顶栏返回后恢复", label => {
   render(<HomePage />);
   const nav = () => screen.queryByRole("navigation", { name: "主导航" });
+  const bar = screen.getByRole("banner", { name: "窗口标题栏" });
+  const breadcrumb = () => within(bar).getByRole("navigation", { name: "当前位置" });
+  expect(within(breadcrumb()).queryByText(label)).toBeNull();
   fireEvent.click(within(nav()!).getByRole("button", { name: label }));
   expect(nav()).toBeNull();
-  const bar = screen.getByRole("banner", { name: "窗口标题栏" });
+  expect(within(breadcrumb()).getByText(label).getAttribute("aria-current")).toBe("page");
   fireEvent.click(within(bar).getByRole("button", { name: "返回主页" }));
   expect(within(nav()!).getByRole("button", { name: "主页", current: "page" })).toBeTruthy();
+  expect(within(breadcrumb()).queryByText(label)).toBeNull();
 });
 
 // 场景：StrictMode 首次只读一次列表；普通切页沿用缓存，成功保存或手动刷新才重新读取。
@@ -445,7 +449,7 @@ test("主页缓存列表并在成功保存后刷新", async () => {
   await screen.findByRole("region", { name: "全部模板" });
   expect(reads).toBe(1);
   fireEvent.change(screen.getByRole("searchbox", { name: "搜索模板名称" }), { target: { value: template.name } });
-  fireEvent.click(screen.getByRole("button", { name: "模板编辑" }));
+  fireEvent.click(screen.getByRole("button", { name: "AI 字效" }));
   fireEvent.click(screen.getByRole("button", { name: "返回主页" }));
   expect(screen.getByRole<HTMLInputElement>("searchbox", { name: "搜索模板名称" }).value).toBe(template.name);
   expect(reads).toBe(1);
@@ -523,25 +527,27 @@ test("新建模板弹窗沿用更新保护", async () => {
   await waitFor(() => expect(updateBlockers()).not.toContain("新建云端模板"));
 });
 
-// 场景：未打开模板时直接点击「模板编辑」自动新建空白模板；未做改动时返回切选其他模板不弹拦截，改动后触发未保存保护。
-test("未打开模板时直接点模板编辑自动新建模板", async () => {
-  const template = savedTemplate();
-  fetchMock.mockImplementation((async (url) => {
-    if (String(url).includes("/api/sprites")) return emptySpriteCatalog();
-    if (String(url).endsWith("/template")) return jsonListResponse([template]);
-    return jsonTemplateResponse(template, "get");
-  }) as typeof fetch);
+// 场景：未打开模板时直接点击「模板编辑」弹出新建云端模板对话框；创建进入后隐藏侧栏并展示顶栏面包屑，返回主页再点「模板编辑」直接恢复当前模板。
+test("未打开模板时直接点模板编辑弹出新建模板对话框", async () => {
   render(<HomePage />);
-  await screen.findByRole("region", { name: "全部模板" });
-  fireEvent.click(screen.getByRole("button", { name: "模板编辑" }));
+  const nav = () => screen.queryByRole("navigation", { name: "主导航" });
+  const bar = screen.getByRole("banner", { name: "窗口标题栏" });
+  const breadcrumb = () => within(bar).getByRole("navigation", { name: "当前位置" });
+  fireEvent.click(within(nav()!).getByRole("button", { name: "模板编辑" }));
+  const dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByText("新建云端模板")).toBeTruthy();
+  fireEvent.change(within(dialog).getByLabelText("模板名称"), { target: { value: "侧栏新建模板" } });
+  fireEvent.submit(within(dialog).getByRole("button", { name: "进入编辑" }).closest("form")!);
   const info = await screen.findByRole("region", { name: "模板信息" });
-  expect(within(info).getByLabelText("模板名称").textContent).toBe("未命名模板");
-  expect(within(info).getByRole("button", { name: "保存模板" })).toBeTruthy();
-  // 未修改空白草稿时切回主页并选择已有模板，不触发未保存弹窗。
-  fireEvent.click(screen.getByRole("button", { name: "返回主页" }));
-  fireEvent.click(screen.getByRole("button", { name: `选择模板：${template.name}` }));
-  await waitFor(() => expect(screen.getByLabelText("模板名称").textContent).toBe(template.name));
-  expect(screen.queryByRole("dialog", { name: "保存当前修改？" })).toBeNull();
+  expect(nav()).toBeNull();
+  expect(within(breadcrumb()).getByText("模板编辑").getAttribute("aria-current")).toBe("page");
+  expect(within(info).getByLabelText("模板名称").textContent).toBe("侧栏新建模板");
+  // 返回主页后再次点击「模板编辑」，直接回到已打开的模板，不再重复弹出新建框。
+  fireEvent.click(within(bar).getByRole("button", { name: "返回主页" }));
+  expect(within(nav()!).getByRole("button", { name: "主页", current: "page" })).toBeTruthy();
+  fireEvent.click(within(nav()!).getByRole("button", { name: "模板编辑" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByLabelText("模板名称").textContent).toBe("侧栏新建模板");
 });
 
 // 场景：主页填写信息后跳转，模板信息默认展示文本及铅笔入口，并明确新模板尚未保存。

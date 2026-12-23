@@ -14,10 +14,10 @@ import { releaseCoverTab, requestCoverTab } from "./coverCapture";
 import { needsInitialCover, type Template, type TemplateSummary } from "./model";
 import type { EditingState } from "./TemplateWorkspace";
 
-/** 只创建草稿，编辑器保存时才真正写入存储；`implicit` 表示从侧栏「模板编辑」直接进入的空白草稿，未改动前不触发未保存拦截。 */
+/** 只创建草稿，编辑器保存时才真正写入存储。 */
 export type TemplateSelection =
   | { templateId: string }
-  | { templateId: null; name: string; description: string; implicit?: boolean };
+  | { templateId: null; name: string; description: string };
 interface Props {
   onSelect: (selection: TemplateSelection) => void;
   onDelete?: (selection: TemplateSelection) => void;
@@ -210,16 +210,20 @@ export function TemplateCollection({ collection, onCreate, onSelect, onDelete, e
   </Tooltip.Provider>;
 }
 
-/** 新建入口、服务状态与模板网格共用同一次列表读取。 */
-export function TemplateHome({ onSelect, onDelete, onOpenRemotion, onOpenSettings = () => {}, editing, revision = 0, active = true }: Props & {
+/** 新建入口、服务状态与模板网格共用同一次列表读取；支持由外层侧栏受控打开新建对话框。 */
+export function TemplateHome({ onSelect, onDelete, onOpenRemotion, onOpenSettings = () => {}, editing, revision = 0, active = true, creating: controlledCreating, onCreatingChange }: Props & {
   onOpenRemotion: () => void;
   onOpenSettings?: () => void;
   editing?: EditingState | null;
   revision?: number;
   active?: boolean;
+  creating?: boolean;
+  onCreatingChange?: (open: boolean) => void;
 }) {
   const cloud = useTemplateCollection(revision, active);
-  const [creating, setCreating] = useState(false);
+  const [localCreating, setLocalCreating] = useState(false);
+  const creating = controlledCreating ?? localCreating;
+  const setCreating = onCreatingChange ?? setLocalCreating;
   const [query, setQuery] = useState("");
   const state = sectionState(cloud);
   return <>

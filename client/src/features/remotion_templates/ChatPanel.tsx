@@ -21,6 +21,88 @@ import { LogoMark } from "@/components/studio/Logo";
 import { LoaderGooeyBlobs } from "@/components/ui/loaders-gooey-blobs";
 import { AnimatePresence, motion } from "motion/react";
 
+/** 匹配行内加粗、行内代码或 6 位十六进制色值，用于让 AI 回复里的关键信息一目了然。 */
+const INLINE_TOKEN = /(\*\*[^*\n]+\*\*|`[^`\n]+`|#[0-9A-Fa-f]{6}\b)/g;
+
+/** 渲染单行中的加粗、代码与色值小圆点；保留原始文本内容以兼容搜索与断言。 */
+function renderInline(line: string): ReactNode[] {
+  return line.split(INLINE_TOKEN).filter(Boolean).map((part, index) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return <strong key={index} className="font-semibold text-fg">{part.slice(2, -2)}</strong>;
+    }
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      return <code key={index} className="rounded-md bg-surface/90 px-1.5 py-0.5 font-mono text-[12px] text-fg ring-1 ring-line/70">{part.slice(1, -1)}</code>;
+    }
+    if (/^#[0-9A-Fa-f]{6}$/.test(part)) {
+      return (
+        <span key={index} className="mx-0.5 inline-flex items-center gap-1 rounded-full bg-surface/90 px-1.5 py-0.5 align-baseline font-mono text-[11.5px] leading-none text-fg ring-1 ring-line/70">
+          <span aria-hidden="true" className="inline-block size-2.5 shrink-0 rounded-full ring-1 ring-black/15 dark:ring-white/20" style={{ backgroundColor: part }} />
+          {part}
+        </span>
+      );
+    }
+    return <Fragment key={index}>{part}</Fragment>;
+  });
+}
+
+/** 将 AI 回复按段落与条目列表轻量结构化展示，不引入重型 Markdown 依赖。 */
+function AssistantText({ text }: { text: string }) {
+  const blocks: ({ kind: "paragraph"; lines: string[]; lead?: boolean } | { kind: "list"; items: string[] })[] = [];
+  let list: string[] | null = null;
+  let paragraph: string[] | null = null;
+  const flushParagraph = (lead = false) => {
+    if (paragraph?.length) blocks.push({ kind: "paragraph", lines: paragraph, lead });
+    paragraph = null;
+  };
+  const flushList = () => {
+    if (list?.length) blocks.push({ kind: "list", items: list });
+    list = null;
+  };
+  for (const raw of text.split(/\r?\n/)) {
+    const trimmed = raw.trim();
+    const bullet = trimmed.match(/^(?:[-•*]|\d+[.)、])\s+(.+)$/);
+    if (!trimmed) {
+      flushParagraph();
+      flushList();
+    } else if (bullet) {
+      if (paragraph?.length === 1 && /[:：]$/.test(paragraph[0])) flushParagraph(true);
+      else flushParagraph();
+      (list ??= []).push(bullet[1]);
+    } else {
+      flushList();
+      (paragraph ??= []).push(trimmed);
+    }
+  }
+  flushParagraph();
+  flushList();
+
+  return (
+    <div className="space-y-2.5 break-words text-[13.5px] leading-relaxed text-fg/90">
+      {blocks.map((block, index) =>
+        block.kind === "list" ? (
+          <ul key={index} className="space-y-1.5 pl-0.5">
+            {block.items.map((item, itemIndex) => (
+              <li key={itemIndex} className="flex items-start gap-2">
+                <span aria-hidden="true" className="mt-2 size-1.5 shrink-0 rounded-full bg-brand/70" />
+                <span className="min-w-0 flex-1">{renderInline(item)}</span>
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p key={index} className={cn("whitespace-pre-wrap", block.lead && "pt-0.5 text-xs font-semibold text-fg")}>
+            {block.lines.map((line, lineIndex) => (
+              <Fragment key={lineIndex}>
+                {lineIndex > 0 && <br />}
+                {renderInline(line)}
+              </Fragment>
+            ))}
+          </p>
+        ),
+      )}
+    </div>
+  );
+}
+
 /** 本地图片预览不上传到第三方，替换文件和清空会话时清理 object URL。 */
 function ReferenceImage({ file }: { file: File }) {
   const [url, setUrl] = useState("");
@@ -267,12 +349,39 @@ export function ChatPanel({
             >
               <div
                 className={cn(
-                  "max-w-[90%] space-y-2 rounded-2xl px-4 py-3 text-sm leading-6",
+                  "space-y-2.5 rounded-2xl text-sm leading-6",
                   message.role === "user"
-                    ? "rounded-br-md bg-brand-soft/65 text-brand-soft-fg"
-                    : "rounded-bl-md bg-transparent px-0",
+                    ? "max-w-[88%] rounded-br-md bg-brand-soft/65 px-4 py-3 text-brand-soft-fg"
+                    : "w-full rounded-tl-md border border-line/80 bg-raised/55 px-4 py-3.5 text-fg",
                 )}
               >
+                {message.role === "assistant" ? (
+                  <div className="flex items-center justify-between gap-2 border-b border-line/60 pb-2">
+                    <span className="inline-flex items-center gap-1.5 text-xs font-medium text-fg">
+                      <span className="flex size-5 items-center justify-center rounded-full bg-entry-spark-soft text-entry-spark" aria-hidden="true">
+                        <Icon name="stars" variant="duotone" className="size-3" />
+                      </span>
+                      AI 助手
+                    </span>
+                    {message.created_at && (
+                      <time
+                        dateTime={message.created_at}
+                        className="font-mono text-[10.5px] tabular-nums text-fg-subtle"
+                      >
+                        {new Date(message.created_at).toLocaleString("zh-CN")}
+                      </time>
+                    )}
+                  </div>
+                ) : (
+                  message.created_at && (
+                    <time
+                      dateTime={message.created_at}
+                      className="block font-mono text-[10px] tabular-nums text-brand-soft-fg/70"
+                    >
+                      {new Date(message.created_at).toLocaleString("zh-CN")}
+                    </time>
+                  )
+                )}
                 {!!(message.images?.length || message.image_asset_ids?.length) && (
                   <div className="flex flex-wrap gap-2">
                     {message.images?.map((file, index) => (
@@ -283,26 +392,32 @@ export function ChatPanel({
                     ))}
                   </div>
                 )}
-                {message.created_at && (
-                  <time
-                    dateTime={message.created_at}
-                    className="block font-mono text-[10px] text-fg-subtle"
-                  >
-                    {new Date(message.created_at).toLocaleString("zh-CN")}
-                  </time>
+                {message.role === "assistant" ? (
+                  <AssistantText text={message.text || "请参考这张图片制作字效。"} />
+                ) : (
+                  <p className="whitespace-pre-wrap break-words">
+                    {message.text || "请参考这张图片制作字效。"}
+                  </p>
                 )}
-                <p className="whitespace-pre-wrap break-words">
-                  {message.text || "请参考这张图片制作字效。"}
-                </p>
                 {/* 最新回复里的建议方向：点选即作为下一条指令发送，与输入框发送同样受任务锁约束。 */}
                 {message.role === "assistant" && !!message.suggestions?.length && index === messages.length - 1 && (
-                  <div className="flex flex-wrap gap-2" aria-label="可选的修改方向">
-                    {message.suggestions.map((suggestion) => (
-                      <Button key={suggestion} type="button" variant="outline" size="sm" className="h-auto whitespace-normal py-1 text-left text-xs"
-                        disabled={disabled} onClick={() => onSend(suggestion, [])}>
-                        {suggestion}
-                      </Button>
-                    ))}
+                  <div className="space-y-1.5 border-t border-line/60 pt-2.5">
+                    <p className="text-[11px] font-medium text-fg-subtle">继续微调</p>
+                    <div className="flex flex-wrap gap-1.5" aria-label="可选的修改方向">
+                      {message.suggestions.map((suggestion) => (
+                        <Button
+                          key={suggestion}
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-auto whitespace-normal rounded-full border-line bg-surface px-3 py-1 text-left text-xs font-normal text-fg-muted hover:border-brand/40 hover:bg-brand-soft/45 hover:text-brand-soft-fg"
+                          disabled={disabled}
+                          onClick={() => onSend(suggestion, [])}
+                        >
+                          {suggestion}
+                        </Button>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>

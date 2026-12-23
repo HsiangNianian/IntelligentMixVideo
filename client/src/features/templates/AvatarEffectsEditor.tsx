@@ -1,8 +1,10 @@
 /** 圆形蒙版入口与右侧设置；取景参数仅作用于预览，留量与羽化随模板保存。 */
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { defaultAvatarEffects, type AvatarEffects } from "./avatarEffects";
 import type { ScreenPoint } from "./splitScreen";
 import { RemoveObjectButton } from "./RemoveObjectButton";
@@ -23,8 +25,19 @@ function AvatarNumberInput({ label, value, min, max, step, onChange }: { label: 
 export function AvatarPreviewControls({ source, center, onSourceChange, onCenterChange }: {
   source: number; center?: ScreenPoint; onSourceChange: (source: number) => void; onCenterChange: (center: ScreenPoint) => void;
 }) {
+  const sourceId = useId();
   return <div className="space-y-3 text-xs">
-    <label className="block space-y-1">数字人预览来源<select aria-label="数字人预览来源" value={source} onChange={(event) => onSourceChange(Number(event.target.value))} className="h-8 w-full rounded-md border bg-background px-2">{[0, 1, 2].map((index) => <option key={index} value={index}>视频 {index + 1}</option>)}</select></label>
+    <div className="space-y-1.5">
+      <Label htmlFor={sourceId} className="text-xs font-normal">数字人预览来源</Label>
+      <Select value={String(source)} onValueChange={(value) => onSourceChange(Number(value))}>
+        <SelectTrigger id={sourceId} size="sm" aria-label="数字人预览来源" className="w-full text-xs">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {[0, 1, 2].map((index) => <SelectItem key={index} value={String(index)}>视频 {index + 1}</SelectItem>)}
+        </SelectContent>
+      </Select>
+    </div>
     {center && <>
       <div className="grid grid-cols-2 gap-2">{(["x", "y"] as const).map((axis) => <label key={axis} className="space-y-1">预览取景 {axis.toUpperCase()}（%）<Input aria-label={`预览取景 ${axis.toUpperCase()}（%）`} type="number" min={0} max={100} step={1} value={center[axis]} onKeyDown={(event) => { if (event.key === "Enter") event.preventDefault(); }} onChange={(event) => { const value = event.target.valueAsNumber; if (Number.isFinite(value)) onCenterChange({ ...center, [axis]: Math.max(0, Math.min(100, value)) }); }} /></label>)}</div>
       <p className="leading-relaxed text-muted-foreground">当前位置仅用于预览，成片会自动定位人脸。</p>

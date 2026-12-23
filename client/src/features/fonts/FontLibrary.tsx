@@ -3,6 +3,7 @@ import { useRef, useState } from "react";
 import { Upload } from "lucide-react";
 import { Icon } from "@/components/studio/icons";
 import { Button } from "@/components/ui/button";
+import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Empty, EmptyDescription, EmptyHeader, EmptyTitle } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -25,6 +26,7 @@ export function FontLibrary({ previewer, loader }: { previewer?: Previewer; load
   const [selected, setSelected] = useState<string | null>(null);
   // 家族内的字形与详情共用右栏；列表、右栏各自滚动，页签切换卸载旧字形。
   const [page, setPage] = useState<FontFaceInfo["slot"] | "details">("regular");
+  const [noticeOpen, setNoticeOpen] = useState(false);
   const input = useRef<HTMLInputElement>(null);
   const needle = query.trim().toLowerCase();
   const shown = (fonts ?? []).filter((font) => !needle || `${font.label} ${font.family} ${font.style}`.toLowerCase().includes(needle));
@@ -102,10 +104,38 @@ export function FontLibrary({ previewer, loader }: { previewer?: Previewer; load
           </Tabs>}
         </div>
       </div>
-      <details className="mt-4 max-h-24 shrink-0 overflow-y-auto rounded-2xl bg-raised/60 px-4 py-2.5 text-xs leading-6 text-muted-foreground">
-        <summary className="cursor-pointer font-medium">上传说明：字体共享给所有人，上传后不能删除，请确认使用权限。</summary>
-        <p className="mt-1.5">支持 .ttf 与 .otf，同一个文件只能上传一次。同一家族的常规、粗体、斜体、粗斜体归入同一字体，其他字重单独展示，同一字形的其他版本另列。</p>
-      </details>
+      <button
+        type="button"
+        onClick={() => setNoticeOpen(true)}
+        className="mt-4 flex shrink-0 items-center justify-between gap-3 rounded-2xl bg-surface px-4 py-2.5 text-left text-xs text-fg-muted shadow-xs transition-colors hover:bg-hover/60 hover:text-fg"
+      >
+        <span className="flex min-w-0 items-center gap-2">
+          <Icon name="info-circle" className="size-4 shrink-0 text-fg-subtle" />
+          <span className="truncate font-medium">上传说明：字体共享给所有人，上传后不能删除，请确认使用权限。</span>
+        </span>
+        <span className="shrink-0 text-[11px] font-medium text-brand">查看详情</span>
+      </button>
+      <Dialog open={noticeOpen} onOpenChange={setNoticeOpen}>
+        <DialogContent className="rounded-[24px] border-line-strong bg-surface p-0 shadow-pop sm:max-w-md">
+          <DialogHeader className="flex-row items-center gap-3 border-b border-line px-6 py-4 pr-12 text-left">
+            <span className="flex size-9 shrink-0 items-center justify-center rounded-2xl bg-brand-soft text-brand" aria-hidden="true">
+              <Icon name="info-circle" variant="duotone" className="size-4" />
+            </span>
+            <div className="min-w-0 space-y-0.5">
+              <DialogTitle className="text-base">字体上传说明</DialogTitle>
+              <DialogDescription className="text-xs">上传前请确认字体授权与使用范围</DialogDescription>
+            </div>
+          </DialogHeader>
+          <ul className="space-y-3 px-6 py-5 text-xs leading-relaxed text-fg-muted">
+            <li><span className="font-medium text-fg">共享与不可删除：</span>字体共享给所有人，上传后不能删除，请确认使用权限。</li>
+            <li><span className="font-medium text-fg">格式与去重：</span>支持 .ttf 与 .otf，同一个文件只能上传一次。</li>
+            <li><span className="font-medium text-fg">家族与字形归类：</span>同一家族的常规、粗体、斜体、粗斜体归入同一字体，其他字重单独展示，同一字形的其他版本另列。</li>
+          </ul>
+          <DialogFooter className="border-t border-line px-6 py-3.5">
+            <Button type="button" size="sm" className="rounded-full px-5" onClick={() => setNoticeOpen(false)}>知道了</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </section>
   );
 }

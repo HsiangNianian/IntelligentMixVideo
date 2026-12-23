@@ -42,11 +42,11 @@ export function TransitionInspector({ draft, catalog, sprites, onChoose, onRemov
     <div className="space-y-2">
       <Label className="text-xs text-muted-foreground">转场选择方式</Label>
       <ToggleGroup type="single" spacing={1} value={draft.transition_mode ?? "sequence"} aria-label="转场选择方式"
-        className="grid w-full grid-cols-2 gap-1 rounded-lg border border-border/60 bg-muted/60 p-1"
+        className="grid w-full grid-cols-2 gap-1 rounded-full bg-raised p-1"
         onValueChange={(value) => { if (value === "sequence" || value === "random") onMode(value); }}>
         {([["sequence", "顺序选择", ListOrdered], ["random", "随机选择", Shuffle]] as const).map(([value, label, Icon]) => (
           <ToggleGroupItem key={value} value={value}
-            className="h-8 gap-1.5 rounded-md px-2 text-xs text-muted-foreground transition-[color,background-color,box-shadow] hover:bg-background/50 hover:text-foreground data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:shadow-sm">
+            className="h-7 w-full gap-1.5 rounded-full border-0 bg-transparent px-2 text-xs font-medium text-fg-muted shadow-none transition-colors hover:bg-hover/60 hover:text-fg data-[state=on]:bg-brand-soft data-[state=on]:text-brand-soft-fg">
             <Icon className="size-3.5" aria-hidden="true" />{label}
           </ToggleGroupItem>
         ))}
