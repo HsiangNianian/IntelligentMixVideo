@@ -3,6 +3,67 @@
 本项目的版本变更由发布工作流根据 Conventional Commits 自动生成。
 推送正式版本 tag 后，成功发布的版本记录会自动写入此文件。
 
+## [v0.9.28] - 2026-12-23
+### BREAKING CHANGES
+- due to [`6135e05`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/6135e05489a763ab1a79ecba994b31d800949579) - skip asset matching for empty materials *(PR [#370](https://github.com/HsiangNianian/IntelligentMixVideo/pull/370) by [@YUZHEthefool](https://github.com/YUZHEthefool))*:
+
+  Standard requests with materials: [] now keep the avatar throughout. Supply at least one candidate to enable asset matching.  
+  * fix(composition): omit empty materials from avatar job snapshots  
+  Keep the original JSON for request ID comparisons while letting older workers recognize avatar-only jobs by the missing materials field. Cover queued snapshots, idempotent retries, conflicting inputs and recovery of previously saved empty lists.
+
+- due to [`d73e978`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/d73e97812bd1c37657a4affe2873bf387cfab813) - promote dev to main for v0.9.28 *(PR [#375](https://github.com/HsiangNianian/IntelligentMixVideo/pull/375) by [@YUZHEthefool](https://github.com/YUZHEthefool))*:
+
+  Standard composition requests with materials: [] now use the avatar throughout. Supply at least one candidate to enable material matching.
+
+
+### New Features
+- [`19c3962`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/19c39625cf6170efc6326d77879c577bd140f247) - **server**: add SHA-256 deduplicated client overlay upload endpoint *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`6c40927`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/6c4092787461da1c0e6bb9cd43d9aa8c598fec17) - **client**: add storyboard shot sorting, dynamic cue subtitles, and batch IMS submission *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`af903e9`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/af903e92a48b557b5da1c4c2b865c7ca9c9dccb9) - **server**: add SHA-256 material pre-check and deduplicated ZOS upload endpoints *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`063450a`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/063450a98eac8c5ab3870f83c24828da8a21938d) - **client**: add local material SHA-256 pre-check and deduplicated ZOS uploader *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`fbffc5b`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/fbffc5bfa28532a69c6aae42842ca7b559758a86) - **server**: add Qwen TTS storyboard narration synthesis with ZOS pre-check dedup *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`de47e93`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/de47e93da89222c9c146caca79e39d536f895c78) - **client**: add Qwen TTS voice synthesis and auto-fill audioUrl in overlay workspace *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`b31445f`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/b31445f3a5d9d331889310fb03b2f6f02b353b6a) - **client,server**: unify studio Material 3 UX, redesign template asset browser, and optimize AI sprite cover loading *(PR [#374](https://github.com/HsiangNianian/IntelligentMixVideo/pull/374) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+
+### Bug Fixes
+- [`6135e05`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/6135e05489a763ab1a79ecba994b31d800949579) - **composition**: skip asset matching for empty materials *(PR [#370](https://github.com/HsiangNianian/IntelligentMixVideo/pull/370) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`4c60b9b`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/4c60b9beec76e331e3c28177753301992d0f5754) - **client**: show client overlay nav item only in IMV_DEBUG=true mode *(PR [#371](https://github.com/HsiangNianian/IntelligentMixVideo/pull/371) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`84d2698`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/84d2698f3ba2270e6d5ce0fab414417bd60a46e2) - **server**: treat S3/ZOS 403 on head_object as cache miss when ListBucket is unavailable *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`5901d3e`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/5901d3e7dedefcd3bd5d7598757f77709f2da60b) - **composition**: preserve storyboard cuts and retry overlay jobs safely *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`f08882a`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/f08882ac849a7a1e2c7cb614b7ad37a0fed913a8) - **remotion**: guide reference review and reuse identical saved renders *(PR [#373](https://github.com/HsiangNianian/IntelligentMixVideo/pull/373) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`196f563`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/196f56355e3f14b661d662170521fb7fc460b7a0) - **remotion**: isolate text tiers and stop repeated validation failures *(PR [#372](https://github.com/HsiangNianian/IntelligentMixVideo/pull/372) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`42915c9`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/42915c9da157f230c975842a33883278ae4778c6) - **composition**: address PR [#367](https://github.com/HsiangNianian/IntelligentMixVideo/pull/367) audit findings across planner, batch ledger, timed status prefix, and multipart limits *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`da21b8e`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/da21b8e8fd2375c70448e8b0302e5ef75926f1ef) - **client**: harden overlay batch ledger with desktop CAS, crash retry, rejection status, and safe storage init *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`a64876b`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/a64876b70b709142e2e3fac68daf1b1d0f68e9ce) - **client**: add non-desktop fallback for preview_snapshot on Android *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`5344113`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/5344113fbed6cf1929e69dabf0fef58d01b890aa) - **composition**: keep material uploads consistent with files and edits *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`d7b290c`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/d7b290c01ad633214b3f3097e71dfc04e48f150f) - **composition**: validate material format vs extension and guard single-material upload state *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`79b64d8`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/79b64d8ff1d09a5fc297e904aca1a7aba61acdac) - **composition**: harden Qwen TTS ZOS precheck, HTTPS validation, digest locking, and UI submit guard *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`25efe35`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/25efe3594dbb143e5c698bad8f4b9c34863edb88) - **composition**: tighten ZOS 408/429 precheck, strict TTS durationSeconds bounds, and lowercase https ZOS_WEB_URL *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+
+### Tests
+- [`9a772a8`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/9a772a831c6523e0afbd0dd1c0b4cd5e44c3ca06) - **server**: register /api/v1/video-compositions/overlays in OpenAPI route test *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`1b248b9`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/1b248b938418009be2ad1c5f74ed7dd10447dc02) - **server**: register material check and upload routes in OpenAPI route test *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`4a6c0f8`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/4a6c0f8c48d0c690809db0801372c11a9ec870be) - **server**: mock shutil.which in Qwen TTS validation test for CI runners without ffmpeg *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+
+### Documentation Changes
+- [`40d0f45`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/40d0f45e836dfbc5b4c844f98fee3666a74a1c9c) - update CHANGELOG.md for v0.9.27 [skip ci] *(commit by [@github-actions[bot]](https://github.com/apps/github-actions))*
+
+### Chores
+- [`ef4fe3d`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/ef4fe3d979911970cd2db4eae89c4038715b6671) - **release**: sync main into dev before v0.9.28 *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`fd16702`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/fd16702e8f0327d671222f5688bd60d8dd4876ee) - **release**: prepare v0.9.28 *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`d73e978`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/d73e97812bd1c37657a4affe2873bf387cfab813) - **release**: promote dev to main for v0.9.28 *(PR [#375](https://github.com/HsiangNianian/IntelligentMixVideo/pull/375) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+
+### Other Changes
+- [`c9c192c`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/c9c192c333f1fa482dd7ffd63424d81a64cd80ff) - Merge pull request [#367](https://github.com/HsiangNianian/IntelligentMixVideo/pull/367) from YUZHEthefool/orchestrator/mediacrawler-mobile/storyboard-client-overlay
+
+feat(composition): add client storyboard shot sorting, dynamic cue subtitles, and SHA-256 deduplicated overlay upload *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`c973378`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/c9733784d2788145b9665183d0996491ca8ce121) - Merge pull request [#368](https://github.com/HsiangNianian/IntelligentMixVideo/pull/368) from YUZHEthefool/orchestrator/mediacrawler-mobile/material-dedup-upload
+
+feat(composition): add SHA-256 local shot material pre-check, ZOS upload, and Android preview_snapshot fallback *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`9419393`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/94193935267f66dc1627813f664a63062fac3842) - Merge pull request [#369](https://github.com/HsiangNianian/IntelligentMixVideo/pull/369) from YUZHEthefool/orchestrator/mediacrawler-mobile/qwen-tts-audio
+
+feat(composition): add Qwen TTS storyboard narration synthesis with ZOS pre-check dedup and auto-fill audioUrl *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+
 ## [v0.9.27] - 2026-12-22
 ### New Features
 - [`45f3b39`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/45f3b39934bd0e0bb1a1ace0cc2efbb758929177) - **templates**: add timed AI text bubbles with fixed copy *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
@@ -2154,3 +2215,5 @@ feat(client): 在模板工作区页头添加时钟 *(commit by [@HsiangNianian](
 [v0.9.26]: https://github.com/HsiangNianian/IntelligentMixVideo/compare/v0.9.25...v0.9.26
 
 [v0.9.27]: https://github.com/HsiangNianian/IntelligentMixVideo/compare/v0.9.26...v0.9.27
+
+[v0.9.28]: https://github.com/HsiangNianian/IntelligentMixVideo/compare/v0.9.27...v0.9.28
