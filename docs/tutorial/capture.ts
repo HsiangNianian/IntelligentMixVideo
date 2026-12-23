@@ -205,6 +205,7 @@ export async function captureTutorial(destination: string) {
       if (record) return route.fulfill({ json: await jsonTemplateResponse(record, "get").json() });
       if (path === "/api/sprites") return route.fulfill({ body: Buffer.from(sprites), contentType: "application/x-protobuf" });
       if (path === "/api/sprites/stream") return route.fulfill({ body: ": connected\n\n", contentType: "text/event-stream" });
+      if (/^\/api\/sprites\/demo-\d+\/cover$/.test(path)) return route.fulfill({ status: 404, json: { detail: "Demo cover uses preview fallback" } });
       if (/^\/api\/sprites\/demo-\d+\/preview$/.test(path)) return route.fulfill({ body: emptyPreview, contentType: "text/html" });
       if (path === "/api/templates/capabilities") return route.fulfill({ json: { models_configured: true } });
       if (path === "/api/templates/fonts") return route.fulfill({ json: [font.card] });
@@ -230,9 +231,9 @@ export async function captureTutorial(destination: string) {
     // Match the four numbered descriptions: navigation, both creation cards, templates, and preferences.
     await shot("home.png",
       mark(page.getByRole("navigation", { name: "主导航", exact: true }).getByRole("list"), { side: "top", align: .85, shift: 12, gap: 40, size: 52 }),
-      mark(button("新建云端模板").locator(".."), { side: "top", align: .6, shift: 70, gap: 54, size: 56 }),
+      mark(button("新建云端模板").locator(".."), { side: "bottom", align: .6, shift: 40, gap: 36, size: 56 }),
       mark([page.getByRole("heading", { name: "我的模板", exact: true }), ...templates.map(item => button(`选择模板：${item.name}`))], { side: "right", align: .16, shift: -24, size: 56 }),
-      mark(button("设置"), { side: "left", shift: 12, size: 44, padding: 2 }));
+      mark(button("设置"), { side: "left", shift: 0, gap: 28, size: 44, padding: 2 }));
     await button("设置").click();
     await shot("settings.png", mark(page.getByLabel("后端服务地址", { exact: true }), { side: "left" }), mark(button("保存"), { side: "right" }));
     await page.keyboard.press("Escape");
