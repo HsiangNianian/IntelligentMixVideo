@@ -259,19 +259,19 @@ export function PlaygroundWorkspace({ active = true }: { active?: boolean }) {
   const canSubmit = !!key && (!!saved.pendingSubmission || (!!selected && !selected.validation_error && !templateError)) && !submitting && !running;
   const settings = (
     <ResizablePanel defaultSize="29%" minSize={300} className="min-w-0 max-lg:pb-[10px]">
-      <aside aria-label="合成设置" className="flex flex-col overflow-hidden rounded-[18px] bg-surface shadow-xs lg:h-full">
-        <header className="flex items-start gap-3 px-5 pb-4 pt-5">
+      <aside aria-label="合成设置" className="flex flex-col overflow-y-auto rounded-[18px] bg-surface shadow-xs lg:h-full">
+        <header className="flex items-start gap-3 px-5 pb-4 pt-5 [@media(max-height:680px)]:py-2">
           <span className="flex size-10 shrink-0 items-center justify-center rounded-2xl bg-brand-soft text-brand" aria-hidden="true">
             <Icon name="layers-minimalistic" variant="duotone" className="size-5" />
           </span>
           <div className="min-w-0">
-            <p className="flex items-center gap-1.5 text-[11px] text-fg-subtle">视频合成</p>
+            <p className="flex items-center gap-1.5 text-[11px] text-fg-subtle [@media(max-height:680px)]:hidden">视频合成</p>
             <h1 className="mt-0.5 text-xl font-semibold tracking-tight">操练场</h1>
             <p className="mt-0.5 text-xs text-fg-muted">同一份内容，换个模板看看效果。</p>
           </div>
         </header>
 
-        <fieldset className="px-5 pb-5">
+        <fieldset className="px-5 pb-5 [@media(max-height:680px)]:pb-2">
           <legend className="mb-2 text-xs font-medium text-fg-muted">内容样本</legend>
           <div className="grid grid-cols-3 gap-1.5">
             {(Object.keys(samples) as CompositionMode[]).map((mode) => <button key={mode} type="button" aria-pressed={saved.mode === mode} disabled={pickDisabled}
@@ -287,7 +287,7 @@ export function PlaygroundWorkspace({ active = true }: { active?: boolean }) {
         <TemplatePicker templates={templates} loading={loading} error={templateError} value={saved.styleId} disabled={pickDisabled}
           onRefresh={() => setReload((value) => value + 1)} onChange={(styleId) => { void persist({ ...current.current, styleId }); }} />
 
-        <footer className="space-y-3 border-t border-line p-4">
+        <footer className="space-y-3 border-t border-line p-4 [@media(max-height:680px)]:space-y-2 [@media(max-height:680px)]:p-2">
           {selected && <div className="flex items-center gap-2.5 rounded-2xl bg-raised/75 p-2.5">
             <span className="w-8 shrink-0 overflow-hidden rounded-lg ring-1 ring-line"><TemplateCover template={selected} compact /></span>
             <span className="min-w-0 flex-1">
@@ -355,7 +355,8 @@ function TemplatePicker({ templates, loading, error, value, disabled, onRefresh,
   const keyword = query.trim().toLowerCase();
   const shown = keyword ? templates.filter((template) => `${template.name} ${template.template_id}`.toLowerCase().includes(keyword)) : templates;
   const stale = !loading && !error && !!value && !templates.some((template) => template.template_id === value);
-  return <section aria-label="模板" className="flex min-h-[280px] flex-1 flex-col border-t border-line lg:min-h-0">
+  // 并排布局为标题、搜索框和至少一行模板留出高度，更矮的窗口可滚动整个设置栏。
+  return <section aria-label="模板" className="flex min-h-[280px] flex-1 flex-col border-t border-line lg:min-h-[184px]">
     <div className="flex items-center gap-2 px-5 pb-2 pt-4">
       <h2 className="text-[12px] font-medium text-fg-muted">模板</h2>
       {!loading && !error && <span className="rounded-full bg-raised px-1.5 font-mono text-[10.5px] leading-[18px] text-fg-muted">{templates.length}</span>}
