@@ -1,7 +1,7 @@
 /** 端侧透明叠加配置与提交行为测试：验证 3 Mbps VP9 默认码率、arraybuffer 内存输出及 overlayUrl 合成契约；执行 bun run test client-overlay.test.tsx。 */
 import { expect, spyOn, test } from "bun:test";
 import * as webRenderer from "@remotion/web-renderer";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import {
   BITRATE_PRESETS,
   DEFAULT_OVERLAY_BITRATE,
@@ -978,4 +978,152 @@ test("多标签页轮询按 requestId 合并保存不覆盖他页批次，且解
     expect(stored.find((row) => row.requestId === jobA.requestId)?.status).toBe("succeeded");
     expect(stored.find((row) => row.requestId === jobB.requestId)?.status).toBe("queued");
   });
+});
+
+// 场景：重启恢复磁盘上遗留的 submitting 行后，显式重试沿用原 requestId；若已被其他标签页清除则跳过且不新造 UUID；迟到轮询也不复活已清理行。
+test("崩溃恢复的 submitting 行可按原 requestId 显式重试，且不复活或重复提交已清理记录", async () => {
+  const storageKey = "imv.client_overlay.batch.v1:http://api.test:8000";
+  const crashedJob = {
+    label: "方案 #1",
+    payload: { styleId: "tpl-1", overlayUrl: "https://oss.example.com/ov.webm", materials: [{ fileUrl: "https://oss.example.com/a.mp4", type: "video" }] },
+    requestId: "33333333-3333-4333-8333-333333333333",
+    taskId: null,
+    status: "submitting",
+    stage: "submitting",
+    videoUrl: null,
+    error: null,
+  };
+  const activeJob = {
+    label: "方案 #2",
+    payload: { styleId: "tpl-1", overlayUrl: "https://oss.example.com/ov.webm", materials: [{ fileUrl: "https://oss.example.com/b.mp4", type: "video" }] },
+    requestId: "44444444-4444-4444-8444-444444444444",
+    taskId: "task-late",
+    status: "queued",
+    stage: "queued",
+    videoUrl: null,
+    error: null,
+  };
+  window.localStorage.setItem(storageKey, JSON.stringify([crashedJob, activeJob]));
+
+  const postedRequestIds: string[] = [];
+  let releaseLatePoll!: (res: Response) => void;
+  const latePollPromise = new Promise<Response>((resolve) => {
+    releaseLatePoll = resolve;
+  });
+
+  fetchMock.mockImplementation((async (url, init) => {
+    const href = String(url);
+    if (href.endsWith("/template")) return jsonListResponse([savedTemplate()]);
+    if (href.endsWith("/api/v1/video-compositions") && init?.method === "POST") {
+      const body = JSON.parse(String(init.body ?? "{}")) as { requestId: string };
+      postedRequestIds.push(body.requestId);
+      return Response.json({ data: "task-replayed-1" });
+    }
+    if (href.endsWith("/api/v1/video-compositions/task-late")) {
+      return latePollPromise;
+    }
+    return Response.json({});
+  }) as typeof fetch);
+
+  render(<ClientOverlayWorkspace />);
+  fireEvent.click(screen.getByRole("button", { name: "开启分镜排序模式" }));
+  await screen.findByText(/方案 #1/);
+
+  // 1) 发起对 activeJob 的轮询，在响应返回前模拟另一标签页已将其从 localStorage 清除。
+  fireEvent.click(screen.getByRole("button", { name: "刷新全部进度" }));
+  window.localStorage.setItem(storageKey, JSON.stringify([crashedJob]));
+  await act(async () => {
+    releaseLatePoll(
+      Response.json({
+        taskId: "task-late",
+        status: "succeeded",
+        stage: "completed",
+        result: { videoUrl: "https://oss.example.com/late.mp4" },
+      }),
+    );
+  });
+  await waitFor(() => {
+    const stored = JSON.parse(window.localStorage.getItem(storageKey) ?? "[]") as { requestId: string }[];
+    expect(stored.map((r) => r.requestId)).toEqual([crashedJob.requestId]);
+  });
+
+  // 2) 崩溃遗留的 submitting 行仍可点击“按原请求重试未确认的方案”，并原样复用 crashedJob.requestId。
+  fireEvent.click(screen.getByRole("button", { name: "按原请求重试未确认的方案" }));
+  await waitFor(() => expect(postedRequestIds).toEqual([crashedJob.requestId]));
+  await waitFor(() => {
+    const stored = JSON.parse(window.localStorage.getItem(storageKey) ?? "[]") as { requestId: string; taskId: string | null }[];
+    expect(stored[0]?.taskId).toBe("task-replayed-1");
+  });
+
+  // 3) 若磁盘上某未确认行已被其他标签页清除，旧页显式重试必须跳过而不新造 UUID。
+  const staleUnconfirmed = { ...crashedJob, requestId: "55555555-5555-4555-8555-555555555555", taskId: null, status: "error", stage: "待确认" };
+  window.localStorage.setItem(storageKey, JSON.stringify([staleUnconfirmed]));
+  cleanup();
+  render(<ClientOverlayWorkspace />);
+  fireEvent.click(screen.getByRole("button", { name: "开启分镜排序模式" }));
+  await screen.findByRole("button", { name: "按原请求重试未确认的方案" });
+  window.localStorage.setItem(storageKey, JSON.stringify([]));
+  fireEvent.click(screen.getByRole("button", { name: "按原请求重试未确认的方案" }));
+  await screen.findByText(/未确认记录已由其他标签页更新或清除/);
+  expect(postedRequestIds).toEqual([crashedJob.requestId]);
+});
+
+// 场景：422 等确定性校验拒绝记为可清理的 failed/已拒绝（重载后不退回待确认、不参与未确认重试），且浏览器禁用 localStorage 不崩溃工作区。
+test("422 确定性拒绝可清理且重载保持状态，禁用 localStorage 时工作区正常渲染", async () => {
+  const storageKey = "imv.client_overlay.batch.v1:http://api.test:8000";
+  const pendingRow = {
+    label: "方案 #1",
+    payload: { styleId: "tpl-1", overlayUrl: "https://oss.example.com/ov.webm", materials: [{ fileUrl: "https://oss.example.com/a.mp4#preview", type: "video" }] },
+    requestId: "66666666-6666-4666-8666-666666666666",
+    taskId: null,
+    status: "error",
+    stage: "待确认",
+    videoUrl: null,
+    error: null,
+  };
+  window.localStorage.setItem(storageKey, JSON.stringify([pendingRow]));
+
+  fetchMock.mockImplementation((async (url, init) => {
+    const href = String(url);
+    if (href.endsWith("/template")) return jsonListResponse([savedTemplate()]);
+    if (href.endsWith("/api/v1/video-compositions") && init?.method === "POST") {
+      return Response.json({ detail: "素材地址不能包含片段标识" }, { status: 422 });
+    }
+    return Response.json({});
+  }) as typeof fetch);
+
+  render(<ClientOverlayWorkspace />);
+  fireEvent.click(screen.getByRole("button", { name: "开启分镜排序模式" }));
+  fireEvent.click(await screen.findByRole("button", { name: "按原请求重试未确认的方案" }));
+
+  // 422 后状态变为 failed / 已拒绝，不再出现重试按钮，但出现“清除已结束的任务”按钮。
+  await screen.findByText(/failed \/ 已拒绝/);
+  expect(screen.queryByRole("button", { name: "按原请求重试未确认的方案" })).toBeNull();
+  expect(screen.getByRole("button", { name: "清除已结束的任务" })).toBeTruthy();
+
+  // 重新挂载（模拟页面刷新）：依然保持 failed / 已拒绝，不退回待确认，并可被一键清除。
+  cleanup();
+  render(<ClientOverlayWorkspace />);
+  fireEvent.click(screen.getByRole("button", { name: "开启分镜排序模式" }));
+  await screen.findByText(/failed \/ 已拒绝/);
+  expect(screen.queryByRole("button", { name: "按原请求重试未确认的方案" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "清除已结束的任务" }));
+  await waitFor(() => expect(JSON.parse(window.localStorage.getItem(storageKey) ?? "[]")).toEqual([]));
+
+  // 模拟浏览器禁止访问 localStorage：工作区正常挂载不抛错，并展示存储权限提示。
+  cleanup();
+  const originalStorage = Object.getOwnPropertyDescriptor(window, "localStorage");
+  Object.defineProperty(window, "localStorage", {
+    configurable: true,
+    get() {
+      throw new DOMException("SecurityError");
+    },
+  });
+  try {
+    render(<ClientOverlayWorkspace />);
+    await screen.findByText("端侧透明叠加与云端协同合成");
+    await screen.findByText(/无法读取本地批量任务记录/);
+  } finally {
+    if (originalStorage) Object.defineProperty(window, "localStorage", originalStorage);
+  }
 });
