@@ -168,7 +168,7 @@ def test_qwen_tts_validation_ssrf_and_missing_credentials(monkeypatch):
     )
     assert client.post("/api/v1/video-compositions/tts", json={"shots": [{"text": "测试", "durationSeconds": 1.0}]}).status_code == 503
 
-    # 非 HTTPS ZOS_WEB_URL 必须在调用百炼付费接口前直接返回 503。
+    # 非 HTTPS 或大写方案的 ZOS_WEB_URL 必须在调用百炼付费接口前直接返回 503（与 CompositionRequest 小写 https:// 校验一致）。
     paid_called = False
 
     def fail_if_paid(*args, **kwargs):
@@ -177,13 +177,23 @@ def test_qwen_tts_validation_ssrf_and_missing_credentials(monkeypatch):
         raise AssertionError("不应触发付费合成")
 
     monkeypatch.setattr(qwen_tts, "_render_wav_bytes", fail_if_paid)
-    monkeypatch.setattr(qwen_tts, "ZosSettings", lambda: SimpleNamespace(zos_web_url="http://oss.example.com"))
-    http_zos_resp = client.post("/api/v1/video-compositions/tts", json={"shots": [{"text": "测试", "durationSeconds": 1.0}]})
-    assert http_zos_resp.status_code == 503
-    assert paid_called is False
+    for bad_web_url in ("http://oss.example.com", "HTTPS://oss.example.com"):
+        monkeypatch.setattr(qwen_tts, "ZosSettings", lambda u=bad_web_url: SimpleNamespace(zos_web_url=u))
+        http_zos_resp = client.post("/api/v1/video-compositions/tts", json={"shots": [{"text": "测试", "durationSeconds": 1.0}]})
+        assert http_zos_resp.status_code == 503
+        assert paid_called is False
 
-    # ZOS 预检发生超时或 5xx 时必须返回 503，绝不降级走付费合成。
+    # 非法 durationSeconds（布尔值 true、超大有限数 1e308、超上限 601）在字段校验阶段即返回 422，不触发 500 或付费合成。
     monkeypatch.setattr(qwen_tts, "ZosSettings", lambda: SimpleNamespace(zos_web_url="https://oss.example.com"))
+    for bad_duration in (True, 1e308, 600.1, "1.0"):
+        bad_dur_resp = client.post(
+            "/api/v1/video-compositions/tts",
+            json={"shots": [{"text": "测试", "durationSeconds": bad_duration}]},
+        )
+        assert bad_dur_resp.status_code == 422
+        assert paid_called is False
+
+    # ZOS 预检发生超时、5xx 或匿名读取返回 408/429 限流时必须返回 503，绝不降级走付费合成。
     monkeypatch.setattr(
         zos,
         "check_public_object",
@@ -192,6 +202,32 @@ def test_qwen_tts_validation_ssrf_and_missing_credentials(monkeypatch):
     outage_resp = client.post("/api/v1/video-compositions/tts", json={"shots": [{"text": "测试", "durationSeconds": 1.0}]})
     assert outage_resp.status_code == 503
     assert paid_called is False
+
+
+def test_zos_check_public_object_raises_on_408_and_429_in_strict_mode(monkeypatch):
+    """strict 模式下，HEAD 命中但匿名 Range GET 返回 408/429 必须显式抛错，供上层返回 503 避免重复付费。"""
+
+    class FakeStorage:
+        def head_object(self, **kwargs):
+            return {"ContentLength": 128}
+
+        def close(self):
+            return None
+
+    monkeypatch.setattr(zos, "storage_client", lambda settings, timeout: FakeStorage())
+    real_client = httpx.Client
+    settings = SimpleNamespace(zos_web_url="https://oss.example.com", zos_bucket="bucket")
+
+    for status in (408, 429, 503):
+        monkeypatch.setattr(
+            zos.httpx,
+            "Client",
+            lambda **kwargs: real_client(transport=httpx.MockTransport(lambda req: httpx.Response(status))),
+        )
+        with pytest.raises(RuntimeError, match=f"HTTP {status}"):
+            zos.check_public_object("imv/video_composition/tts/aa/test.wav", 128, settings, 5.0, raise_on_read_error=True)
+        # 非严格模式仍保持兼容返回 None。
+        assert zos.check_public_object("imv/video_composition/tts/aa/test.wav", 128, settings, 5.0) is None
 
 
 @pytest.mark.anyio

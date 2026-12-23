@@ -97,7 +97,7 @@ def check_public_object(
     *,
     raise_on_read_error: bool = False,
 ) -> str | None:
-    """检查 ZOS 对象是否已存在、字节数一致且可匿名读取；命中返回公开地址，缺失返回 None；可选在匿名探测传输/5xx 故障时显式抛错。"""
+    """检查 ZOS 对象是否已存在、字节数一致且可匿名读取；命中返回公开地址，缺失返回 None；可选在匿名探测传输/5xx/408/429 故障时显式抛错。"""
     url = f"{settings.zos_web_url.rstrip('/')}/{object_key}"
     storage = storage_client(settings, timeout)
     with closing(storage):
@@ -114,7 +114,7 @@ def check_public_object(
             with client.stream("GET", url, headers={"Range": "bytes=0-0"}) as response:
                 if response.status_code in (200, 206) and next(response.iter_bytes(chunk_size=1), b""):
                     return url
-                if raise_on_read_error and response.status_code >= 500:
+                if raise_on_read_error and (response.status_code >= 500 or response.status_code in {408, 429}):
                     raise RuntimeError(f"ZOS 公开读取探测返回 HTTP {response.status_code}")
         except httpx.HTTPError:
             if raise_on_read_error:

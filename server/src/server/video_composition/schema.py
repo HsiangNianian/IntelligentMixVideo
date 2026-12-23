@@ -226,7 +226,7 @@ class TtsShotItem(APIModel):
 
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid", str_strip_whitespace=True)
     text: str = Field(default="", max_length=600)
-    duration_seconds: PositiveSeconds
+    duration_seconds: float = Field(strict=True, ge=0.1, le=600, allow_inf_nan=False)
 
     @field_validator("text")
     @classmethod

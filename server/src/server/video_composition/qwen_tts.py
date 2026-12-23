@@ -222,8 +222,8 @@ async def synthesize_to_zos(
         raise HTTPException(503, "ZOS 存储配置不可用，无法发布千问配音") from None
 
     web_url = str(getattr(storage_settings, "zos_web_url", "") or "").strip()
-    if not web_url.lower().startswith("https://"):
-        raise HTTPException(503, "ZOS 公开地址（ZOS_WEB_URL）必须为 HTTPS，才能供云端合成作为配音地址使用")
+    if not web_url.startswith("https://"):
+        raise HTTPException(503, "ZOS 公开地址（ZOS_WEB_URL）必须以小写 https:// 开头，才能供云端合成作为配音地址使用")
 
     timeout = _resolve_timeout()
     total_ticks = sum(ticks for _, ticks in shots)
