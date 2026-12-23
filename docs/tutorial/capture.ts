@@ -187,8 +187,7 @@ export async function captureTutorial(destination: string) {
       template.cover = { source: "builtin", revision: "demo", publishedRevision: "demo", url };
       covers.set(url, await demoCover(page, `${appOrigin}/preview/sample-${index + 1}.mp4`));
     }
-    // The demo Sprite does not render, so the asset card falls back to its name.
-    const emptyPreview = '<!doctype html><script>parent.postMessage({type:"imv-preview-ready",channel:location.hash.slice(1)},"*");</script>';
+    // The demo Sprite does not render, so the asset card falls back to its name without mounting a srcdoc iframe.
     await page.route("**/*", async route => {
       const url = new URL(route.request().url());
       if (url.origin === appOrigin) return route.continue();
@@ -205,8 +204,7 @@ export async function captureTutorial(destination: string) {
       if (record) return route.fulfill({ json: await jsonTemplateResponse(record, "get").json() });
       if (path === "/api/sprites") return route.fulfill({ body: Buffer.from(sprites), contentType: "application/x-protobuf" });
       if (path === "/api/sprites/stream") return route.fulfill({ body: ": connected\n\n", contentType: "text/event-stream" });
-      if (/^\/api\/sprites\/demo-\d+\/cover$/.test(path)) return route.fulfill({ status: 404, json: { detail: "Demo cover uses preview fallback" } });
-      if (/^\/api\/sprites\/demo-\d+\/preview$/.test(path)) return route.fulfill({ body: emptyPreview, contentType: "text/html" });
+      if (/^\/api\/sprites\/demo-\d+\/(cover|preview)$/.test(path)) return route.fulfill({ status: 404, json: { detail: "Demo sprite falls back to name" } });
       if (path === "/api/templates/capabilities") return route.fulfill({ json: { models_configured: true } });
       if (path === "/api/templates/fonts") return route.fulfill({ json: [font.card] });
       if (path === "/api/templates/fonts/demo.woff2") return route.fulfill({ body: font.bytes, contentType: "font/woff2" });
