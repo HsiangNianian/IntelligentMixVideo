@@ -47,27 +47,31 @@ function renderInline(line: string): ReactNode[] {
 
 /** 将 AI 回复按段落与条目列表轻量结构化展示，不引入重型 Markdown 依赖。 */
 function AssistantText({ text }: { text: string }) {
-  const blocks: ({ kind: "paragraph"; lines: string[]; lead?: boolean } | { kind: "list"; items: string[] })[] = [];
-  let list: string[] | null = null;
+  type ListBlock = { kind: "ol" | "ul"; items: string[] };
+  const blocks: ({ kind: "paragraph"; lines: string[]; lead?: boolean } | ListBlock)[] = [];
+  let list: ListBlock | null = null;
   let paragraph: string[] | null = null;
   const flushParagraph = (lead = false) => {
     if (paragraph?.length) blocks.push({ kind: "paragraph", lines: paragraph, lead });
     paragraph = null;
   };
   const flushList = () => {
-    if (list?.length) blocks.push({ kind: "list", items: list });
+    if (list) blocks.push(list);
     list = null;
   };
   for (const raw of text.split(/\r?\n/)) {
     const trimmed = raw.trim();
-    const bullet = trimmed.match(/^(?:[-•*]|\d+[.)、])\s+(.+)$/);
+    const bullet = trimmed.match(/^(?:([-•*])\s+|\d+[.)]\s+|\d+、\s*)(.+)$/);
     if (!trimmed) {
       flushParagraph();
       flushList();
     } else if (bullet) {
       if (paragraph?.length === 1 && /[:：]$/.test(paragraph[0])) flushParagraph(true);
       else flushParagraph();
-      (list ??= []).push(bullet[1]);
+      // 编号可能不连续，也可能用于后续选择。保留原文，避免浏览器从 1 重新编号。
+      const kind = bullet[1] ? "ul" : "ol";
+      if (list && list.kind !== kind) flushList();
+      (list ??= { kind, items: [] }).items.push(kind === "ol" ? trimmed : bullet[2]);
     } else {
       flushList();
       (paragraph ??= []).push(trimmed);
@@ -79,15 +83,15 @@ function AssistantText({ text }: { text: string }) {
   return (
     <div className="space-y-2.5 break-words text-[13.5px] leading-relaxed text-fg/90">
       {blocks.map((block, index) =>
-        block.kind === "list" ? (
-          <ul key={index} className="space-y-1.5 pl-0.5">
+        block.kind !== "paragraph" ? (
+          <block.kind key={index} className="list-none space-y-1.5 pl-0.5">
             {block.items.map((item, itemIndex) => (
               <li key={itemIndex} className="flex items-start gap-2">
-                <span aria-hidden="true" className="mt-2 size-1.5 shrink-0 rounded-full bg-brand/70" />
+                {block.kind === "ul" && <span aria-hidden="true" className="mt-2 size-1.5 shrink-0 rounded-full bg-brand/70" />}
                 <span className="min-w-0 flex-1">{renderInline(item)}</span>
               </li>
             ))}
-          </ul>
+          </block.kind>
         ) : (
           <p key={index} className={cn("whitespace-pre-wrap", block.lead && "pt-0.5 text-xs font-semibold text-fg")}>
             {block.lines.map((line, lineIndex) => (
@@ -410,7 +414,7 @@ export function ChatPanel({
                           type="button"
                           variant="outline"
                           size="sm"
-                          className="h-auto whitespace-normal rounded-full border-line bg-surface px-3 py-1 text-left text-xs font-normal text-fg-muted hover:border-brand/40 hover:bg-brand-soft/45 hover:text-brand-soft-fg"
+                          className="h-auto min-w-0 max-w-full shrink whitespace-normal wrap-anywhere rounded-full border-line bg-surface px-3 py-1 text-left text-xs font-normal text-fg-muted hover:border-brand/40 hover:bg-brand-soft/45 hover:text-brand-soft-fg"
                           disabled={disabled}
                           onClick={() => onSend(suggestion, [])}
                         >
