@@ -167,7 +167,7 @@ export function SpriteClipInspector({ clip, asset, tab, onTabChange, duration, t
     <div className="flex items-start justify-between gap-2 px-4 pb-2 pt-3">
       <div className="flex min-w-0 items-center gap-2.5">
         {fixed ? <ObjectIcon target="bubble" /> : textTrack && <ObjectIcon target={textTrack.target} />}
-        <div className="min-w-0"><h2 className="truncate text-[13px] font-semibold leading-5">{fixed ? "AI 气泡字" : textTrack ? trackLabel(textTrack, textTracks ?? [textTrack]) : asset?.name ?? "未找到的资产"}</h2><p title={asset?.name} className="mt-0.5 line-clamp-2 text-[11px] leading-5 text-muted-foreground">{asset ? textTrack || fixed ? `AI 字效 · ${asset.name}` : category : "资产已不可用，保存前请按 Delete 或 Backspace 移除"}</p></div>
+        <div className="min-w-0"><h2 className="truncate text-[13px] font-semibold leading-5">{fixed ? "AI 气泡字" : textTrack ? trackLabel(textTrack, textTracks ?? [textTrack]) : asset?.name ?? "未找到的资产"}</h2><p title={asset?.name} className="mt-0.5 line-clamp-2 text-[11px] leading-5 text-muted-foreground">{asset ? textTrack || fixed ? `AI 字效 · ${asset.name}` : category : "资产已不可用，保存前请点击顶栏删除按钮或按 Delete 移除"}</p></div>
       </div>
       <Hint label="关闭资产设置"><Button type="button" variant="ghost" size="icon" className="size-6 shrink-0" aria-label="关闭资产设置" onClick={onClose}><X className="size-3.5" aria-hidden="true" /></Button></Hint>
     </div>

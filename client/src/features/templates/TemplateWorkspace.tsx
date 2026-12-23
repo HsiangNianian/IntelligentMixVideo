@@ -11,7 +11,8 @@ import { apiBase } from "@/lib/api-base";
 import { beginDiagnostic, briefly } from "@/lib/diagnostics";
 import { recovery } from "@/features/updates/recovery";
 import { useEffect, useEffectEvent, useId, useMemo, useRef, useState, type ReactNode } from "react";
-import { CircleCheck, Pencil, Redo2, SquarePen, Undo2 } from "lucide-react";
+import { Pencil, Redo2, SquarePen, Undo2 } from "lucide-react";
+import { Icon } from "@/components/studio/icons";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Hint } from "@/components/Hint";
@@ -66,7 +67,7 @@ function WorkspaceColumns({ assets, canvas, inspector }: {
   }, []);
   // 窄屏通过样式隐藏分隔线并纵向排列面板，避免窗口缩放时重复注册分栏。
   return <ResizablePanelGroup orientation="horizontal" className="template-workspace-columns">
-    <ResizablePanel id="assets" data-workspace-panel="assets" defaultSize="20%" minSize={240} maxSize="36%">{assets}</ResizablePanel>
+    <ResizablePanel id="assets" data-workspace-panel="assets" defaultSize="23%" minSize={268} maxSize="40%">{assets}</ResizablePanel>
     <ResizableHandle aria-label="调整资产与画布宽度" className="template-workspace-handle" />
     <ResizablePanel id="editing" data-workspace-panel="editing" minSize={640}>
       <ResizablePanelGroup orientation="vertical" className="template-workspace-columns">
@@ -603,18 +604,22 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                 <div className="flex items-center gap-1">
                   <Hint label="撤销（Ctrl+Z / ⌘Z）"><Button type="button" variant="ghost" size="icon-sm" aria-label="撤销" aria-keyshortcuts="Control+Z Meta+Z" disabled={editingLocked || !history.canUndo} onClick={() => history.step("undo")}><Undo2 /></Button></Hint>
                   <Hint label="重做（Ctrl+Y / ⇧⌘Z）"><Button type="button" variant="ghost" size="icon-sm" aria-label="重做" aria-keyshortcuts="Control+Y Control+Shift+Z Meta+Shift+Z" disabled={editingLocked || !history.canRedo} onClick={() => history.step("redo")}><Redo2 /></Button></Hint>
+                  <span aria-hidden="true" className="mx-0.5 h-4 w-px bg-line" />
+                  <Hint label="删除所选（Delete / Backspace）"><Button type="button" variant="ghost" size="icon-sm" aria-label="删除所选" aria-keyshortcuts="Delete Backspace" disabled={!removable || !effectiveTarget} className="hover:bg-destructive/10 hover:text-destructive" onClick={() => { if (removable && effectiveTarget) removeObject(effectiveTarget); }}><Icon name="trash-bin-minimalistic" className="size-4" /></Button></Hint>
                 </div>
                 {covering && <span role="status" className="text-[11px] text-muted-foreground">封面更新中…</span>}
-                <span className="template-workspace-status flex items-center gap-2 text-[11px] text-muted-foreground"><span className={`size-1.5 rounded-full ${dirty ? "bg-warning" : "bg-success"}`} />{current ? dirty ? "有未保存的修改" : "已保存" : "新模板 · 尚未保存"}</span>
-                <Button data-update-draft={`模板 · ${draft.name || "未命名模板"}`} data-update-invalid-only={!dirty || undefined} type="submit" disabled={maskUploading} className="template-workspace-save h-8 gap-1.5 rounded-md px-3 text-sm">{busy ? <Spinner /> : <CircleCheck className="size-4" aria-hidden="true" />}{busy ? "正在保存…" : "保存模板"}</Button>
+                <span className={cn("template-workspace-status flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-xs font-medium", dirty ? "bg-warning/12 text-warning" : "bg-success/12 text-success")}><span className={`size-1.5 rounded-full ${dirty ? "bg-warning" : "bg-success"}`} />{current ? dirty ? "有未保存的修改" : "已保存" : "新模板 · 尚未保存"}</span>
+                <Button data-update-draft={`模板 · ${draft.name || "未命名模板"}`} data-update-invalid-only={!dirty || undefined} type="submit" disabled={maskUploading} className="template-workspace-save h-8 gap-1.5 rounded-full px-4 text-sm">{busy ? <Spinner /> : <Icon name="check-circle" variant="duotone" className="size-4" />}{busy ? "正在保存…" : "保存模板"}</Button>
               </div>
             </section>
             <WorkspaceColumns
               assets={<aside className="template-workspace-assets h-full min-w-0 overflow-y-auto">
-                <div className="sticky top-0 z-10 flex h-10 items-center justify-center gap-1 border-b border-line bg-card" role="tablist" aria-label="素材来源">
-                  <button type="button" role="tab" aria-selected={assetSource === "effects"} className="studio-source-tab" onClick={() => setAssetSource("effects")}>特效素材</button>
-                  <button type="button" role="tab" aria-selected={assetSource === "ai"} className="studio-source-tab" onClick={() => { setAssetSource("ai"); spriteCatalog.refresh(); }}>AI 资产</button>
-                  <button type="button" role="tab" aria-selected={assetSource === "masks"} className="studio-source-tab" onClick={() => setAssetSource("masks")}>蒙版</button>
+                <div className="sticky top-0 z-10 flex items-center justify-center border-b border-line bg-card px-3 py-2" role="tablist" aria-label="素材来源">
+                  <div className="inline-flex items-center gap-0.5 rounded-full bg-raised p-1">
+                    <button type="button" role="tab" aria-selected={assetSource === "effects"} className="studio-source-tab" onClick={() => setAssetSource("effects")}>特效素材</button>
+                    <button type="button" role="tab" aria-selected={assetSource === "ai"} className="studio-source-tab" onClick={() => { setAssetSource("ai"); spriteCatalog.open(); }}>AI 资产</button>
+                    <button type="button" role="tab" aria-selected={assetSource === "masks"} className="studio-source-tab" onClick={() => setAssetSource("masks")}>蒙版</button>
+                  </div>
                 </div>
                 <div hidden={assetSource !== "effects"}><EffectAssets editor={assetTrack?.editor} catalog={catalog} textTarget={textTarget} textTracks={visibleDraft!.tracks} selectedText={lastTextTrack.current} onSelectText={selectTarget} textEditor={draft.tracks.find((track) => track.id === lastTextTrack.current)?.editor} onTextTarget={(role) => {
                   setTextTarget(role);
@@ -661,8 +666,10 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                 />
               </main>}
               inspector={<aside className="template-workspace-inspector relative h-full min-w-0 overflow-y-auto">
-                <div role="tablist" aria-label="模板设置分类" className="sticky top-0 z-10 grid grid-cols-2 border-b bg-card px-4">
-                  {([["objects", "画面对象"], ["layout", "画面布局"]] as const).map(([page, label]) => <button key={page} type="button" role="tab" id={`${inspectorId}-${page}`} aria-controls={`${inspectorId}-panel-${page}`} aria-selected={inspectorPage === page} onClick={() => setInspectorPage(page)} className="border-b-2 border-transparent px-1 py-3 text-xs text-muted-foreground data-[selected=true]:border-primary data-[selected=true]:text-primary" data-selected={inspectorPage === page}>{label}</button>)}
+                <div role="tablist" aria-label="模板设置分类" className="sticky top-0 z-10 border-b border-line bg-card px-3 py-2">
+                  <div className="grid grid-cols-2 gap-1 rounded-full bg-raised p-1">
+                    {([["objects", "画面对象"], ["layout", "画面布局"]] as const).map(([page, label]) => <button key={page} type="button" role="tab" id={`${inspectorId}-${page}`} aria-controls={`${inspectorId}-panel-${page}`} aria-selected={inspectorPage === page} onClick={() => setInspectorPage(page)} className="rounded-full px-2 py-1.5 text-xs font-medium text-fg-muted transition-colors hover:text-fg data-[selected=true]:bg-brand-soft data-[selected=true]:text-brand-soft-fg" data-selected={inspectorPage === page}>{label}</button>)}
+                  </div>
                 </div>
                 <div role="tabpanel" id={`${inspectorId}-panel-objects`} aria-labelledby={`${inspectorId}-objects`} hidden={inspectorPage !== "objects"}>
                 <AppliedEffects draft={visibleDraft!} catalog={catalog} sprites={spriteCatalog.assets} resolved={preview.timeline} selected={selectedText?.id ?? target} onSelect={selectTarget} />

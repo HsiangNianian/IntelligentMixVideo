@@ -247,9 +247,16 @@ test("模板快捷键保护编辑控件并隔离模板历史", async () => {
   render(<HomePage />);
   await createFromHome();
   expect(fireEvent.keyDown(document.body, { key: "Delete" })).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>("button", { name: "删除所选" }).disabled).toBe(true);
   fireEvent.click(await screen.findByRole("tab", { name: "蒙版" }));
   fireEvent.click(screen.getByRole("button", { name: "添加圆形蒙版" }));
-  expect(screen.queryByRole("button", { name: "删除所选" })).toBeNull();
+  const removeSelected = screen.getByRole<HTMLButtonElement>("button", { name: "删除所选" });
+  expect(removeSelected.disabled).toBe(false);
+  fireEvent.click(removeSelected);
+  expect(screen.queryAllByRole("region", { name: "圆形蒙版设置" }).length).toBe(0);
+  expect(removeSelected.disabled).toBe(true);
+  fireEvent.keyDown(window, { key: "z", ctrlKey: true });
+  expect(screen.getByRole("region", { name: "圆形蒙版设置" })).toBeTruthy();
   fireEvent.keyDown(document.body, { key: "Delete" });
   expect(screen.queryAllByRole("region", { name: "圆形蒙版设置" }).length).toBe(0);
   fireEvent.keyDown(window, { key: "z", ctrlKey: true });
