@@ -1,6 +1,6 @@
 /**
  * AI 资产封面：默认优先使用服务端本地磁盘缓存的静态透明 WebP 缩略图（`GET /api/sprites/{id}/cover`，普通 `<img loading="lazy">`、零 iframe 开销）；
- * 当连接尚未升级 `/cover` 的旧后端或单张静态封面不可用时，自动降级为宿主缓存 + 2 路并发排队的 `srcDoc` 同步预览，确保新旧服务端下都能正常显示效果。
+ * 当连接尚未升级 `/cover` 的旧后端或单张静态封面不可用时，自动降级为宿主请求 + 2 路并发排队的 `srcDoc` 同步预览，确保新旧服务端下都能正常显示效果。
  */
 import { useEffect, useRef, useState } from "react";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -18,7 +18,7 @@ const COVER_POSITIONS = [0.5, 0.2, 0.8];
 const CYCLE_MS = 700;
 /** 播放器收到定位后绘制新帧所需的等待，之后才显示，避免闪现第 0 帧。 */
 const SHOW_DELAY_MS = 150;
-/** 预览页挂载后迟迟不报告就绪时放弃，改为显示加载失败。 */
+/** 取得并发名额后，下载、读取正文和等待播放器就绪共用这一期限。 */
 const READY_TIMEOUT_MS = 15_000;
 
 type FallbackStatus = "loading" | "ready" | "unsupported" | "failed";
@@ -30,7 +30,7 @@ function reducedMotion(): boolean {
 
 /**
  * 封面按版本键控挂载：覆盖资产（来源版本变化）重新请求封面并清除旧状态，单纯改名不重载。
- * 优先加载轻量静态 WebP `<img>`；仅在静态图返回失败时降级到缓存 `srcDoc` 预览。
+ * 优先加载轻量静态 WebP `<img>`；仅在静态图返回失败时降级到 `srcDoc` 预览。
  */
 export function SpriteCover({ asset, active = false }: { asset: SpriteAsset; active?: boolean }) {
   return <CoverSwitch key={`${asset.id}:${asset.sourceVersionId ?? ""}`} asset={asset} active={active} />;
@@ -62,12 +62,11 @@ function CoverSwitch({ asset, active }: { asset: SpriteAsset; active: boolean })
   );
 }
 
-/** 静态封面不可用时的降级封面：沿用宿主 HTML 缓存、srcDoc 注入与 2 路并发排队，避免多卡同时冷启动卡顿。 */
+/** 静态封面不可用时的降级封面：使用宿主 HTML 请求、srcDoc 注入与 2 路并发排队，避免多卡同时冷启动卡顿。 */
 function FallbackPreviewCover({ asset, active }: { asset: SpriteAsset; active: boolean }) {
   const [channel] = useState(() => crypto.randomUUID());
   const box = useRef<HTMLDivElement>(null);
   const frame = useRef<HTMLIFrameElement>(null);
-  const releaseSlot = useRef<(() => void) | null>(null);
   const [visible, setVisible] = useState(false);
   const [status, setStatus] = useState<FallbackStatus>("loading");
   const [srcdoc, setSrcdoc] = useState<string | null>(null);
@@ -85,8 +84,6 @@ function FallbackPreviewCover({ asset, active }: { asset: SpriteAsset; active: b
     const observer = new IntersectionObserver(([entry]) => {
       setVisible(entry.isIntersecting);
       if (entry.isIntersecting) return;
-      releaseSlot.current?.();
-      releaseSlot.current = null;
       setSrcdoc(null);
       setStatus((value) => value === "ready" ? "loading" : value);
       setShown(false);
@@ -99,39 +96,30 @@ function FallbackPreviewCover({ asset, active }: { asset: SpriteAsset; active: b
   useEffect(() => {
     if (!visible || status !== "loading") return;
     const controller = new AbortController();
-    let disposed = false;
+    let release: (() => void) | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     void (async () => {
-      let release: (() => void) | undefined;
       try {
         release = await acquireCoverSlot(controller.signal);
-        if (disposed || controller.signal.aborted) { release(); return; }
-        releaseSlot.current = release;
-        const html = await loadPreviewHtml(requestUrl, asset.id, asset.sourceVersionId, controller.signal);
-        if (disposed || controller.signal.aborted) { release(); releaseSlot.current = null; return; }
-        setSrcdoc(preparePreviewSrcdoc(html, previewUrl));
-      } catch (error) {
-        if (release && releaseSlot.current === release) {
-          release();
-          releaseSlot.current = null;
-        }
-        if (disposed || controller.signal.aborted || (error instanceof DOMException && error.name === "AbortError")) return;
-        setStatus("failed");
+        if (controller.signal.aborted) { release(); return; }
+        // 排队不占用超时预算。进入 loading 后的每个阶段都受同一个定时器约束。
+        timer = setTimeout(() => {
+          controller.abort();
+          setStatus("failed");
+        }, READY_TIMEOUT_MS);
+        const html = await loadPreviewHtml(requestUrl, controller.signal);
+        if (!controller.signal.aborted) setSrcdoc(preparePreviewSrcdoc(html, previewUrl));
+      } catch {
+        if (!controller.signal.aborted) setStatus("failed");
       }
     })();
+    // 就绪、失败、滚出视口或卸载时都释放名额，同时取消尚未完成的下载。
     return () => {
-      disposed = true;
+      clearTimeout(timer);
       controller.abort();
-      releaseSlot.current?.();
-      releaseSlot.current = null;
+      release?.();
     };
-  }, [visible, status, requestUrl, previewUrl, asset.id, asset.sourceVersionId]);
-
-  useEffect(() => {
-    if (shown || status === "failed" || status === "unsupported") {
-      releaseSlot.current?.();
-      releaseSlot.current = null;
-    }
-  }, [shown, status]);
+  }, [visible, status, requestUrl, previewUrl]);
 
   useEffect(() => {
     if (!visible || !srcdoc) return;
@@ -145,12 +133,6 @@ function FallbackPreviewCover({ asset, active }: { asset: SpriteAsset; active: b
     window.addEventListener("message", receive);
     return () => window.removeEventListener("message", receive);
   }, [visible, srcdoc, channel]);
-
-  useEffect(() => {
-    if (!visible || !srcdoc || status !== "loading") return;
-    const timer = setTimeout(() => setStatus("failed"), READY_TIMEOUT_MS);
-    return () => clearTimeout(timer);
-  }, [visible, srcdoc, status]);
 
   useEffect(() => {
     if (status !== "ready") return;

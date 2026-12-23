@@ -1,10 +1,11 @@
 /** AI 资产核心测试：版本卡片的资产分类与发布请求，以及云端模板编辑中的资产目录、片段编辑与随模板的原子保存；执行 bun run test。 */
 import { expect, spyOn, test } from "bun:test";
 import { create, fromBinary, fromJson, toBinary, toJson, type MessageInitShape } from "@bufbuild/protobuf";
-import { act, cleanup, fireEvent, render, screen, waitFor, waitForElementToBeRemoved, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, waitForElementToBeRemoved, within } from "@testing-library/react";
 import { VersionCard } from "@/features/remotion_templates/VersionCard";
 import { defaultKind, publishChoice } from "@/features/remotion_templates/spriteChoice";
 import { TemplateWorkspace } from "@/features/templates/TemplateWorkspace";
+import { useSpriteCatalog } from "@/features/templates/useSpriteCatalog";
 import { SpriteClips } from "@/features/templates/SpritePanels";
 import { SpriteClipInspector } from "@/features/templates/SpriteClipInspector";
 import { getTemplate, saveTemplate } from "@/features/templates/api";
@@ -1070,6 +1071,41 @@ test("目录刷新后忽略迟到的旧空列表", async () => {
   // 模拟已读取的响应在请求取消后完成后续处理；刷新不能仅靠 fetch 取消保证结果顺序。
   await act(async () => { stale.resolve(binary(ListSpritesResponseSchema, create(ListSpritesResponseSchema, { sprites: [] }))); });
   expect(within(region).queryByRole("button", { name: "添加 AI 资产：金色标题" }) !== null).toBe(true);
+});
+
+// 回归：首次 GET 已取到旧快照，订阅建连前资产被删除，首条推送是唯一一次补读机会。
+test("建连推送使在途的旧目录失效，心跳正常时仍可复用补读结果", async () => {
+  const stale = Promise.withResolvers<Response>();
+  fetchMock.mockReturnValueOnce(stale.promise)
+    .mockResolvedValueOnce(binary(ListSpritesResponseSchema, create(ListSpritesResponseSchema)));
+  const { result } = renderHook(() => useSpriteCatalog(true));
+  const [source] = FakeEventSource.instances;
+  await act(async () => source.emit("catalog.changed"));
+  await act(async () => stale.resolve(binary(ListSpritesResponseSchema, create(ListSpritesResponseSchema, { sprites: [summary()] }))));
+  expect(result.current.assets).toEqual([]);
+  source.emit("ping");
+  await act(async () => { fireEvent.focus(window); result.current.open(); });
+  expect(fetchMock).toHaveBeenCalledTimes(2);
+});
+
+// 回归：推送读取失败后，正常的心跳不能代替成功的目录请求，聚焦和重开页签均能恢复。
+test.each(["聚焦", "重开页签"])("目录刷新失败后通过%s重试", async (trigger) => {
+  fetchMock.mockResolvedValueOnce(binary(ListSpritesResponseSchema, create(ListSpritesResponseSchema, { sprites: [summary()] })))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(binary(ListSpritesResponseSchema, create(ListSpritesResponseSchema)));
+  const { result } = renderHook(() => useSpriteCatalog(false));
+  await act(async () => result.current.open());
+  expect(result.current.assets).toHaveLength(1);
+  const [source] = FakeEventSource.instances;
+  await act(async () => source.emit("catalog.changed"));
+  expect(result.current.error).toContain("503");
+  source.emit("ping");
+  await act(async () => {
+    if (trigger === "聚焦") fireEvent.focus(window);
+    else result.current.open();
+  });
+  expect(result.current.error).toBe("");
+  expect(result.current.assets).toEqual([]);
 });
 
 // 场景（回归）：资产库共享，资产在别处被删除后，本窗口目录原先要手动刷新才更新；现在窗口重新聚焦时重新读取。

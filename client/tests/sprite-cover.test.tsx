@@ -1,9 +1,10 @@
-/** AI 资产封面核心测试：默认纯 `<img loading="lazy">` 零 iframe 渲染，旧后端 `/cover` 不可用时自动降级到宿主缓存的 `srcDoc` 并发排队预览；执行 bun run test。 */
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+/** AI 资产封面核心测试：静态图优先，旧后端降级预览的请求共享、取消、超时与并发排队；执行 bun run test。 */
+import { afterEach, beforeEach, expect, jest, spyOn, test } from "bun:test";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { SpriteCover } from "@/features/templates/SpriteCover";
 import { SpriteCatalog } from "@/features/templates/SpritePanels";
-import { MAX_CONCURRENT_COVERS, preparePreviewSrcdoc } from "@/features/sprites/previewCache";
+import { loadPreviewHtml, MAX_CONCURRENT_COVERS, preparePreviewSrcdoc } from "@/features/sprites/previewCache";
+import { updateBlockers } from "@/lib/update-guard";
 import type { useSpriteCatalog } from "@/features/templates/useSpriteCatalog";
 import { SpriteKind } from "@/generated/imv/sprite/v1/sprite_pb";
 import type { SpriteAsset } from "@/features/sprites/model";
@@ -61,8 +62,8 @@ test("默认只渲染懒加载 img（零 iframe），改名不重载、覆盖切
   expect(next.getAttribute("src")).toBe("http://api.test:8000/api/sprites/s1/cover?v=v2");
 });
 
-// 场景：连接尚未部署 `/cover` 的旧后端时，`img` 失败自动降级到宿主缓存的 `srcDoc` 同步预览并正常定格显示。
-test("静态封面 404 时自动降级到宿主缓存 srcDoc 同步预览", async () => {
+// 场景：连接尚未部署 `/cover` 的旧后端时，`img` 失败自动降级到 `srcDoc` 同步预览并正常定格显示。
+test("静态封面 404 时自动降级到 srcDoc 同步预览", async () => {
   mockPreviewHtml();
   const { container } = render(<SpriteCover asset={{ ...asset, sourceVersionId: "v1" }} active={false} />);
   fireEvent.error(container.querySelector("img")!);
@@ -94,6 +95,55 @@ test("降级预览按并发上限排队启动", async () => {
     window.dispatchEvent(new MessageEvent("message", { source: first.contentWindow, data: { channel, type: "imv-preview-ready", sync: true } }));
   });
   await waitFor(() => expect(screen.queryByTitle("AI 资产封面：字效-3")).not.toBeNull());
+});
+
+// 回归：同一来源版本的播放器包也能修复，no-store 降级响应仅共享本次下载，不保留到下一次预览。
+test("共享在途预览时允许单独取消，下一次读取同版本能看到修复结果", async () => {
+  const url = "http://api.test:8000/api/sprites/s1/preview?version=v1";
+  const pending = Promise.withResolvers<Response>();
+  fetchMock.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(new Response("repaired"));
+  const first = new AbortController();
+  const second = new AbortController();
+  const cancelled = loadPreviewHtml(url, first.signal);
+  const remaining = loadPreviewHtml(url, second.signal);
+  first.abort();
+  await expect(cancelled).rejects.toMatchObject({ name: "AbortError" });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(false);
+  pending.resolve(new Response("legacy", { headers: { "Cache-Control": "no-store" } }));
+  expect(await remaining).toBe("legacy");
+  expect(await loadPreviewHtml(url, second.signal)).toBe("repaired");
+});
+
+// 回归：请求头或正文挂起均会占用名额。超时后第三张卡片应启动，卸载时终止剩余请求并解除更新门禁。
+test.each(["请求头", "正文"])("降级封面等待%s超时后释放并发名额", async (stage) => {
+  const signals: AbortSignal[] = [];
+  fetchMock.mockImplementation((async (_url, options) => {
+    const signal = options!.signal!;
+    signals.push(signal);
+    const waiting = new Promise<never>((_, reject) => {
+      signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+    });
+    if (stage === "请求头") return waiting;
+    const response = new Response();
+    response.text = () => waiting;
+    return response;
+  }) as typeof fetch);
+  jest.useFakeTimers();
+  try {
+    const items = [1, 2, 3].map((n) => ({ ...asset, id: `s${n}`, name: `字效 ${n}` }));
+    const view = render(<>{items.map((item) => <SpriteCover key={item.id} asset={item} />)}</>);
+    await act(async () => { for (const img of view.container.querySelectorAll("img")) fireEvent.error(img); });
+    expect(signals).toHaveLength(2);
+    await act(async () => { jest.advanceTimersByTime(15_000); });
+    expect(signals.map((signal) => signal.aborted)).toEqual([true, true, false]);
+    expect(screen.getByTitle("字效 1（封面加载失败）")).toBeTruthy();
+    await act(async () => view.unmount());
+    expect(signals[2].aborted).toBe(true);
+    expect(updateBlockers()).toEqual([]);
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 // 回归：静态封面与降级预览均失败时，字效卡片在封面按钮内回退显示可点击资产名，非字效显示占位提示。

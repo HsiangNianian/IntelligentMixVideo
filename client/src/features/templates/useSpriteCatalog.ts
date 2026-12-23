@@ -15,29 +15,22 @@ export function useSpriteCatalog(hasClips: boolean, active = true) {
   const [read, setRead] = useState(false);
   const [attempt, setAttempt] = useState(0);
   const loaded = useRef(false);
-  const inFlight = useRef(false);
-  const lastPingAt = useRef(0);
   const needed = wanted || read || hasClips;
 
   useEffect(() => {
     if (!needed || !active) return;
     const controller = new AbortController();
-    inFlight.current = true;
     setError("");
     listSprites(controller.signal).then((items) => {
       if (controller.signal.aborted) return;
       loaded.current = true;
-      inFlight.current = false;
       setAssets(items);
     }, (reason) => {
       if (controller.signal.aborted) return;
-      inFlight.current = false;
+      loaded.current = false;
       setError(reason instanceof Error ? reason.message : "AI 资产读取失败");
     });
-    return () => {
-      controller.abort();
-      inFlight.current = false;
-    };
+    return () => controller.abort();
   }, [attempt, needed, active]);
 
   // 资产库共享，任何人都能保存、改名或删除：目录在用时订阅服务端推送，每次变化重新读取。
@@ -45,21 +38,14 @@ export function useSpriteCatalog(hasClips: boolean, active = true) {
   const watching = wanted || hasClips;
   useEffect(() => {
     if (!watching) return;
-    let firstPush = true;
-    const onChanged = () => {
-      // 服务端在 SSE 刚建连时会立刻推一次 `catalog.changed`；若此时目录请求已在途则合并，避免背靠背重复拉取。
-      if (firstPush && inFlight.current) {
-        firstPush = false;
-        return;
-      }
-      firstPush = false;
-      setAttempt((value) => value + 1);
-    };
+    let lastPingAt = 0;
+    // 首次事件也可能涵盖 GET 快照与建连之间的变更。令旧请求失效，补读订阅建立后的目录。
+    const onChanged = () => setAttempt((value) => value + 1);
     const onFocus = () => {
-      if (lastPingAt.current && Date.now() - lastPingAt.current < HEALTHY_SSE_MS) return;
-      setAttempt((value) => value + 1);
+      if (loaded.current && lastPingAt && Date.now() - lastPingAt < HEALTHY_SSE_MS) return;
+      onChanged();
     };
-    const stop = watchCatalog(onChanged, () => { lastPingAt.current = Date.now(); });
+    const stop = watchCatalog(onChanged, () => { lastPingAt = Date.now(); });
     window.addEventListener("focus", onFocus);
     return () => {
       stop();
