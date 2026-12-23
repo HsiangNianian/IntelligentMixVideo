@@ -93,9 +93,11 @@ function WorkspaceColumns({ assets, canvas, inspector }: {
 export interface EditingState { id: string | null; name: string; dirty: boolean; pendingCovers?: ReadonlyMap<string, string> }
 
 /** 只有成功读取或明确放弃时才替换草稿；保存始终使用当前模板的 ID。 */
-export function TemplateWorkspace({ selection = null, deletedTemplate = null, onHome, onOpenRemotion, onEditingState, onSaved, active = true }: {
+export function TemplateWorkspace({ selection = null, deletedTemplate = null, onHome, onOpenRemotion, onEditingState, onOpenRequestChange, onSaved, active = true }: {
   active?: boolean;
   onEditingState?: (state: EditingState | null) => void;
+  /** 读取失败时保留目标供重试，成功、取消或删除后解除。 */
+  onOpenRequestChange?: (pending: boolean) => void;
   /** 模板写入或封面发布成功后通知主页刷新列表。 */
   onSaved?: () => void;
   selection?: TemplateSelection | null;
@@ -124,6 +126,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
   const [catalog, setCatalog] = useState<EffectAsset[]>(() => readCatalog());
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
+  const formLocked = busy || loading;
   const [maskUploading, setMaskUploading] = useState(false);
   const [error, setError] = useState("");
   const [assetError, setAssetError] = useState("");
@@ -159,7 +162,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
   });
   const circleAvatar = !!draft?.split_screen?.enabled && draft.split_screen.layout === "circle";
   const avatarPreview = draft?.avatar_preview ?? defaultAvatarPreview;
-  const avatarPreviewControls = <AvatarPreviewControls source={avatarPreview.source} center={target === "avatar-mask" || circleAvatar ? avatarPreview : undefined}
+  const avatarPreviewControls = <AvatarPreviewControls disabled={formLocked} source={avatarPreview.source} center={target === "avatar-mask" || circleAvatar ? avatarPreview : undefined}
     onSourceChange={(source) => { if (draft) editTrack(() => ({ ...draft, avatar_preview: { ...defaultAvatarPreview, source } })); }}
     onCenterChange={(point) => { if (draft) editTrack(() => ({ ...draft, avatar_preview: { ...avatarPreview, ...point } })); }} />;
   const timedDraft = useMemo(() => draft && preview.timeline ? timeClips(draft, preview.timeline) : draft, [draft, preview.timeline]);
@@ -167,6 +170,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
   const dirty = draft !== null && (current === null || mediaChanged || JSON.stringify(draft) !== baseline || (editing !== null && editing.value !== draft[editing.field]));
   useUpdateBlocker("模板正在处理", busy || loading || maskUploading || pendingCovers.size > 0);
   useEffect(() => { recovery.template = current ? { templateId: current.template_id } : null; }, [current]);
+  useEffect(() => { onOpenRequestChange?.(openRequest !== null); }, [openRequest, onOpenRequestChange]);
   useEffect(() => { onEditingState?.(draft ? { id: current?.template_id ?? null, name: draft.name, dirty, pendingCovers } : null); }, [draft?.name, !!draft, current?.template_id, dirty, pendingCovers, onEditingState]);
   const selectedTrack = draft?.tracks.find((track) => track.id === target);
   const assetTrack = selectedTrack ?? draft?.tracks.find((track) => track.id === lastTextTrack.current);
@@ -185,7 +189,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
     && spriteCatalog.assets?.some((asset) => asset.id === clip.sprite_id && asset.bilingual)) === true;
 
   // 固定文字只允许移除绑定的字效。布局页和转场列表不代表选中了某个可删除的对象。
-  const editingLocked = busy || loading || maskUploading || !!editing;
+  const editingLocked = formLocked || maskUploading || !!editing;
   const removable = !editingLocked && inspectorPage === "objects" && (
     !!selectedClip || (!!selectedTrack && selectedTrack.target !== "title" && selectedTrack.target !== "subtitle")
     || (target === FRAME_MASK_OBJECT_ID && !!draft?.frame_mask) || (target === "avatar-mask" && !!draft?.avatar_effects?.openingEnabled)
@@ -333,6 +337,8 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
 
   /** 添加资产失败时使用提示框；参数错误显示在工作区，失败时保留当前草稿。 */
   function editTrack(change: () => Draft, addingAsset = false) {
+    // 元数据失焦可在下拉框打开时触发保存，锁定后不再接受迟到的选择，也不写入撤销历史。
+    if (lock.current || formLocked) return;
     try {
       const next = change();
       history.record(next);
@@ -578,7 +584,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
         </section>
       ) : (
         <form ref={form} {...history.bindings} noValidate className="template-workspace min-h-0 flex-1 overflow-hidden" onSubmit={(event) => { event.preventDefault(); void persist(); }}>
-          <fieldset disabled={busy || loading} className="min-w-0 disabled:opacity-60">
+          <fieldset disabled={formLocked} className="min-w-0 disabled:opacity-60">
             <section aria-label="模板信息" className="template-workspace-header flex flex-wrap items-center justify-between gap-2 px-2 py-1.5 sm:px-3">
               <dl className="flex min-w-0 flex-1 flex-col gap-1 max-sm:basis-full sm:flex-row sm:items-center sm:gap-4">
                 {(["name", "description"] as const).map((field) => {
@@ -742,7 +748,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                 }, true)} onRemove={() => removeObject(selectedTrack.id)} onClose={() => setTarget(null)} />}
                 </div>
                 <div role="tabpanel" id={`${inspectorId}-panel-layout`} aria-labelledby={`${inspectorId}-layout`} hidden={inspectorPage !== "layout"}>
-                <SplitScreenEditor value={draft.split_screen} removeBackground={draft.avatar_effects?.removeBackground} onRemoveBackgroundChange={(removeBackground) => editTrack(() => ({ ...draft, avatar_effects: { ...defaultAvatarEffects(), ...draft.avatar_effects, removeBackground } }))} onChange={(split_screen) => editTrack(() => ({ ...draft, split_screen,
+                <SplitScreenEditor disabled={formLocked} value={draft.split_screen} removeBackground={draft.avatar_effects?.removeBackground} onRemoveBackgroundChange={(removeBackground) => editTrack(() => ({ ...draft, avatar_effects: { ...defaultAvatarEffects(), ...draft.avatar_effects, removeBackground } }))} onChange={(split_screen) => editTrack(() => ({ ...draft, split_screen,
                   ...(split_screen.layout !== (draft.split_screen?.layout ?? "split") ? { avatar_effects: { ...defaultAvatarEffects(), ...draft.avatar_effects, removeBackground: split_screen.layout === "overlay" } } : {}),
                 }))}>{draft.split_screen?.enabled && <>
                   {circleAvatar && <AvatarCircleControls value={draft.avatar_effects} onChange={(avatar_effects) => editTrack(() => ({ ...draft, avatar_effects }))} />}

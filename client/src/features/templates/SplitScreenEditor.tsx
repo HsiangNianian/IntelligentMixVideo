@@ -7,9 +7,15 @@ import { Switch } from "@/components/ui/switch";
 import { defaultSplitScreen, type SplitScreen, type ScreenWindow } from "./splitScreen";
 
 /** 参数直接保存在草稿；原生表单和保存入口共同阻止无效值提交。 */
-export function SplitScreenEditor({ value, removeBackground = false, onChange, onRemoveBackgroundChange, children }: { value?: SplitScreen; removeBackground?: boolean; onChange: (value: SplitScreen) => void; onRemoveBackgroundChange?: (enabled: boolean) => void; children?: ReactNode }) {
+export function SplitScreenEditor({ value, disabled = false, removeBackground = false, onChange, onRemoveBackgroundChange, children }: {
+  value?: SplitScreen; disabled?: boolean; removeBackground?: boolean; onChange: (value: SplitScreen) => void;
+  onRemoveBackgroundChange?: (enabled: boolean) => void; children?: ReactNode;
+}) {
   const id = useId();
   const layout = value ?? defaultSplitScreen();
+  // 弹层在 fieldset 外，禁用触发器的同时重置展开状态，关闭失焦保存前已打开的菜单。
+  const selectDisabled = disabled || !layout.enabled;
+  const selectKey = selectDisabled ? "locked" : "enabled";
   const number = (label: string, value: number, onChange: (n: number) => void, max = 100, min = 0) => <label className="space-y-1 text-xs">{label}<Input aria-label={label} type="number" min={min} max={max} step="any" required value={Number.isNaN(value) ? "" : value} onChange={(event) => onChange(event.target.valueAsNumber)} /></label>;
   const window = (role: "material" | "avatar", label: string) => {
     const w = layout[role];
@@ -35,7 +41,7 @@ export function SplitScreenEditor({ value, removeBackground = false, onChange, o
       {layout.layout === "split" && (
         <div className="space-y-1 text-xs">
           <Label htmlFor={`${id}-${role}-fit`} className="text-xs font-normal">显示方式</Label>
-          <Select disabled={!layout.enabled} value={w.fit} onValueChange={(fit) => update({ fit: fit as ScreenWindow["fit"] })}>
+          <Select key={selectKey} disabled={selectDisabled} value={w.fit} onValueChange={(fit) => update({ fit: fit as ScreenWindow["fit"] })}>
             <SelectTrigger id={`${id}-${role}-fit`} size="sm" aria-label={`${label}显示方式`} className="w-full text-xs">
               <SelectValue />
             </SelectTrigger>
@@ -56,7 +62,7 @@ export function SplitScreenEditor({ value, removeBackground = false, onChange, o
     <fieldset disabled={!layout.enabled} className="space-y-4 disabled:opacity-50">
       <div className="space-y-1.5 text-xs">
         <Label htmlFor={`${id}-layout`} className="text-xs font-normal">同屏布局</Label>
-        <Select disabled={!layout.enabled} value={layout.layout} onValueChange={(next) => onChange({ ...layout, layout: next as SplitScreen["layout"] })}>
+        <Select key={selectKey} disabled={selectDisabled} value={layout.layout} onValueChange={(next) => onChange({ ...layout, layout: next as SplitScreen["layout"] })}>
           <SelectTrigger id={`${id}-layout`} size="sm" aria-label="同屏布局" className="w-full text-xs">
             <SelectValue />
           </SelectTrigger>

@@ -22,14 +22,16 @@ function AvatarNumberInput({ label, value, min, max, step, onChange }: { label: 
 }
 
 /** 工作区保存的预览参数；回车不提交表单，来源与取景不影响成片定位。 */
-export function AvatarPreviewControls({ source, center, onSourceChange, onCenterChange }: {
+export function AvatarPreviewControls({ source, center, disabled, onSourceChange, onCenterChange }: {
+  disabled: boolean;
   source: number; center?: ScreenPoint; onSourceChange: (source: number) => void; onCenterChange: (center: ScreenPoint) => void;
 }) {
   const sourceId = useId();
   return <div className="space-y-3 text-xs">
     <div className="space-y-1.5">
       <Label htmlFor={sourceId} className="text-xs font-normal">数字人预览来源</Label>
-      <Select value={String(source)} onValueChange={(value) => onSourceChange(Number(value))}>
+      {/* 切换编辑锁时关闭挂在表单外的菜单，保留受控的来源值。 */}
+      <Select key={disabled ? "locked" : "enabled"} disabled={disabled} value={String(source)} onValueChange={(value) => onSourceChange(Number(value))}>
         <SelectTrigger id={sourceId} size="sm" aria-label="数字人预览来源" className="w-full text-xs">
           <SelectValue />
         </SelectTrigger>

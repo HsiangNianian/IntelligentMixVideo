@@ -129,6 +129,37 @@ test.each(["overlay", "circle"] as const)("%s 的 SDK 与基础预览一致使�
   if (mode === "circle") expect(screen.getByLabelText("数字人同屏预览").parentElement!.style.borderRadius).toBe("50%");
 });
 
+// 场景：改名失焦触发保存，已打开的布局菜单随即关闭，所有布局下拉框等到回执后才可操作。
+test("自动保存期间关闭同屏菜单并锁定布局、显示方式和数字人来源", async () => {
+  const template = { ...savedTemplate(), split_screen: { ...defaultSplitScreen(), enabled: true } };
+  const saving = Promise.withResolvers<Response>();
+  fetchMock.mockImplementation((async (url, init) => {
+    if (String(url).includes("/api/sprites")) return emptySpriteCatalog();
+    return init?.method === "POST" ? saving.promise : jsonTemplateResponse(template, "get");
+  }) as typeof fetch);
+  render(<TemplateWorkspace selection={{ templateId: template.template_id }} onHome={() => {}} />);
+  fireEvent.click(await screen.findByRole("tab", { name: "画面布局" }));
+  fireEvent.click(screen.getByRole("button", { name: "编辑模板名称" }));
+  const name = screen.getByRole("textbox", { name: "模板名称" });
+  fireEvent.change(name, { target: { value: "改名后" } });
+  fireEvent.keyDown(screen.getByRole("combobox", { name: "同屏布局" }), { key: "ArrowDown" });
+  fireEvent.blur(name);
+  await waitFor(() => expect(fetchMock.mock.calls.some(([, init]) => init?.method === "POST")).toBe(true));
+  expect(screen.queryAllByRole("listbox")).toHaveLength(0);
+  const controls = ["同屏布局", "素材显示方式", "数字人显示方式", "数字人预览来源"];
+  for (const label of controls) {
+    expect(screen.getByRole<HTMLButtonElement>("combobox", { name: label }).disabled).toBe(true);
+  }
+  await act(async () => saving.resolve(jsonTemplateResponse({ ...template, name: "改名后" }, "save")));
+  await screen.findByRole("button", { name: "保存模板" });
+  for (const label of controls) {
+    expect(screen.getByRole<HTMLButtonElement>("combobox", { name: label }).disabled).toBe(false);
+  }
+  fireEvent.keyDown(screen.getByRole("combobox", { name: "同屏布局" }), { key: "ArrowDown" });
+  fireEvent.click(screen.getByRole("option", { name: "圆形头像" }));
+  expect(screen.getByRole("combobox", { name: "同屏布局" }).textContent).toBe("圆形头像");
+});
+
 // 场景：同屏参数只在布局页可见，切页保留编辑值；无效参数即使藏在另一页仍阻止保存，修正后按原协议提交。
 test("画面布局独立切页并保留参数与保存校验", async () => {
   const saved: ReturnType<typeof fromBinary<typeof SaveTemplateRequestSchema>>[] = [];

@@ -465,6 +465,33 @@ test("主页缓存列表并在成功保存后刷新", async () => {
   await waitFor(() => expect(reads).toBe(3));
 });
 
+// 场景：首次打开模板时往返主页，侧栏恢复同一个读取请求，失败时仍可原地重试。
+test("模板编辑入口保留读取中的模板与失败重试", async () => {
+  const template = { ...savedTemplate(), cover: { source: "builtin" as const, revision: "pending", publishedRevision: "", url: "" } };
+  const detail = Promise.withResolvers<Response>();
+  let reads = 0;
+  fetchMock.mockImplementation((async url => {
+    if (String(url).includes("/api/sprites")) return emptySpriteCatalog();
+    if (String(url).endsWith("/template")) return jsonListResponse([template]);
+    return ++reads === 1 ? detail.promise : jsonTemplateResponse(template, "get");
+  }) as typeof fetch);
+  render(<HomePage />);
+  fireEvent.click(await screen.findByRole("button", { name: `选择模板：${template.name}` }));
+  await screen.findByText("正在读取模板…");
+  fireEvent.click(screen.getByRole("button", { name: "返回主页" }));
+  fireEvent.click(screen.getByRole("button", { name: "模板编辑" }));
+  expect(screen.queryAllByRole("dialog")).toHaveLength(0);
+  expect(screen.getByRole("status").textContent).toContain("正在读取模板");
+  await act(async () => detail.resolve(Response.json({ detail: "暂时不可用" }, { status: 503 })));
+  await screen.findByRole("button", { name: "重试打开模板" });
+  fireEvent.click(screen.getByRole("button", { name: "返回主页" }));
+  fireEvent.click(screen.getByRole("button", { name: "模板编辑" }));
+  expect(reads).toBe(1);
+  fireEvent.click(screen.getByRole("button", { name: "重试打开模板" }));
+  expect((await screen.findByLabelText("模板名称")).textContent).toBe(template.name);
+  expect(reads).toBe(2);
+});
+
 // 场景：更新前保存的旧导航标识仍可恢复到新版工作区，下一次更新继续保存兼容标识。
 test.each([
   ["library", "模板编辑"], ["remotion", "AI 字效"], ["fonts", "字体库"],
