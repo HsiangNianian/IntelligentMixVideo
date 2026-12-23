@@ -16,19 +16,26 @@ const items: { page: Page; label: string; icon: IconName }[] = [
   { page: "overlay", label: "端侧叠加", icon: "video-frame-play-vertical" },
 ];
 
+/** 仅 Debug 模式（`IMV_DEBUG=true`）展示「端侧叠加」入口，桌面与移动正式版均隐藏。 */
+export function isClientOverlayEnabled(imvDebug: string | undefined = import.meta.env.IMV_DEBUG): boolean {
+  return imvDebug === "true";
+}
+
 interface RailProps {
   onNavigate: (page: Page) => void;
   editing: string | null;
   dirty: boolean;
   version: string;
+  showOverlay?: boolean;
 }
 
-/** 侧栏仅在主页挂载，切换工作区由外层页面处理。 */
-export function Rail({ onNavigate, editing, dirty, version }: RailProps) {
+/** 侧栏仅在主页挂载，切换工作区由外层页面处理；非 Debug 模式隐藏端侧叠加入口。 */
+export function Rail({ onNavigate, editing, dirty, version, showOverlay = isClientOverlayEnabled() }: RailProps) {
+  const visibleItems = showOverlay ? items : items.filter(({ page }) => page !== "overlay");
   return (
     <nav aria-label="主导航" className="@container/rail paper-surface flex h-full w-[76px] shrink-0 flex-col border-r border-line bg-rail px-2 py-5 xl:w-52 xl:px-5">
       <ul className="flex flex-col gap-3">
-        {items.map(({ page: target, label, icon }) => {
+        {visibleItems.map(({ page: target, label, icon }) => {
           const active = target === "home";
           const item = (
             <button type="button" aria-label={label} aria-current={active ? "page" : undefined} onClick={() => onNavigate(target)}
