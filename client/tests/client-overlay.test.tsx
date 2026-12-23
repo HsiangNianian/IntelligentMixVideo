@@ -1440,3 +1440,48 @@ test("千问 TTS 生成分镜配音并自动回填 audioUrl 与试听控件", as
   const player = screen.getByLabelText("配音试听") as HTMLAudioElement;
   expect(player.getAttribute("src")).toBe("https://oss.joyfile.net/imv/video_composition/tts/ab/abcd1234.wav");
 });
+
+// 场景：生成千问配音期间禁用 audioUrl 输入与 IMS 提交按钮，防止空配音误发无声合成或被并发编辑覆盖。
+test("千问配音生成期间阻断提交并锁定配音输入", async () => {
+  let releaseTts!: (response: Response) => void;
+  const ttsPending = new Promise<Response>((resolve) => { releaseTts = resolve; });
+  fetchMock.mockImplementation((async (url, init) => {
+    const href = String(url);
+    if (href.endsWith("/template")) return jsonListResponse([savedTemplate()]);
+    if (href.endsWith("/api/v1/video-compositions/tts") && init?.method === "POST") return ttsPending;
+    return Response.json({});
+  }) as typeof fetch);
+
+  render(<ClientOverlayWorkspace />);
+  fireEvent.change(screen.getByLabelText(/标题文案/), { target: { value: "测试口播内容" } });
+  const submitBtn = screen.getByRole("button", { name: "提交云端 IMS 叠加" }) as HTMLButtonElement;
+  const audioInput = screen.getByLabelText(/可选配音 HTTPS 直链/) as HTMLInputElement;
+  expect(submitBtn.disabled).toBe(false);
+  expect(audioInput.disabled).toBe(false);
+
+  fireEvent.click(screen.getByRole("button", { name: "生成千问配音" }));
+  await waitFor(() => expect(submitBtn.disabled).toBe(true));
+  expect(audioInput.disabled).toBe(true);
+
+  await act(async () => {
+    releaseTts(
+      Response.json(
+        {
+          audioUrl: "https://oss.joyfile.net/imv/video_composition/tts/cd/cdef5678.wav",
+          duration: 5.0,
+          bytes: 480044,
+          sha256: "b".repeat(64),
+          voice: "Cherry",
+          reused: true,
+        },
+        { status: 201 },
+      ),
+    );
+  });
+
+  await waitFor(() =>
+    expect(audioInput.value).toBe("https://oss.joyfile.net/imv/video_composition/tts/cd/cdef5678.wav"),
+  );
+  expect(submitBtn.disabled).toBe(false);
+  expect(audioInput.disabled).toBe(false);
+});

@@ -177,12 +177,40 @@ def _render_wav_bytes(
     return output.getvalue()
 
 
+# 按脚本内容摘要串行化同文案并发请求，防止在首次合成尚未上传 ZOS 时重复触发百炼计费。
+_digest_locks: dict[str, tuple[asyncio.Lock, int]] = {}
+
+
+def _acquire_digest_lock(digest: str) -> asyncio.Lock:
+    """获取或创建指定脚本摘要的并发互斥锁并递增引用计数。"""
+    entry = _digest_locks.get(digest)
+    if entry is None:
+        lock = asyncio.Lock()
+        _digest_locks[digest] = (lock, 1)
+        return lock
+    lock, refs = entry
+    _digest_locks[digest] = (lock, refs + 1)
+    return lock
+
+
+def _release_digest_lock(digest: str, lock: asyncio.Lock) -> None:
+    """递减脚本摘要互斥锁引用计数，无等待方时释放条目避免常驻内存增长。"""
+    entry = _digest_locks.get(digest)
+    if entry is None or entry[0] is not lock:
+        return
+    refs = entry[1] - 1
+    if refs <= 0:
+        _digest_locks.pop(digest, None)
+    else:
+        _digest_locks[digest] = (lock, refs)
+
+
 async def synthesize_to_zos(
     shots: list[tuple[str, int]],
     voice: str = "Cherry",
     language_type: str = "Chinese",
 ) -> dict:
-    """合成整段分镜配音并发布至 ZOS；先按脚本哈希查重，命中则零调用直接复用已有 HTTPS 配音。"""
+    """合成整段分镜配音并发布至 ZOS；先校验 HTTPS 配置并按脚本哈希加锁查重，故障不误走付费合成。"""
     if shutil.which("ffmpeg") is None:
         raise HTTPException(503, "媒体服务缺少 FFmpeg，无法合成配音")
     api_key = ASRSettings().dashscope_api_key.get_secret_value().strip()
@@ -193,6 +221,10 @@ async def synthesize_to_zos(
     except Exception:
         raise HTTPException(503, "ZOS 存储配置不可用，无法发布千问配音") from None
 
+    web_url = str(getattr(storage_settings, "zos_web_url", "") or "").strip()
+    if not web_url.lower().startswith("https://"):
+        raise HTTPException(503, "ZOS 公开地址（ZOS_WEB_URL）必须为 HTTPS，才能供云端合成作为配音地址使用")
+
     timeout = _resolve_timeout()
     total_ticks = sum(ticks for _, ticks in shots)
     duration = round(total_ticks / 10, 1)
@@ -200,39 +232,49 @@ async def synthesize_to_zos(
     digest = script_digest(shots, voice, language_type)
     object_key = tts_object_key(digest)
 
-    # 先按确定性 WAV 大小向 ZOS 预检，命中则直接复用，避免重复调用百炼计费接口。
+    lock = _acquire_digest_lock(digest)
     try:
-        existing_url = await asyncio.to_thread(
-            zos.check_public_object, object_key, expected_bytes, storage_settings, timeout,
-        )
-    except Exception:
-        existing_url = None
-    if existing_url is not None:
-        return {
-            "audioUrl": existing_url,
-            "duration": duration,
-            "bytes": expected_bytes,
-            "sha256": digest,
-            "voice": voice,
-            "reused": True,
-        }
+        async with lock:
+            # 锁内向 ZOS 预检：区分“明确不存在（返回 None）”与“存储超时/5xx/传输故障（抛错返回 503）”，避免故障期重复调用付费接口。
+            try:
+                existing_url = await asyncio.to_thread(
+                    zos.check_public_object,
+                    object_key,
+                    expected_bytes,
+                    storage_settings,
+                    timeout,
+                    raise_on_read_error=True,
+                )
+            except Exception as exc:
+                raise HTTPException(503, "查询 ZOS 配音缓存失败，已中止合成避免重复计费，请稍后重试") from exc
+            if existing_url is not None:
+                return {
+                    "audioUrl": existing_url,
+                    "duration": duration,
+                    "bytes": expected_bytes,
+                    "sha256": digest,
+                    "voice": voice,
+                    "reused": True,
+                }
 
-    wav_bytes = await asyncio.to_thread(_render_wav_bytes, shots, api_key, voice, language_type, timeout)
-    with TemporaryDirectory() as directory:
-        wav_path = Path(directory) / "narration.wav"
-        await asyncio.to_thread(wav_path.write_bytes, wav_bytes)
-        try:
-            audio_url, reused = await asyncio.to_thread(
-                zos.upload_public_if_absent, wav_path, object_key, "audio/wav", storage_settings, timeout,
-            )
-        except Exception as exc:
-            raise HTTPException(503, "千问配音上传 ZOS 失败，请稍后重试") from exc
+            wav_bytes = await asyncio.to_thread(_render_wav_bytes, shots, api_key, voice, language_type, timeout)
+            with TemporaryDirectory() as directory:
+                wav_path = Path(directory) / "narration.wav"
+                await asyncio.to_thread(wav_path.write_bytes, wav_bytes)
+                try:
+                    audio_url, reused = await asyncio.to_thread(
+                        zos.upload_public_if_absent, wav_path, object_key, "audio/wav", storage_settings, timeout,
+                    )
+                except Exception as exc:
+                    raise HTTPException(503, "千问配音上传 ZOS 失败，请稍后重试") from exc
 
-    return {
-        "audioUrl": audio_url,
-        "duration": duration,
-        "bytes": len(wav_bytes),
-        "sha256": digest,
-        "voice": voice,
-        "reused": reused,
-    }
+            return {
+                "audioUrl": audio_url,
+                "duration": duration,
+                "bytes": len(wav_bytes),
+                "sha256": digest,
+                "voice": voice,
+                "reused": reused,
+            }
+    finally:
+        _release_digest_lock(digest, lock)

@@ -232,7 +232,8 @@ export function ClientOverlayWorkspace() {
   );
   const ttsStale = ttsSignature !== null && ttsSignature !== currentTtsSignature;
 
-  const submissionBlocked = uploadingOverlay || uploadedStale || (useStoryboard && Boolean(storyboardPlan.error));
+  const submissionBlocked =
+    uploadingOverlay || generatingTts || uploadedStale || (useStoryboard && Boolean(storyboardPlan.error));
 
   // 将用户输入的标题、单段字幕或分镜时间轴字幕实时替换到 Sprite 参数副本中。
   const effectiveTracks = useMemo(
@@ -722,6 +723,7 @@ export function ClientOverlayWorkspace() {
       if (pollTimerRef.current !== null) window.clearTimeout(pollTimerRef.current);
       uploadRef.current?.abort();
       singleMaterialUploadRef.current?.abort();
+      ttsSeqRef.current += 1;
       if (outputUrlRef.current) URL.revokeObjectURL(outputUrlRef.current);
     };
   }, []);
@@ -733,6 +735,8 @@ export function ClientOverlayWorkspace() {
       setUploadingMaterial(false);
       setMaterialUploadStatus("");
     }
+    ttsSeqRef.current += 1;
+    setGeneratingTts(false);
   }, [serviceBase]);
 
   const progressRatio = progress
@@ -1143,8 +1147,10 @@ export function ClientOverlayWorkspace() {
             <Input
               id={audioUrlId}
               placeholder="https://oss.joyfile.net/.../narration.wav（可由千问 TTS 生成或留空走无声模式）"
+              disabled={generatingTts}
               value={audioUrl}
               onChange={(e) => {
+                ttsSeqRef.current += 1;
                 setAudioUrl(e.target.value);
                 setTtsSignature(null);
               }}

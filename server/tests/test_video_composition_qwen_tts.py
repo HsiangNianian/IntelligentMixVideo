@@ -68,11 +68,11 @@ def test_qwen_tts_synthesizes_exact_duration_wav_with_silent_shot_and_precheck_d
         lambda **kwargs: real_httpx_client(transport=httpx.MockTransport(mock_handler)),
     )
     monkeypatch.setattr(qwen_tts, "ASRSettings", lambda: SimpleNamespace(dashscope_api_key=SecretStr("sk-test")))
-    monkeypatch.setattr(qwen_tts, "ZosSettings", lambda: object())
+    monkeypatch.setattr(qwen_tts, "ZosSettings", lambda: SimpleNamespace(zos_web_url="https://oss.example.com"))
     monkeypatch.setattr(
         zos,
         "check_public_object",
-        lambda key, size, cfg, timeout: f"https://oss.example.com/{key}" if key in stored_bucket and len(stored_bucket[key]) == size else None,
+        lambda key, size, cfg, timeout, **kwargs: f"https://oss.example.com/{key}" if key in stored_bucket and len(stored_bucket[key]) == size else None,
     )
 
     def fake_upload_if_absent(path: Path, key: str, content_type: str, cfg, timeout: float):
@@ -146,7 +146,7 @@ def test_qwen_tts_validation_ssrf_and_missing_credentials(monkeypatch):
 
     # 千问返回非阿里云域名 URL -> 502（阻断 SSRF）。
     monkeypatch.setattr(qwen_tts, "ASRSettings", lambda: SimpleNamespace(dashscope_api_key=SecretStr("sk-test")))
-    monkeypatch.setattr(qwen_tts, "ZosSettings", lambda: object())
+    monkeypatch.setattr(qwen_tts, "ZosSettings", lambda: SimpleNamespace(zos_web_url="https://oss.example.com"))
     monkeypatch.setattr(zos, "check_public_object", lambda *args, **kwargs: None)
     real_httpx_client = httpx.Client
     monkeypatch.setattr(
@@ -167,3 +167,73 @@ def test_qwen_tts_validation_ssrf_and_missing_credentials(monkeypatch):
         lambda **kwargs: real_httpx_client(transport=httpx.MockTransport(lambda req: httpx.Response(401))),
     )
     assert client.post("/api/v1/video-compositions/tts", json={"shots": [{"text": "测试", "durationSeconds": 1.0}]}).status_code == 503
+
+    # 非 HTTPS ZOS_WEB_URL 必须在调用百炼付费接口前直接返回 503。
+    paid_called = False
+
+    def fail_if_paid(*args, **kwargs):
+        nonlocal paid_called
+        paid_called = True
+        raise AssertionError("不应触发付费合成")
+
+    monkeypatch.setattr(qwen_tts, "_render_wav_bytes", fail_if_paid)
+    monkeypatch.setattr(qwen_tts, "ZosSettings", lambda: SimpleNamespace(zos_web_url="http://oss.example.com"))
+    http_zos_resp = client.post("/api/v1/video-compositions/tts", json={"shots": [{"text": "测试", "durationSeconds": 1.0}]})
+    assert http_zos_resp.status_code == 503
+    assert paid_called is False
+
+    # ZOS 预检发生超时或 5xx 时必须返回 503，绝不降级走付费合成。
+    monkeypatch.setattr(qwen_tts, "ZosSettings", lambda: SimpleNamespace(zos_web_url="https://oss.example.com"))
+    monkeypatch.setattr(
+        zos,
+        "check_public_object",
+        lambda *args, **kwargs: (_ for _ in ()).throw(httpx.ReadTimeout("zos timeout")),
+    )
+    outage_resp = client.post("/api/v1/video-compositions/tts", json={"shots": [{"text": "测试", "durationSeconds": 1.0}]})
+    assert outage_resp.status_code == 503
+    assert paid_called is False
+
+
+@pytest.mark.anyio
+async def test_qwen_tts_concurrent_same_digest_synthesizes_once(monkeypatch):
+    """同一脚本摘要并发到达时通过按摘要互斥锁串行化，仅调用一次付费合成，后者锁内命中 ZOS 复用。"""
+    import asyncio
+
+    stored: dict[str, bytes] = {}
+    render_calls = 0
+
+    monkeypatch.setattr(qwen_tts.shutil, "which", lambda name: f"/usr/bin/{name}")
+    monkeypatch.setattr(qwen_tts, "ASRSettings", lambda: SimpleNamespace(dashscope_api_key=SecretStr("sk-test")))
+    monkeypatch.setattr(qwen_tts, "ZosSettings", lambda: SimpleNamespace(zos_web_url="https://oss.example.com"))
+
+    def fake_check(key: str, expected_size: int, settings, timeout: float, *, raise_on_read_error: bool = False):
+        assert raise_on_read_error is True
+        if key in stored and len(stored[key]) == expected_size:
+            return f"https://oss.example.com/{key}"
+        return None
+
+    def fake_render(shots, api_key, voice, language_type, timeout):
+        nonlocal render_calls
+        render_calls += 1
+        # 模拟慢速上游调用，确保第二个并发请求在锁上等待。
+        import time
+        time.sleep(0.05)
+        total_ticks = sum(t for _, t in shots)
+        return b"R" * (44 + total_ticks * 9600)
+
+    def fake_upload(path: Path, key: str, content_type: str, settings, timeout: float):
+        reused = key in stored
+        stored[key] = path.read_bytes()
+        return f"https://oss.example.com/{key}", reused
+
+    monkeypatch.setattr(zos, "check_public_object", fake_check)
+    monkeypatch.setattr(qwen_tts, "_render_wav_bytes", fake_render)
+    monkeypatch.setattr(zos, "upload_public_if_absent", fake_upload)
+
+    r1, r2 = await asyncio.gather(
+        qwen_tts.synthesize_to_zos([("同一句口播", 10)], voice="Cherry"),
+        qwen_tts.synthesize_to_zos([("同一句口播", 10)], voice="Cherry"),
+    )
+    assert render_calls == 1
+    assert r1["audioUrl"] == r2["audioUrl"]
+    assert sorted([r1["reused"], r2["reused"]]) == [False, True]
