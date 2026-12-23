@@ -1344,3 +1344,41 @@ test("并发失败停止取新文件，按原组重试未完成的文件", async
   expect(started).toEqual(["a.mp4", "b.mp4", "a.mp4", "c.mp4"]);
   expect(group.value.split("\n")).toEqual(["b", "a", "c"].map((name) => `https://cdn.example.com/${name}.mp4`));
 });
+
+// 场景：单底片替换上传期间锁定底片地址、类型与单条提交按钮，避免把旧底片发往 IMS 或被并发编辑覆盖。
+test("单底片上传期间阻断提交并锁定输入，上传完成后自动回填新底片", async () => {
+  let releaseCheck!: (response: Response) => void;
+  const checkPending = new Promise<Response>((resolve) => { releaseCheck = resolve; });
+  fetchMock.mockImplementation((async (url) => {
+    const href = String(url);
+    if (href.endsWith("/template")) return jsonListResponse([savedTemplate()]);
+    if (href.endsWith("/materials/check")) return checkPending;
+    return Response.json({});
+  }) as typeof fetch);
+
+  render(<ClientOverlayWorkspace />);
+  const urlInput = screen.getByLabelText(/底片素材公网直链/) as HTMLInputElement;
+  fireEvent.change(urlInput, { target: { value: "https://cdn.example.com/old.mp4" } });
+  const submitBtn = screen.getByRole("button", { name: "提交云端 IMS 叠加" }) as HTMLButtonElement;
+  expect(submitBtn.disabled).toBe(false);
+
+  fireEvent.change(screen.getByLabelText("上传本地底片素材"), {
+    target: { files: [new File(["new-bytes"], "next.png", { type: "image/png" })] },
+  });
+
+  await waitFor(() => expect(submitBtn.disabled).toBe(true));
+  expect(urlInput.disabled).toBe(true);
+  expect((screen.getByRole("button", { name: "视频底片" }) as HTMLButtonElement).disabled).toBe(true);
+
+  await act(async () => {
+    releaseCheck(
+      Response.json({
+        items: [{ sha256: "a".repeat(64), exists: true, fileUrl: "https://cdn.example.com/next.png", type: "image" }],
+      }),
+    );
+  });
+
+  await waitFor(() => expect(urlInput.value).toBe("https://cdn.example.com/next.png"));
+  expect(submitBtn.disabled).toBe(false);
+  expect(urlInput.disabled).toBe(false);
+});

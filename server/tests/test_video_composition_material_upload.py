@@ -164,6 +164,62 @@ def test_upload_material_video_image_dedup_and_error_cases(tmp_path, monkeypatch
     assert img_resp.json()["sha256"] == png_sha
     assert img_resp.json()["reused"] is False
 
+    # 2.5 扩展名与实际编码格式/容器不匹配返回 422（PNG 改名 .jpg、AVI 改名 .mp4）。
+    png_as_jpg = client.post(
+        "/api/v1/video-compositions/materials",
+        files={"file": ("spoof.jpg", png_bytes, "image/jpeg")},
+    )
+    assert png_as_jpg.status_code == 422
+    assert "不一致" in png_as_jpg.json()["detail"]
+
+    avi_path = tmp_path / "sample.avi"
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=blue:s=64x64:d=0.5",
+            "-c:v", "mpeg4", str(avi_path),
+        ],
+        check=True,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    avi_as_mp4 = client.post(
+        "/api/v1/video-compositions/materials",
+        files={"file": ("spoof.mp4", avi_path.read_bytes(), "video/mp4")},
+    )
+    assert avi_as_mp4.status_code == 422
+    assert "不一致" in avi_as_mp4.json()["detail"]
+
+    # 2.6 流式 multipart 超出上限在进入 upload_material 前提前返回 413。
+    from server.video_composition import router as router_mod
+
+    called = False
+    orig_upload = material_upload.upload_material
+
+    async def spy_upload(*args, **kwargs):
+        nonlocal called
+        called = True
+        return await orig_upload(*args, **kwargs)
+
+    monkeypatch.setattr(material_upload, "upload_material", spy_upload)
+    monkeypatch.setattr(material_upload, "MAX_MATERIAL_BYTES", 64)
+    monkeypatch.setattr(router_mod, "MAX_MULTIPART_OVERHEAD_BYTES", 64)
+
+    def streamed():
+        yield b"--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"big.mp4\"\r\nContent-Type: video/mp4\r\n\r\n"
+        yield b"x" * 200
+        yield b"\r\n--b--\r\n"
+
+    too_big = client.post(
+        "/api/v1/video-compositions/materials",
+        content=streamed(),
+        headers={"Content-Type": "multipart/form-data; boundary=b"},
+    )
+    assert too_big.status_code == 413
+    assert called is False
+    monkeypatch.setattr(material_upload, "upload_material", orig_upload)
+    monkeypatch.setattr(material_upload, "MAX_MATERIAL_BYTES", 200 * 1024 * 1024)
+    monkeypatch.setattr(router_mod, "MAX_MULTIPART_OVERHEAD_BYTES", 2 * 1024 * 1024)
+
     # 3. 摘要不匹配、伪造内容、空文件、非法扩展名均返回 422。
     mismatch = client.post(
         "/api/v1/video-compositions/materials",

@@ -42,7 +42,19 @@ MATERIAL_SPECS: dict[str, tuple[str, Literal["video", "image"], str]] = {
     "webp": ("webp", "image", "image/webp"),
 }
 
-ALLOWED_IMAGE_FORMATS = {"JPEG", "PNG", "WEBP"}
+EXPECTED_IMAGE_FORMATS: dict[str, str] = {
+    "jpg": "JPEG",
+    "png": "PNG",
+    "webp": "WEBP",
+}
+
+# FFprobe format_name 拆分为集合后，必须与声明扩展名对应的容器族存在交集，拒绝伪造扩展名（如 AVI 改名 .mp4）。
+EXPECTED_VIDEO_FORMATS: dict[str, frozenset[str]] = {
+    "mp4": frozenset({"mov", "mp4", "m4a", "3gp", "3g2", "mj2"}),
+    "mov": frozenset({"mov", "mp4", "m4a", "3gp", "3g2", "mj2"}),
+    "webm": frozenset({"webm"}),
+    "mkv": frozenset({"matroska"}),
+}
 
 
 def resolve_material_spec(ext_or_filename: str) -> tuple[str, Literal["video", "image"], str]:
@@ -72,14 +84,15 @@ def _resolve_timeout() -> float:
         return 60.0
 
 
-def _validate_image(path: Path) -> None:
-    """核验图片未损坏、格式合法且总像素不超上限，防止伪造扩展名或解压炸弹。"""
+def _validate_image(path: Path, canonical_ext: str) -> None:
+    """核验图片未损坏、实际编码格式与规范扩展名一致且总像素不超上限，防止伪造扩展名或解压炸弹。"""
+    expected_format = EXPECTED_IMAGE_FORMATS.get(canonical_ext)
     try:
         with warnings.catch_warnings():
             warnings.simplefilter("error", Image.DecompressionBombWarning)
             with Image.open(path) as img:
-                if img.format not in ALLOWED_IMAGE_FORMATS:
-                    raise ValueError("图片实际格式仅支持 JPEG、PNG、WebP")
+                if expected_format is None or img.format != expected_format:
+                    raise ValueError(f"图片实际格式 {img.format or '未知'} 与扩展名 .{canonical_ext} 不一致")
                 if img.width <= 0 or img.height <= 0 or img.width * img.height > MAX_IMAGE_PIXELS:
                     raise ValueError("图片分辨率超出支持范围")
                 img.verify()
@@ -90,8 +103,8 @@ def _validate_image(path: Path) -> None:
         raise HTTPException(422, f"图片素材校验失败：{exc}") from None
 
 
-async def _validate_video(path: Path, timeout: float) -> None:
-    """在有界资源下用 FFprobe 核验视频包含有效视频流且时长为有限正数（≤ 600 秒）。"""
+async def _validate_video(path: Path, canonical_ext: str, timeout: float) -> None:
+    """在有界资源下用 FFprobe 核验视频容器与扩展名一致、包含有效视频流且时长为有限正数（≤ 600 秒）。"""
     if shutil.which("ffprobe") is None:
         raise HTTPException(503, "缺少 FFprobe，无法校验上传的视频素材")
     process = None
@@ -102,7 +115,7 @@ async def _validate_video(path: Path, timeout: float) -> None:
             "-probesize", PROBE_SIZE_LIMIT,
             "-analyzeduration", ANALYZE_DURATION_LIMIT,
             "-threads", "2",
-            "-show_entries", "format=duration:stream=codec_type,width,height,duration,start_time:stream_tags",
+            "-show_entries", "format=duration,format_name:stream=codec_type,width,height,duration,start_time:stream_tags",
             "-of", "json", str(path),
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
             preexec_fn=_subprocess_limits(timeout),
@@ -119,6 +132,16 @@ async def _validate_video(path: Path, timeout: float) -> None:
             process.kill()
             await process.wait()
 
+    fmt_info = parsed.get("format") or {}
+    detected_formats = {
+        part.strip().lower()
+        for part in str(fmt_info.get("format_name") or "").split(",")
+        if part.strip()
+    }
+    expected_formats = EXPECTED_VIDEO_FORMATS.get(canonical_ext, frozenset())
+    if not (detected_formats & expected_formats):
+        raise HTTPException(422, f"视频实际容器格式（{fmt_info.get('format_name') or '未知'}）与扩展名 .{canonical_ext} 不一致")
+
     videos = [s for s in parsed.get("streams", []) if s.get("codec_type") == "video"]
     if not videos:
         raise HTTPException(422, "视频素材缺少有效视频流")
@@ -126,7 +149,7 @@ async def _validate_video(path: Path, timeout: float) -> None:
     width, height = stream.get("width"), stream.get("height")
     if type(width) is not int or type(height) is not int or width <= 0 or height <= 0:
         raise HTTPException(422, "视频素材缺少有效宽高信息")
-    single_duration = (parsed.get("format") or {}).get("duration") if len(parsed.get("streams", [])) == 1 else None
+    single_duration = fmt_info.get("duration") if len(parsed.get("streams", [])) == 1 else None
     try:
         duration = media.stream_duration(stream, "视频素材", single_stream_duration=single_duration)
     except ValueError as exc:
@@ -202,9 +225,9 @@ async def upload_material(file: UploadFile, expected_sha256: str | None = None) 
                 raise HTTPException(422, "文件内容 SHA-256 校验不匹配，请重新选择文件上传")
 
             if media_type == "image":
-                await asyncio.to_thread(_validate_image, source)
+                await asyncio.to_thread(_validate_image, source, canonical_ext)
             else:
-                await _validate_video(source, timeout)
+                await _validate_video(source, canonical_ext, timeout)
 
             key = material_object_key(digest, canonical_ext)
             try:

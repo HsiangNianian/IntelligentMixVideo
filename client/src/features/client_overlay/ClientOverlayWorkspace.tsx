@@ -150,6 +150,7 @@ export function ClientOverlayWorkspace() {
   const templateLoadSeqRef = useRef(0);
   const capabilitySeqRef = useRef(0);
   const uploadRef = useRef<AbortController | null>(null);
+  const singleMaterialUploadRef = useRef<AbortController | null>(null);
   const restoredState = useMemo(() => loadOverlayState(serviceBase), [serviceBase]);
   const pendingRequestIdRef = useRef<string | null>(restoredState.pendingRequestId);
   const pendingSignatureRef = useRef<string | null>(restoredState.pendingSignature);
@@ -361,16 +362,25 @@ export function ClientOverlayWorkspace() {
     }
   }
 
-  /** 单底片模式下选择本地视频/图片：走 SHA-256 秒传查重与 ZOS 上传，自动填入底片地址与类型。 */
+  /** 单底片模式下选择本地视频/图片：走 SHA-256 秒传查重与 ZOS 上传；期间锁定输入与提交，切服务或卸载时自动取消。 */
   async function handleSingleMaterialFile(fileList: FileList | null) {
     if (!fileList || fileList.length === 0 || uploadingMaterial) return;
+    singleMaterialUploadRef.current?.abort();
+    const controller = new AbortController();
+    singleMaterialUploadRef.current = controller;
     setUploadingMaterial(true);
     setMaterialUploadStatus("正在计算文件 SHA-256...");
     setImsError("");
     try {
-      const batch = await uploadLocalMaterials([fileList[0]], serviceBase, (statusText) => {
-        setMaterialUploadStatus(statusText);
-      });
+      const batch = await uploadLocalMaterials(
+        [fileList[0]],
+        serviceBase,
+        (statusText) => {
+          if (!controller.signal.aborted) setMaterialUploadStatus(statusText);
+        },
+        controller.signal,
+      );
+      if (controller.signal.aborted || singleMaterialUploadRef.current !== controller) return;
       const first = batch.items[0];
       if (first) {
         setMaterialUrl(first.fileUrl);
@@ -380,12 +390,16 @@ export function ClientOverlayWorkspace() {
         appendLog(`本地底片${msg} -> ${first.fileUrl}`);
       }
     } catch (error) {
+      if (controller.signal.aborted || singleMaterialUploadRef.current !== controller) return;
       const msg = error instanceof Error ? error.message : String(error);
       setMaterialUploadStatus("");
       setImsError(msg);
       appendLog(`本地底片上传失败: ${msg}`);
     } finally {
-      setUploadingMaterial(false);
+      if (singleMaterialUploadRef.current === controller) {
+        singleMaterialUploadRef.current = null;
+        setUploadingMaterial(false);
+      }
       if (singleMaterialInputRef.current) singleMaterialInputRef.current.value = "";
     }
   }
@@ -513,7 +527,7 @@ export function ClientOverlayWorkspace() {
 
   /** 提交单条携带稳定幂等键 requestId 与 overlayUrl 的云端 IMS 任务。 */
   async function handleSubmitIms() {
-    if (submissionBlocked || submittingIms) return;
+    if (submissionBlocked || submittingIms || uploadingMaterial) return;
     setImsError("");
     setSubmittingIms(true);
     try {
@@ -639,9 +653,19 @@ export function ClientOverlayWorkspace() {
       abortRef.current?.abort();
       if (pollTimerRef.current !== null) window.clearTimeout(pollTimerRef.current);
       uploadRef.current?.abort();
+      singleMaterialUploadRef.current?.abort();
       if (outputUrlRef.current) URL.revokeObjectURL(outputUrlRef.current);
     };
   }, []);
+
+  useEffect(() => {
+    if (singleMaterialUploadRef.current) {
+      singleMaterialUploadRef.current.abort();
+      singleMaterialUploadRef.current = null;
+      setUploadingMaterial(false);
+      setMaterialUploadStatus("");
+    }
+  }, [serviceBase]);
 
   const progressRatio = progress
     ? Math.min(1, (progress.renderedFrames + progress.encodedFrames) / Math.max(1, durationInFrames * 2))
@@ -1059,6 +1083,7 @@ export function ClientOverlayWorkspace() {
               <Input
                 id={materialUrlId}
                 placeholder="https://oss.joyfile.net/.../background.mp4"
+                disabled={uploadingMaterial}
                 value={materialUrl}
                 onChange={(e) => setMaterialUrl(e.target.value)}
               />
@@ -1072,6 +1097,7 @@ export function ClientOverlayWorkspace() {
                   type="button"
                   size="sm"
                   variant={materialType === "video" ? "default" : "outline"}
+                  disabled={uploadingMaterial}
                   onClick={() => setMaterialType("video")}
                 >
                   视频底片
@@ -1080,11 +1106,17 @@ export function ClientOverlayWorkspace() {
                   type="button"
                   size="sm"
                   variant={materialType === "image" ? "default" : "outline"}
+                  disabled={uploadingMaterial}
                   onClick={() => setMaterialType("image")}
                 >
                   图片底片（自动延长至成片时长）
                 </Button>
-                <Button type="button" size="sm" onClick={() => void handleSubmitIms()} disabled={submissionBlocked || submittingIms}>
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => void handleSubmitIms()}
+                  disabled={submissionBlocked || submittingIms || uploadingMaterial}
+                >
                   {submittingIms ? <Loader2 className="size-4 animate-spin" /> : <Send className="size-4" />}
                   提交云端 IMS 叠加
                 </Button>
