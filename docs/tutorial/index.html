@@ -1,11 +1,11 @@
 <!doctype html>
-<!-- Release-maintained prose reviewed against dev 8d311e2. capture.ts captures the figures and build-tutorial.mjs embeds them and validates pagination. -->
+<!-- Release-maintained prose reviewed against dev b31445f. capture.ts captures the figures and build-tutorial.mjs embeds them and validates pagination. -->
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="reviewed-commit" content="8d311e2f15ac2c84e7c252cee62b40dd963da268">
-<meta name="reviewed-date" content="2026-12-22">
+<meta name="reviewed-commit" content="b31445f3a5d9d331889310fb03b2f6f02b353b6a">
+<meta name="reviewed-date" content="2026-12-23">
 <title>IntelligentMixVideo 使用教程</title>
 <link rel="stylesheet" href="print.css">
 </head>
@@ -15,7 +15,7 @@
 <h1>手把手做出你的<br>第一个混剪模板</h1>
 <p class="lead">模板就是一套「视频包装」：标题用什么字效、字幕放在哪、是否显示中英双语、镜头如何转场。做好一次，之后出片时就可以反复套用。</p>
 <p class="lead">从连接客户端开始，完成模板、保存 AI 资产，再到操练场生成一条成片，检查实际效果。</p>
-<p><strong>适用于 v0.9.27</strong><br>请使用配套版本的客户端与服务端。</p>
+<p><strong>适用于 v0.9.28</strong><br>请使用配套版本的客户端与服务端。</p>
 <div class="cards">
 <a class="card" href="#new-template"><strong>我要做模板</strong>花字、字体、关键词、时间和转场，从第 3 章开始。</a>
 <a class="card" href="#bilingual-title"><strong>我要做海外视频</strong>先看 3.6 中英双语，再看 6.5 双语 AI 字效。</a>
@@ -23,7 +23,7 @@
 <a class="card" href="#faq"><strong>我遇到了问题</strong>连接、保存、预览与合成问题，见第 8 章。</a>
 </div>
 <div class="note">第一次做模板，先用内置视频调好标题和字幕。保存后到操练场选一个样本，检查成片里的字幕、转场和画面布局。</div>
-<p class="source">内容核对　2026-12-22 · dev 8d311e2<br>文档构建　{{BUILD_COMMIT}}</p>
+<p class="source">内容核对　2026-12-23 · dev b31445f<br>文档构建　{{BUILD_COMMIT}}</p>
 </section>
 
 <section class="page" id="contents">
@@ -53,14 +53,14 @@
 <section class="page" id="home">
 <h2>01　认识界面</h2>
 <p>打开客户端后，首先看到「主页」。这里可以新建模板，也能找到连接同一服务的团队成员保存过的模板。</p>
-<figure><img src="images/home.png" alt="主页左侧列出主页、模板编辑、AI 字效、字体库、操练场和端侧叠加"><figcaption>主页左侧有六个导航入口，图中模板为演示数据。</figcaption></figure>
+<figure><img src="images/home.png" alt="主页左侧列出主页、模板编辑、AI 字效、字体库和操练场"><figcaption>正式版左侧有五个导航入口，图中模板为演示数据。</figcaption></figure>
 <ol>
-<li>从<strong>左侧导航</strong>进入工作区。点左上角的小房子「返回主页」，就能切换到另一个工作区。</li>
+<li>从<strong>左侧导航</strong>进入工作区。要切换工作区，先点左上角的「主页」。</li>
 <li>在<strong>开始创作</strong>下点「新建云端模板」创建模板，或点「AI 生成字效」进入对话。</li>
 <li>在<strong>我的模板</strong>里按名称搜索，点封面继续编辑。要看同事刚保存的模板，点搜索框右侧的刷新按钮。</li>
 <li>点右上角的齿轮打开<strong>设置</strong>，填写服务地址、查看版本和更新。切换深浅主题的按钮在主页左下角。</li>
 </ol>
-<p>要在本机渲染字效，进入「端侧叠加」，选云端模板、填写文案，用默认的 VP9 格式渲染并下载透明 WebM。自行上传后，填入叠加视频和底片素材的公网直链，点「提交云端 IMS 叠加」。</p>
+<p>「端侧叠加」入口仅在 Debug 模式下显示。使用正式版时，可在「操练场」里选择模板并提交合成。</p>
 <div class="note">模板和 AI 资产由团队共用，字效聊天记录保存在当前电脑。退出客户端前请主动保存。</div>
 </section>
 
@@ -113,7 +113,7 @@
 </ol>
 <div class="note">名称或描述的保存会连同当前模板修改一起提交。名称不能为空；保存失败时修改会保留，按提示修正后再试。</div>
 <h3>选错了效果怎么办</h3>
-<p>在时间轴、画面或右栏选中对象，按 Delete 或 Backspace 移除。选中固定标题或字幕时，只会移除绑定的 AI 字效。共享资产原件会保留。</p>
+<p>在时间轴、画面或右栏选中对象，点顶栏的「删除所选」，也可按 Delete 或 Backspace。选中固定标题或字幕时，只会移除绑定的 AI 字效。共享资产原件会保留。</p>
 <p>按 Ctrl + Z 撤销，Ctrl + Shift + Z 重做，Mac 用 ⌘ 替代 Ctrl。保存后仍可撤销，改完要再次保存。当前模板最多保留 100 步，切换模板或关闭工作区会清空历史。</p>
 </section>
 
@@ -297,7 +297,7 @@
 
 <section class="page" id="manage">
 <h2>04　管理模板</h2>
-<p>点左上角「返回主页」，在「我的模板」里搜索名称。把鼠标移到封面上，右上角会出现两个按钮。</p>
+<p>点左上角「主页」，在「我的模板」里搜索名称。把鼠标移到封面上，右上角会出现两个按钮。</p>
 <figure><img src="images/manage.png" alt="点竖屏封面打开模板，悬停后右上角出现复制 ID 和删除按钮"><figcaption>图中第二张卡片显示了悬停操作。封面取自内置示例视频。</figcaption></figure>
 <ol>
 <li>直接点击<strong>封面</strong>打开模板。若当前模板有未保存的修改，会先让你选择如何处理。</li>
@@ -411,7 +411,7 @@
 <tr><td>视频特效</td><td>画面叠加动效，与 IMS 画面特效共用一个名额</td></tr>
 </tbody>
 </table>
-<p>先选标题或字幕，点「AI 资产」①，选分类 ②，点卡片中央 ③ 绑定字效。右上角可管理资产，普通字效改分类后保留已有绑定。</p>
+<p>先选标题或字幕，点「AI 资产」①，在顶部选分类 ②，点封面 ③ 绑定字效。卡片右上角可管理资产，普通字效改分类后保留已有绑定。</p>
 <p>要单独显示一句话，把播放头移到目标时刻，点卡片下的「加为气泡字」。在右栏改「固定文字」，双语字效需逐行填写中英文。<a href="#timing">调整时段</a>后保存，合成时保留这些文字。</p>
 </section>
 
@@ -419,7 +419,7 @@
 <h2>6.5　把双语字效绑定到模板</h2>
 <ol>
 <li>在右栏「画面对象」中选中<strong>中文标题或中文字幕</strong>。尚未开启双语时，选择「顶部标题」或「底部字幕」。</li>
-<li>在左侧「AI 资产」选择「双语字效」，点卡片中央添加。双语资产会同时显示两种语言，只需加到中文对象上。</li>
+<li>在左侧「AI 资产」选择「双语字效」，点封面添加。双语资产会同时显示两种语言，只需加到中文对象上。</li>
 <li>客户端会自动创建或恢复对应英文对象，启用双语，保留已有英文设置。</li>
 <li>在字效的「外观与位置」中填写示例文字。两行资产是中文、英文各一行；四行资产是中英各两行，按顺序配对。</li>
 <li>调整行距、位置和支持的关键词参数；保存模板后去操练场生成实际成片。</li>
