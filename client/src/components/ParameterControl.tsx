@@ -1,5 +1,5 @@
 /** Remotion 参数控件：按字段类型给出颜色、滑条、下拉、开关、文字（多行字效逐行输入）或关键词输入；非法草稿只留在表单，不进入预览。 */
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { cn } from "@/lib/utils";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -131,12 +131,15 @@ export function ParameterControl({
   disabled,
   onChange,
   className,
+  labelAction,
 }: {
   field: ParameterField;
   value: ParameterValue;
   disabled: boolean;
   onChange: (value: ParameterValue) => void;
   className?: string;
+  /** 可选的标签行右侧操作（如「已覆盖」标识与恢复默认按钮），避免挤压下方控件或造成高度不齐。 */
+  labelAction?: ReactNode;
 }) {
   const id = useId();
   const numeric = field.kind === "number" || field.kind === "integer";
@@ -166,9 +169,12 @@ export function ParameterControl({
   const step = field.kind === "integer" ? 1 : field.maximum !== undefined && field.minimum !== undefined && field.maximum - field.minimum <= 4 ? 0.01 : 0.1;
   return (
     <div className={cn("space-y-2", className)}>
-      <Label htmlFor={id} className="text-xs text-muted-foreground">
-        {field.label}
-      </Label>
+      <div className="flex min-h-5 items-center justify-between gap-2">
+        <Label htmlFor={id} className="text-xs text-muted-foreground">
+          {field.label}
+        </Label>
+        {labelAction}
+      </div>
       {FONT_PARAMETER.test(field.key) ? (
         <FontPicker id={id} label={field.label} value={String(value)} disabled={disabled} onChange={(family) => onChange(family)} />
       ) : field.options ? (
@@ -226,7 +232,7 @@ export function ParameterControl({
               value={String(value).slice(0, 7)}
               disabled={disabled}
               onChange={(event) => edit(event.target.value + (String(value).length === 9 ? String(value).slice(7) : ""))}
-              className="size-9 shrink-0 cursor-pointer rounded border bg-transparent p-1"
+              className="h-9 w-11 shrink-0 cursor-pointer rounded-xl border border-line bg-surface p-1 transition-colors hover:border-line-strong disabled:cursor-not-allowed disabled:opacity-50"
             />
           )}
           {numeric && field.minimum !== undefined && field.maximum !== undefined && (

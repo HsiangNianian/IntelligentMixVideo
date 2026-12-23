@@ -3,7 +3,7 @@
 [index.html](index.html) 是可维护的中文使用教程，配套 [print.css](print.css)
 和 [capture.ts](capture.ts) 截图步骤，输出可独立分发的 HTML 与 A4 PDF。
 **正文在每次发版前人工核对；CI 每次构建自动操作当前客户端、截图、添加编号并导出，不接入 AI。**
-本次教程适用于 **v0.9.27**，内容核对截至 **2026-12-22 的 dev `8d311e2`**。
+本次教程适用于 **v0.9.28**，内容核对截至 **2026-12-23 的 dev `b31445f`**。
 
 ## 构建
 
@@ -105,7 +105,7 @@ SVG 作为图片加载，解码完成后再截图，不将标注字符串作为�
 
 | 主题 | 更新内容 | 实现依据 |
 | --- | --- | --- |
-| 首页与编辑器 | 封面点击与悬停操作、删除、撤销和重做 | [TemplateCard.tsx](../../client/src/components/studio/home/TemplateCard.tsx)、[模板编辑快捷键](../../client/src/features/templates/README.md) |
+| 首页与编辑器 | 返回主页、封面悬停操作、顶栏删除所选、撤销和重做 | [TitleBar.tsx](../../client/src/components/studio/TitleBar.tsx)、[TemplateCard.tsx](../../client/src/components/studio/home/TemplateCard.tsx)、[TemplateWorkspace.tsx](../../client/src/features/templates/TemplateWorkspace.tsx) |
 | 字体库 | 选择家族、字形预览和详情页签 | [FontLibrary.tsx](../../client/src/features/fonts/FontLibrary.tsx) |
 | AI 资产 | 六类目录、绑定标题或字幕、添加和转换 AI 气泡字、拖动调整时段 | [SpritePanels.tsx](../../client/src/features/templates/SpritePanels.tsx)、[气泡字操作](../../client/src/features/templates/README.md#把-ai-字效加为气泡字) |
 | 双语绑定 | 添加双语资产自动恢复英文对象、冲突与关闭限制 | [clips.ts](../../client/src/features/templates/clips.ts)、[TemplateInspector.tsx](../../client/src/features/templates/TemplateInspector.tsx) |
@@ -114,7 +114,7 @@ SVG 作为图片加载，解码完成后再截图，不将标注字符串作为�
 | 字幕 | 中文语义切分、超长告警、英文意群切分 | [segmentation.py](../../server/src/server/segmentation/segmentation.py)、[服务端说明](../../server/README.md) |
 | 转场 | 随机允许重复、动态间隔、短镜头限制 | [模板转场约定](../../client/src/features/templates/AGENTS.md)、[服务端说明](../../server/README.md) |
 | 蒙版与人物 | 图片裁剪铺满或保留整图、圆形开场和三种同屏布局 | [FrameMaskImageDialog.tsx](../../client/src/features/templates/FrameMaskImageDialog.tsx)、[客户端说明](../../client/README.md) |
-| 端侧叠加 | 本机渲染透明 WebM、下载、上传后填写公网直链并提交合成 | [ClientOverlayWorkspace.tsx](../../client/src/features/client_overlay/ClientOverlayWorkspace.tsx) |
+| 端侧叠加 | 正式版隐藏入口，仅 Debug 模式展示 | [Rail.tsx](../../client/src/components/studio/Rail.tsx) |
 | 设置 | 以实际实现为准，保留保存成功后关闭的说明 | [PluginSettings.tsx](../../client/src/features/settings/PluginSettings.tsx) |
 | 操练场 | 三种内容样本、模板选择、重试提交和进度查询 | [PlaygroundWorkspace.tsx](../../client/src/features/video_composition/PlaygroundWorkspace.tsx) |
 

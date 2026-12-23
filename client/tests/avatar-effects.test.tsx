@@ -115,10 +115,11 @@ test("取景随模板保存并恢复，来源切换重置圆心，参数只在�
   expect(screen.getByText("当前位置仅用于预览，成片会自动定位人脸。")).toBeTruthy();
   expect(screen.getByLabelText<HTMLInputElement>("预览取景 X（%）").value).toBe("12");
   expect(screen.getByLabelText<HTMLInputElement>("预览取景 Y（%）").value).toBe("38");
-  expect(screen.getByLabelText<HTMLSelectElement>("数字人预览来源").value).toBe("2");
+  expect(screen.getByRole("combobox", { name: "数字人预览来源" }).textContent).toBe("视频 3");
   expect(screen.getByLabelText("预览取景 X（%）").closest("aside")?.className).toContain("template-workspace-inspector");
   expect(within(screen.getByLabelText("实时预览")).queryByLabelText("数字人预览来源")).toBeNull();
-  fireEvent.change(screen.getByLabelText("数字人预览来源"), { target: { value: "1" } });
+  fireEvent.click(screen.getByRole("combobox", { name: "数字人预览来源" }));
+  fireEvent.click(screen.getByRole("option", { name: "视频 2" }));
   expect(screen.getByLabelText<HTMLInputElement>("预览取景 X（%）").value).toBe("50");
   fireEvent.change(screen.getByLabelText("预览取景 X（%）"), { target: { value: "27" } });
   fireEvent.change(screen.getByLabelText("预览取景 Y（%）"), { target: { value: "43" } });
@@ -131,7 +132,7 @@ test("取景随模板保存并恢复，来源切换重置圆心，参数只在�
   fireEvent.click(await screen.findByRole("button", { name: "编辑圆形蒙版" }));
   expect(screen.getByLabelText<HTMLInputElement>("预览取景 X（%）").value).toBe("27");
   expect(screen.getByLabelText<HTMLInputElement>("预览取景 Y（%）").value).toBe("43");
-  expect(screen.getByLabelText<HTMLSelectElement>("数字人预览来源").value).toBe("1");
+  expect(screen.getByRole("combobox", { name: "数字人预览来源" }).textContent).toBe("视频 2");
 });
 
 // 时长直接更新已添加的开场；移除后沿用共用按钮关闭设置。
@@ -184,7 +185,8 @@ test.each(["overlay", "circle"] as const)("工作区选择 %s 后保存模式和
   render(<TemplateWorkspace selection={{ templateId: null, name: "叠加布局", description: "" }} onHome={() => {}} />);
   fireEvent.click(await screen.findByRole("tab", { name: "画面布局" }));
   fireEvent.click(screen.getByText("启用同屏"));
-  fireEvent.change(screen.getByLabelText("同屏布局"), { target: { value: mode } });
+  fireEvent.click(screen.getByRole("combobox", { name: "同屏布局" }));
+  fireEvent.click(screen.getByRole("option", { name: mode === "overlay" ? "人物叠加" : "圆形头像" }));
   fireEvent.change(screen.getByLabelText("数字人X %"), { target: { value: "0" } });
   fireEvent.change(screen.getByLabelText("数字人Y %"), { target: { value: "70" } });
   expect(screen.queryByRole("button", { name: "编辑圆形蒙版" })).toBeNull();
@@ -196,9 +198,9 @@ test.each(["overlay", "circle"] as const)("工作区选择 %s 后保存模式和
   }
   expect(screen.queryByLabelText("素材宽度 %")).toBeNull();
   expect(screen.queryByRole("option", { name: "小窗画中画" })).toBeNull();
-  const checkbox = screen.getByLabelText<HTMLInputElement>("同屏时去除数字人背景");
-  expect(checkbox.checked).toBe(mode === "overlay");
-  expect(checkbox.disabled).toBe(mode === "circle");
+  const toggle = screen.getByRole<HTMLButtonElement>("switch", { name: "同屏时去除数字人背景" });
+  expect(toggle.getAttribute("aria-checked")).toBe(String(mode === "overlay"));
+  expect(toggle.disabled).toBe(mode === "circle");
   if (mode === "circle") expect(screen.getByLabelText("头部圆形留量（倍）").closest('section[aria-label="素材与数字人同屏"]')?.textContent).toContain("素材与数字人同屏");
   else expect(screen.queryByLabelText("头部圆形留量（倍）")).toBeNull();
   fireEvent.submit(screen.getByRole("button", { name: "保存模板" }).closest("form")!);
@@ -240,15 +242,16 @@ test("添加和移除圆形开场，保留上下蒙版、同屏头像、取景�
   expect(screen.getByLabelText<HTMLInputElement>("开场时长（秒）").value).toBe("3.5");
   fireEvent.click(screen.getByRole("tab", { name: "画面布局" }));
   fireEvent.click(screen.getByLabelText("启用同屏"));
-  fireEvent.change(screen.getByLabelText("同屏布局"), { target: { value: "circle" } });
+  fireEvent.click(screen.getByRole("combobox", { name: "同屏布局" }));
+  fireEvent.click(screen.getByRole("option", { name: "圆形头像" }));
   fireEvent.click(screen.getByRole("tab", { name: "画面对象" }));
   fireEvent.click(screen.getByRole("button", { name: "移除当前画面对象" }));
   expect(screen.queryByRole("button", { name: "编辑圆形蒙版" })).toBeNull();
   expect(screen.queryByLabelText("圆形蒙版设置")).toBeNull();
   expect(screen.getByRole("button", { name: "编辑上下蒙版对象" })).toBeDefined();
   fireEvent.click(screen.getByRole("tab", { name: "画面布局" }));
-  expect(screen.getByLabelText<HTMLSelectElement>("同屏布局").value).toBe("circle");
-  expect(screen.getByLabelText<HTMLInputElement>("启用同屏").checked).toBe(true);
+  expect(screen.getByRole("combobox", { name: "同屏布局" }).textContent).toBe("圆形头像");
+  expect(screen.getByRole("switch", { name: "启用同屏" }).getAttribute("aria-checked")).toBe("true");
   expect(screen.getByLabelText<HTMLInputElement>("头部圆形留量（倍）").value).toBe("2.1");
   expect(screen.getByLabelText<HTMLInputElement>("预览取景 X（%）").value).toBe("27");
   expect(screen.getByLabelText("预览取景 X（%）").closest('section[aria-label="素材与数字人同屏"]')?.textContent).toContain("素材与数字人同屏");

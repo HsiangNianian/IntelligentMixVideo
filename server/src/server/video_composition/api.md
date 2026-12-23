@@ -1,6 +1,6 @@
 # 视频合成接口文档
 
-本文按当前 `router.py`、`schema.py`、`segmented.py` 和 `service.py` 实现整理，更新日期为 2026-12-18。
+本文按当前 `router.py`、`schema.py`、`segmented.py` 和 `service.py` 实现整理，更新日期为 2026-12-22。
 
 ## 1. 接口概览
 
@@ -11,11 +11,15 @@
 | POST | `/api/v1/video-compositions` | 创建异步合成任务 |
 | POST | `/api/v1/video-compositions/segmented` | 用已准备的片头、素材组和片尾创建 ME / TC 混剪任务 |
 | POST | `/api/v1/video-compositions/playground` | 复用固定中英样本，按新模板创建合成任务 |
+| POST | `/api/v1/video-compositions/overlays` | 上传端侧渲染的透明 WebM，无损重封装并发布至 ZOS 返回 `overlayUrl` |
+| POST | `/api/v1/video-compositions/materials/check` | 按 SHA-256 批量检查镜头素材是否已在 ZOS 存在（零流量秒传） |
+| POST | `/api/v1/video-compositions/materials` | 上传本地镜头视频/图片至 ZOS，按内容哈希自动去重复用 |
+| POST | `/api/v1/video-compositions/tts` | 调用千问 `qwen3-tts-flash` 按分镜时长合成配音并去重发布至 ZOS 返回 `audioUrl` |
 | GET | `/api/v1/video-compositions/{taskId}` | 查询状态和成片地址 |
 | GET | `/api/v1/video-compositions/{taskId}/logs?module=...` | 按模块读取本机任务日志或全部错误详情 |
 | POST | `/api/v1/video-compositions/{taskId}/segment-match-callback?token=...` | 素材库向 IMV 回传匹配结果 |
 
-当前模块没有任务列表、取消、删除、重新执行失败任务或重新发送最终通知接口。普通创建接口没有调用方幂等键，重复 POST 会创建新的任务；响应丢失时不要盲目重复提交。操练场支持下述可选 `requestId`，用于找回已受理的同一次提交。
+当前模块没有任务列表、取消、删除、重新执行失败任务或重新发送最终通知接口。普通合成、分段混剪和操练场均支持可选的 `requestId`。响应丢失时可用同一 ID 和相同请求体找回原任务，未提供 ID 时重复 POST 会创建新任务。
 
 创建任务后保存返回的任务 ID，接收最终通知或查询任务取得视频地址。普通入口根据原始 `text`／`copy` 和顶层 `audioUrl` 判断模式，分段入口固定为 `segmented`。两者共用模板、IMS、ZOS、查询和通知。`compositionMode` 是内部字段，调用方不能覆盖。
 
@@ -104,7 +108,7 @@ ME 与 TC 共用下列规则，无需新增参数。中段缺口超过 0.2 秒�
 
 后两种是从原成功样本派生的准备快照，`task_id` / `status` 记录原准备结果的来源，并不表示它们各自已跑过新的云端合成。情景展示按原素材顺序取时长至少 2 秒的片段，取到覆盖配音为止；实际为原列表第 1、2、3、8、9、10 段，共 21.333333 秒，组装时裁尾至 20.44 秒。新闻体的首段源视频长 3.1 秒。素材时长在初始化时经 FFprobe 核实，存入 `material_durations`，运行时不重新探测。
 
-替换为全新内容时，使用开启中英文标题与字幕的已保存模板，通过普通合成接口执行一次。IP口播提供 `text`、视频、配音，需匹配时显式传 `materials`；情景展示用 `copy`、配音及素材；新闻体用素材和 `videoDuration`，仅准备中英文标题、不生成字幕。标题和情景展示的 `copy` 在普通接口中可选，准备完整文字样本时应填写。等待成功并校验中英结果后，将该任务的 `task_id`、`status` 和 `data` 中的 `request`、`duration_ms`、`segmentation`、`matches`／`material_durations` 封存为对应模式的 JSON，`request.callbackUrl` 清空，不保存凭据和渲染产物；文件随服务端包发布。复用已有封存结果时，保留文字的原译文与时序、核实所选素材足够覆盖目标时长，并验证派生样本的合成时间线。媒体链接需长期有效；运行时不依赖原任务是否还在数据库中，不从执行日志恢复样本。
+替换为全新内容时，使用开启中英文标题与字幕的已保存模板，通过普通合成接口执行一次。IP口播提供 `text`、视频、配音，需匹配时传入非空的 `materials` 数组；情景展示用 `copy`、配音及素材；新闻体用素材和 `videoDuration`，仅准备中英文标题、不生成字幕。标题和情景展示的 `copy` 在普通接口中可选，准备完整文字样本时应填写。等待成功并校验中英结果后，将该任务的 `task_id`、`status` 和 `data` 中的 `request`、`duration_ms`、`segmentation`、`matches`／`material_durations` 封存为对应模式的 JSON，`request.callbackUrl` 清空，不保存凭据和渲染产物；文件随服务端包发布。复用已有封存结果时，保留文字的原译文与时序、核实所选素材足够覆盖目标时长，并验证派生样本的合成时间线。媒体链接需长期有效；运行时不依赖原任务是否还在数据库中，不从执行日志恢复样本。
 
 操练场复制原输入（替换模板并清空业务回调）、时长、中文切片与中英关键词/译文、匹配结果和素材时长；新模板及 Remotion 资产在受理时固定，全部准备结果与新任务原子保存。之后只组装 Timeline、渲染 Remotion、提交 IMS 和转存 ZOS，不再调用 ASR、切片、翻译、素材匹配或素材时长探测。任务恢复同样使用自己的快照；旧任务的渲染结果、IMS 句柄、回调令牌和凭据不继承。IMS 凭据仍遵循原请求头与服务端配置规则。
 
@@ -132,14 +136,15 @@ ME 与 TC 共用下列规则，无需新增参数。中段缺口超过 0.2 秒�
 | `overlayUrl` | string/null | 否 | 客户端已渲染的透明叠加视频公网 HTTP(S) 直链（VP8/VP9 + `yuva420p` + `alpha_mode=1` WebM）；空字符串 `""` 按 null 处理。提供后跳过服务端 Remotion 渲染与浏览器环境检查，由服务端下载校验、无损 `ffmpeg -c:v copy` 重封装并发布至 ZOS 后注入 IMS 叠加轨 |
 | `styleId` | string(UUID) | 是 | 已保存的云端模板 ID；后台从服务端模板存储读取 |
 | `title` | string/null | 否 | 标题；省略、null 或全空白时不生成标题 |
-| `materials` | array | 纯素材必填 | 纯素材必须非空、按数组顺序播放；standard 省略为纯数字人，显式 `[]` 匹配但不指定候选，非空数组指定候选；不接受 null |
+| `materials` | array | 纯素材必填 | 标准口播省略该字段或传 `[]` 时只用数字人画面，非空数组才参与匹配。纯素材模式必须传入非空数组，按顺序播放。各模式均不接受 `null` |
 | `packRules` | object | 否 | 当前仅 `backgroundMusic` 生效 |
 | `processRules.videoDuration` | number | materials_silent | 秒制有限正数，允许小数，不接受布尔值或数字字符串；其他模式不使用，可省略或为 null |
+| `processRules.shotDurations` | number[] | 否 | 带 `overlayUrl` 的纯素材分镜按 `materials` 顺序逐镜指定秒数（如 `[1.5, 2, 1.5]`），数量须相同。每镜为 0.1 秒的正整数倍，总长不超过 600 秒，无声时须等于 `videoDuration`。无效请求返回 422 |
 | `callbackUrl` | string/null | 否 | IMV 向业务系统发送最终结果的 HTTP(S) 地址；省略或 null 不通知 |
 
 `text`／`copy` 的缺省、null、空串或全空白均视为无文案，非空正文保持原样。两个字段同时非空，或提供非空文案但未提供 `audioUrl`，均在受理前返回 422，不创建任务。两者不再是同义字段：数字人调用方使用 `text`，纯素材调用方使用 `copy`；无声请求不再允许附带非空口播文案。
 
-纯数字人模式仍对 `audioUrl` 执行 ASR，组装前以原始音频总时长与数字人画面轨时长的较小值确定时间线；字幕由输入文案与 ASR 对齐后的 segmentation 切片确定，并受模板字幕对象显示区间限制。模板效果、背景音乐、IMS 渲染、ZOS 视频与 PNG 转存、查询和终态通知沿用相同流程。此前省略 `materials` 也会匹配；需要保留该行为的调用方应显式传入 `[]`。已判定模式保存在 MySQL `video_compositions.data.request.compositionMode`，后续组装、Remotion 与恢复使用该值；没有此字段的旧任务仍按原 `videoUrl`／`audioUrl` 规则解释保存的快照，不使用新规则重判，也不重新解释原始请求日志。
+纯数字人模式仍对 `audioUrl` 执行 ASR，组装前以原始音频总时长与数字人画面轨时长的较小值确定时间线；字幕由输入文案与 ASR 对齐后的 segmentation 切片确定，并受模板字幕对象显示区间限制。模板效果、背景音乐、IMS 渲染、ZOS 视频与 PNG 转存、查询和终态通知沿用相同流程。此前用 `materials: []` 启用匹配的调用方，现在需要提供至少一条候选素材。已判定模式保存在 MySQL `video_compositions.data.request.compositionMode`，后续组装、Remotion 与恢复使用该值；没有此字段的旧任务仍按原 `videoUrl`／`audioUrl` 规则解释保存的快照，不使用新规则重判，也不重新解释原始请求日志。
 
 普通 standard 任务（包含纯数字人与素材匹配）在组装前统一按 ASR 音频和数字人画面轨的较短时长裁尾，画面轨时长向下取整到毫秒。截点之后的切片、匹配不进入合成；跨截点的中英文字幕与关键词保留完整文字，只缩短显示时间。原始 ASR、切片、翻译和匹配流程不变，回执保留在执行日志，IMS 与 Remotion 使用同一裁后快照。恢复时复用已保存的探测与裁剪结果；已保存 Remotion 结果的历史任务和操练场封存样本保持原时长。
 
@@ -174,13 +179,13 @@ URL 不接受 Markdown 链接、空白、用户名密码或 `#fragment`，允许
 
 以下名称仅在接口内部使用，无需传入。通过上述文案互斥及配音校验后，非空 `text` 为 `standard`；没有非空 `text`、有顶层 `audioUrl` 为 `materials_voice`（`copy` 可省略）；没有顶层配音及非空文案为 `materials_silent`。`videoUrl` 和 `packRules.backgroundMusic.audioUrl` 不参与判断，地址缺省或 null 均视为没有。
 
-- `standard`：仍需非空文案、数字人视频和配音。省略 `materials` 跳过匹配，数字人铺满音频；显式数组保留匹配流程。保存请求时保留 `materials` 缺省状态，旧任务依据已保存字段恢复，不重新解释原始日志。
+- `standard`：仍需非空文案、数字人视频和配音。省略 `materials` 或传 `[]` 时跳过匹配，全程使用数字人画面。仅非空数组启用素材匹配。新版受理时在执行快照中统一省略空列表，旧进程领取后也会跳过匹配。幂等校验仍使用原始 JSON，同一 `requestId` 在省略字段与传 `[]` 之间切换会返回 409。
 - `materials_voice`：ASR 获取配音原始总时长（含静音）；有文案才进行字幕切片，没有文案不生成字幕。按素材顺序铺满完整配音，字幕间隙不影响画面，不调用素材匹配。
 - `materials_silent`：以 `processRules.videoDuration` 为总长，跳过 ASR、正文切片和匹配，有非空标题时只调用一次模型提取标题关键词；始终不生成字幕，新请求不得附带非空 `text/copy`。请求 `title` 使用模板标题样式与时间区间，保留原文换行、标点和模板花字及动画，按返回的 `title_keyword` 应用模板关键词样式。标题为空就不显示，也不调用提词模型。
 
 实际调用素材匹配时，服务端通过 FFprobe 探测 `audioUrl` 文件总秒数，以不主动舍入的浮点数写入上游请求 `audio_duration`；调用方无需新增参数。探测失败或时长无效时省略该字段并继续匹配，在任务 `matching` 日志的 `output` 中记录 `audio_duration_omitted`、`audio_duration_sent: false`、原因与脱敏异常详情。此值只用于匹配，原有 ASR 总时长和合成规则不变；不匹配的模式不探测，也不发送 `videoDuration`。
 
-两个纯素材模式均使用后端 FFprobe 读取视频流实际时长，图片默认每张 3 秒。按顺序探测至足够覆盖目标，不访问后续未使用素材。`materials_voice` 素材总时长不足且最后一项是图片时，将这张图片延长至完整配音结束，其余素材时长与顺序保持不变；只有一张图片时覆盖整段配音。末尾是视频或处于 `materials_silent` 时，时长不足仍报 `materials_duration_insufficient`。视频无法读取或缺少有效视频流时长报 `material_probe_failed`，不拿可能更长的容器音轨时长代替。POST 先返回任务 ID，以上错误通过查询与终态回调报告，不提交 IMS。超长时裁切最后实际使用的素材（图片也可裁短），相等则完整使用，不循环补足。素材时长快照（含延长后的末图时长）保存后，恢复组装不再探测。
+未指定 `processRules.shotDurations` 时，两个纯素材模式均使用后端 FFprobe 读取视频流实际时长，图片默认每张 3 秒。按顺序探测至足够覆盖目标，不访问后续未使用素材。提供 `overlayUrl` 或使用 `materials_voice` 时，若素材总时长不足且最后一项是图片，将这张图片延长至成片结束，其余素材时长与顺序保持不变；只有一张图片时覆盖整段成片。末尾是视频或未提供 `overlayUrl` 的 `materials_silent` 任务，时长不足仍报 `materials_duration_insufficient`。视频无法读取或缺少有效视频流时长报 `material_probe_failed`，只有 FFprobe 确认文件仅含一个视频流且没有其他流时，才可用容器时长补充缺失的流时长。POST 先返回任务 ID，以上错误通过查询与终态回调报告，不提交 IMS。超长时裁切最后实际使用的素材（图片也可裁短），相等则完整使用，不循环补足。素材时长快照（含延长后的末图时长）保存后，恢复组装不再探测。
 
 模板里有 Remotion 字效作用于标题或底部字幕（`remotion` 轨道的 `text_target`）时，这段文字由叠加视频显示，IMS 时间线不生成对应的标题或字幕，也不为它补默认样式；Remotion 片段本身不进入 IMS 时间线。
 
@@ -504,7 +509,7 @@ ZOS_DELETE_OBJECTS=false
 - `COMPOSITION_PUBLIC_BASE_URL` 可填 `http://公网IP:端口` 或 HTTPS 域名，可包含部署路径前缀；不要附加 `/api/v1/video-compositions`，不能包含查询参数。应确保生成的回调路径能到达该后端。
 - 任务已保存的回调地址和截止时间不会随 `.env` 修改而更新；本地超时也不代表云端任务已被取消。
 
-素材匹配使用 `SEGMENT_MATCH_BASE_URL` 和可选的 `SEGMENT_MATCH_AUTHORIZATION`，仅 standard 显式传 `materials` 时要求匹配地址。两个纯素材模式不依赖匹配配置；普通 standard 任务及包含视频素材的纯素材任务，服务端 PATH 还须有 `ffprobe`，单个探测使用 `COMPOSITION_HTTP_TIMEOUT_SECONDS` 超时，取消或超时回收子进程。FFprobe 白名单包含 HTTP 代理所需的 `httpproxy`；探测失败的退出码及脱敏 stderr 保存到 `timeline.json` 的 `error_log`，查询与回调仍返回固定错误摘要。无语音模式不依赖 ASR，有非空标题时需要切片模型配置；有语音模式仍依赖 ASR，有文案或非空标题时要求切片配置。所有模式仍需 IMS、ZOS、数据库和 FFmpeg；缺少所需配置或工具时受理返回 503。参见 `server/.env.example`。
+素材匹配使用 `SEGMENT_MATCH_BASE_URL` 和可选的 `SEGMENT_MATCH_AUTHORIZATION`，仅 `standard` 模式传入非空 `materials` 数组时要求匹配地址。两个纯素材模式不依赖匹配配置；普通 standard 任务及包含视频素材的纯素材任务，服务端 PATH 还须有 `ffprobe`，单个探测使用 `COMPOSITION_HTTP_TIMEOUT_SECONDS` 超时，取消或超时回收子进程。FFprobe 白名单包含 HTTP 代理所需的 `httpproxy`；探测失败的退出码及脱敏 stderr 保存到 `timeline.json` 的 `error_log`，查询与回调仍返回固定错误摘要。无语音模式不依赖 ASR，有非空标题时需要切片模型配置；有语音模式仍依赖 ASR，有文案或非空标题时要求切片配置。所有模式仍需 IMS、ZOS、数据库和 FFmpeg；缺少所需配置或工具时受理返回 503。参见 `server/.env.example`。
 
 ## 7. 可选的客户端 IMS 配置
 
@@ -533,7 +538,14 @@ AccessKey ID/Secret 必填，临时凭据填写 SecurityToken；地域与官方 
 
 当请求携带 `overlayUrl`（客户端已渲染的透明 WebM 叠加层）时：
 - 受理阶段按公网 URL 规则校验（拒绝非公网 IP、localhost、空白、用户信息及 `#fragment`），并预检服务端具备 `ffprobe`、`ffmpeg` 及 `libvpx-vp9`/`libvpx` 解码器支持（缺失返回 503，不触发前序付费调用）。
+- 传入 `processRules.shotDurations` 时，每张图片按指定时长展示，每段视频从头裁取指定时长，视频过短时任务以 `materials_duration_insufficient` 失败。配音实测总长与分镜总长相差不超过 50 毫秒时仅调整末镜，超过时任务以 `storyboard_duration_mismatch` 失败。未传时沿用按素材顺序铺满成片的规则。
 - `overlayUrl` 任务在数据库中使用 `ovl_` 状态前缀（如 `ovl_queued`、`ovl_processing`），防止混合版本部署时被旧版工作进程误领并丢弃 `overlayUrl`；对外状态查询与通知仍返回标准状态。
 - `template` 阶段跳过服务端 Remotion 隔离渲染环境检查及服务端浏览器字幕容量测量，不依赖服务端 Chromium。
-- `assembling` 阶段对纯素材图片底片允许延长末图至目标时长；通过 SSRF 防护客户端下载文件（上限 512 MiB），先核验分辨率（≤ 4096×4096 且像素 ≤ 4096×2160）与时长上限（≤ 600 秒），再在受限子进程（CPU/内存与线程限制）内以 `libvpx-vp9`/`libvpx` 核验 WebM/Matroska 容器、VP8/VP9 编码、`yuva420p` 像素格式及 `alpha_mode=1` 标签；随后执行无损 `ffmpeg -c:v copy` 重封装补齐流级 `DURATION` 标签与准确容器时长（不重编码），上传 ZOS `overlay.webm` 后复用原有叠加轨注入 IMS（显示时长取实测时长与目标成片时长的较小值）。
+- 未指定逐镜时长时，`assembling` 阶段对纯素材图片底片允许延长末图至目标时长；通过 SSRF 防护客户端下载文件（上限 512 MiB），先核验分辨率（≤ 4096×4096 且像素 ≤ 4096×2160）与时长上限（≤ 600 秒），再在受限子进程（CPU/内存与线程限制）内以 `libvpx-vp9`/`libvpx` 核验 WebM/Matroska 容器、VP8/VP9 编码、`yuva420p` 像素格式及 `alpha_mode=1` 标签；随后执行无损 `ffmpeg -c:v copy` 重封装补齐流级 `DURATION` 标签与准确容器时长（不重编码），上传 ZOS `overlay.webm` 后复用原有叠加轨注入 IMS（显示时长取实测时长与目标成片时长的较小值）。
 - 失败时按阶段落入 `remotion` 日志模块，对应错误码：`overlay_download_failed`、`overlay_invalid`、`overlay_remux_failed`、`overlay_upload_failed`。
+- 客户端也可通过 `POST /api/v1/video-compositions/overlays`（`multipart/form-data`，字段 `file`）直接上传端侧渲染的透明 WebM：服务端完成上述尺寸/时长/Alpha 核验、确定性无损 `ffmpeg -c:v copy -fflags +bitexact` 重封装后，按产物 `SHA-256` 生成固定对象路径 `imv/video_composition/overlays/{sha256[:2]}/{sha256}.webm`，先通过 ZOS `head_object` 判重并核验匿名可读，已存在则跳过重复上传并标记 `reused: true`，最终返回 HTTP 201 与 `{overlayUrl, duration, width, height, fps, frames, bytes, sha256, reused}`（空文件或非法透明视频返回 422，超过 512 MiB 返回 413，缺少 `libvpx` 或 ZOS 配置返回 503）；同一批多套镜头排序方案可直接复用返回的 `overlayUrl`。
+- 本地镜头素材复用与上传：
+  - `POST /api/v1/video-compositions/materials/check` 接收 `{items: [{sha256, size, ext}]}`（最多 50 条，支持 `mp4/mov/webm/mkv/jpg/jpeg/png/webp`，`.jpeg` 规范化为 `.jpg`），按 `imv/video_composition/materials/{sha256[:2]}/{sha256}.{ext}` 对 ZOS 执行 `head_object` 与匿名读取核验，返回同序 `{items: [{sha256, exists, fileUrl, type}]}`，命中条目客户端可直接复用，无需重新上传视频字节。
+  - `POST /api/v1/video-compositions/materials`（`multipart/form-data`，字段 `file` 及可选 `sha256`）对未命中素材流式校验体积（≤ 200 MiB，超限返回 413）、可选摘要一致性和媒体可读性。图片须在 4000 万像素内通过格式校验和像素解码，视频时长须在 600 秒内，上传与合成均只允许单流视频回退容器时长。非法素材返回 422。校验通过后经 `zos.upload_public_if_absent` 去重上传，返回 HTTP 201 与 `{fileUrl, type, sha256, bytes, reused}`（ZOS 不可用或缺少 `ffprobe` 返回 503）。
+- 千问 TTS 分镜配音合成：
+  - `POST /api/v1/video-compositions/tts` 接收 `{shots: [{text, durationSeconds}], voice, languageType}`（至少 1 镜有效口播，空口播镜自动补静音，总时长 ≤ 600 秒，默认音色 `Cherry`），按脚本哈希先查 ZOS `imv/video_composition/tts/{sha256[:2]}/{sha256}.wav`（命中即零调用复用，返回 `reused: true`），未命中时调用百炼 `qwen3-tts-flash` 逐镜合成并以 48 kHz 单声道 WAV 对齐时长后发布至 ZOS，返回 HTTP 201 与 `{audioUrl, duration, bytes, sha256, voice, reused}`（缺少密钥/ZOS/FFmpeg 返回 503，上游失败返回 502，超语速或参数非法返回 422）。

@@ -1,7 +1,8 @@
 /** 历史会话列表和小屏抽屉复用同一内容，业务数据由工作区从本地会话库提供，不分页。 */
 import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { History, MessageSquare, PanelLeftClose, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { History, MessageSquare, PanelLeftClose } from "lucide-react";
+import { Icon } from "@/components/studio/icons";
 import { Button } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Hint } from "@/components/Hint";
@@ -169,12 +170,12 @@ function HistoryList({
         <h2 className="text-xs font-medium">历史会话</h2>
         <div className="flex items-center gap-1">
           <Hint label="刷新历史">
-            <Button variant="ghost" size="icon" aria-label="刷新历史" disabled={loading} onClick={onRefresh}>
-              <RefreshCw className={cn("size-4", loading && "animate-spin")} />
+            <Button variant="ghost" size="icon-sm" aria-label="刷新历史" disabled={loading} onClick={onRefresh}>
+              <Icon name="restart" className={cn("size-4", loading && "animate-spin")} />
             </Button>
           </Hint>
           {onCollapse && <Hint label="收起历史栏">
-            <Button variant="ghost" size="icon" aria-label="收起历史栏" onClick={onCollapse}>
+            <Button variant="ghost" size="icon-sm" aria-label="收起历史栏" onClick={onCollapse}>
               <PanelLeftClose className="size-4" />
             </Button>
           </Hint>}
@@ -182,10 +183,10 @@ function HistoryList({
       </div>
       <div className="px-3 pb-3">
         <Button
-          variant="outline" className="w-full justify-start gap-2 shadow-none"
+          variant="secondary" className="w-full justify-start gap-2 bg-brand-soft/60 text-brand-soft-fg hover:bg-brand-soft"
           onClick={onNew}
         >
-          <Plus className="size-4" />
+          <Icon name="add-circle" variant="duotone" className="size-4 text-brand" />
           新建会话
         </Button>
       </div>
@@ -223,9 +224,9 @@ function HistoryList({
               title={work.id}
               onClick={() => onSelect(work.id)}
               className={cn(
-                "min-w-0 flex-1 space-y-1 rounded-lg border border-transparent px-2.5 py-2 text-left text-sm transition-colors hover:bg-background/80 focus-visible:outline-2 focus-visible:outline-ring",
+                "min-w-0 flex-1 space-y-1 rounded-2xl px-3 py-2 text-left text-sm transition-colors hover:bg-raised/80 focus-visible:outline-2 focus-visible:outline-ring",
                 selected === work.id &&
-                  "border-brand/10 bg-brand/8 text-brand",
+                  "bg-brand-soft/65 text-brand-soft-fg",
               )}
             >
               <span className="flex items-center gap-2 font-medium">
@@ -233,7 +234,7 @@ function HistoryList({
                   className={cn(
                     "size-3.5 shrink-0",
                     selected === work.id
-                      ? "text-primary"
+                      ? "text-brand"
                       : "text-muted-foreground",
                   )}
                 />
@@ -258,12 +259,12 @@ function HistoryList({
             <Hint label={`删除「${work.title}」`}>
               <Button
                 variant="ghost"
-                size="icon"
-                className="shrink-0 text-muted-foreground hover:text-destructive"
+                size="icon-sm"
+                className="shrink-0 text-muted-foreground hover:bg-danger/10 hover:text-danger"
                 aria-label="删除聊天"
                 onClick={() => onDelete(work)}
               >
-                <Trash2 className="size-4" />
+                <Icon name="trash-bin-minimalistic" className="size-4" />
               </Button>
             </Hint>
           </div>

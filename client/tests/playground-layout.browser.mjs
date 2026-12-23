@@ -14,7 +14,7 @@ try {
   page.setDefaultTimeout(8000);
   // 足够长的模板列表让末项位于视口外；合成只返回本地样片，不发送真实任务。
   const templates = Array.from({ length: 24 }, (_, i) => ({
-    ...savedTemplate(), template_id: `style-${i}`, name: `模板 ${i}`,
+    ...savedTemplate(), template_id: i === 1 ? "1ea16850-55b4-4faf-b898-1fa35889e201" : `style-${i}`, name: `模板 ${i}`,
     cover: { source: "builtin", revision: "editor-pending", publishedRevision: "", url: "" },
   }));
   const json = await jsonListResponse(templates).json();
@@ -36,7 +36,21 @@ try {
   const video = page.getByLabel("合成视频播放器");
   await page.waitForFunction(() => document.querySelector('video[aria-label="合成视频播放器"]')?.videoHeight > 0);
   await list.getByText("模板 1", { exact: true }).click();
-  await page.getByText("styleId style-1", { exact: true }).waitFor();
+  await page.getByText(`styleId ${templates[1].template_id}`, { exact: true }).waitFor();
+
+  // 回归：已选模板的完整 UUID 换行后，短窗口仍能直接看到一整行选项和合成按钮。
+  await page.setViewportSize({ width: 1024, height: 600 });
+  assert.ok(await list.evaluate(group => {
+    const viewport = group.parentElement.getBoundingClientRect();
+    const row = group.firstElementChild.getBoundingClientRect();
+    return row.top >= viewport.top && row.bottom <= viewport.bottom;
+  }), "模板列表应至少能显示首行");
+  const submit = page.getByRole("button", { name: "开始合成" });
+  assert.ok(await submit.evaluate(button => {
+    const rect = button.getBoundingClientRect();
+    return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.bottom - 2));
+  }), "合成按钮底部应可点击");
+  await page.setViewportSize({ width: 1440, height: 800 });
 
   // 拖动左侧分隔带、键盘调整右侧分隔带，保留播放器和模板选择。
   const settings = page.getByRole("complementary", { name: "合成设置" });

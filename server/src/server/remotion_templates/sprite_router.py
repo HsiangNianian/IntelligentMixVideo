@@ -7,6 +7,7 @@ content and time as an async task that shares the overlay renders' service.
 Request and response bodies are `imv.sprite.v1` messages, mirroring the template router's framing.
 """
 
+import hashlib
 from typing import Annotated
 from uuid import UUID
 
@@ -52,16 +53,26 @@ async def _body(request: Request, message: Message) -> None:
         raise HTTPException(400, "Protobuf 请求内容无效") from exc
 
 
+def _etag_matches(if_none_match: str | None, etag: str) -> bool:
+    """Whether an `If-None-Match` header contains `etag` (allowing weak prefixes or multiple tags)."""
+    if not if_none_match:
+        return False
+    return etag in {tag.strip().removeprefix("W/").strip('"') for tag in if_none_match.split(",")}
+
+
 @router.get("", response_class=Response, responses={200: {"content": PROTOBUF_CONTENT}}, summary="查询已发布的 Sprite 目录")
-async def list_sprites(service: Service) -> Response:
+async def list_sprites(request: Request, service: Service) -> Response:
     """返回可供模板编辑添加的不可变发布条目，不包含 TSX 源码。
 
-    目录随任何人的保存、改名与删除变化，标记为不可缓存：部署链路里的 CDN 或代理不能把删除前的目录再交给客户端。
+    每次请求都必须回源核对（`no-cache`），代理不能在资产删除后返回旧目录；目录未变时通过 `ETag` 返回 304 省去正文传输。
     """
     items = await run_in_threadpool(sprites.catalog)
-    response = _response(pb.ListSpritesResponse(sprites=items))
-    response.headers["Cache-Control"] = "no-store"
-    return response
+    body = pb.ListSpritesResponse(sprites=items).SerializeToString()
+    etag = hashlib.sha256(body).hexdigest()[:24]
+    headers = {"ETag": f'"{etag}"', "Cache-Control": "no-cache"}
+    if _etag_matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=304, headers=headers)
+    return Response(body, 200, media_type=PROTOBUF_MEDIA_TYPE, headers=headers)
 
 
 @router.get(
@@ -122,15 +133,39 @@ async def get_sprite_render(task_id: UUID, service: Service) -> Response:
     return _response(await run_in_threadpool(overlays.get_sprite, str(task_id)))
 
 
+@router.get("/{sprite_id}/cover", summary="读取已发布 Sprite 的静态透明 WebP 封面")
+async def sprite_cover(sprite_id: str, request: Request, service: Service, v: str | None = None) -> Response:
+    """返回仅缓存在服务端本地磁盘的透明 WebP 缩略图，不上传对象存储；供资产列表用 `<img>` 快速展示。
+
+    版本参数 `v` 必须匹配实际封面，否则返回 404。只有匹配的版本允许长期缓存，省略版本时按 ETag 重新验证。
+    """
+    webp, etag = await sprites.cover_webp(service, sprite_id, v)
+    cache_control = "public, max-age=31536000, immutable" if v else "no-cache"
+    headers = {"ETag": f'"{etag}"', "Cache-Control": cache_control}
+    if _etag_matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=304, headers=headers)
+    return Response(webp, 200, media_type="image/webp", headers=headers)
+
+
 @router.get("/{sprite_id}/preview", response_class=HTMLResponse, summary="打开已发布 Sprite 的交互预览")
-async def sprite_preview(sprite_id: str, service: Service, overlay: bool = False) -> HTMLResponse:
+async def sprite_preview(
+    sprite_id: str, request: Request, service: Service, overlay: bool = False, version: str | None = None,
+) -> Response:
     """返回发布时复制的隔离播放器页面，不依赖源聊天仍然存在；副本丢失时按发布源码重建。
 
     `overlay=true` 使用透明背景，供模板编辑把资产叠在预览画面上；再加页面参数 `sync=1`
-    （新生成的资产支持）即由父页面通过消息逐帧驱动，无控制条和循环。
+    （新生成的资产支持）即由父页面通过消息逐帧驱动，无控制条和循环。同一版本也可能修复播放器或更新字体，
+    因此仅对版本匹配且协议有效的页面按完整 HTML 重新验证，旧协议降级页沿用 no-store。
     """
-    script, host = await sprites.preview_script(service, sprite_id)
-    return player_page(script, overlay=overlay, host=host, fonts=FontStore.for_settings(service.settings).listing())
+    script, host, preview_version = await sprites.preview_script(service, sprite_id)
+    response = player_page(script, overlay=overlay, host=host, fonts=FontStore.for_settings(service.settings).listing())
+    if version and version == preview_version:
+        etag = hashlib.sha256(response.body).hexdigest()[:24]
+        headers = {"ETag": f'"{etag}"', "Cache-Control": "no-cache"}
+        if _etag_matches(request.headers.get("if-none-match"), etag):
+            return Response(status_code=304, headers=headers)
+        response.headers.update(headers)
+    return response
 
 
 @router.get("/fonts/{weight}", summary="读取供宿主页面转交的预览字体")

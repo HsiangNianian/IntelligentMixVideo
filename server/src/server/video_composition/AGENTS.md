@@ -11,9 +11,11 @@
 - 分段受理按[接口约定](api.md#me--tc-分段混剪)限制组数、素材数并校验各组正文。可选 `requestId` 和原始 JSON 用于幂等重试，独立于操练场。分段任务及通知使用 `seg_` 前缀的数据库状态隔离旧调度器，只在存储层转换为公共状态。
 - 分段探测和回调使用 `public_http` 直连经校验的公网地址，保留原 Host 与 TLS 主机名，禁用代理和跳转。FFprobe 只读取限量暂存的文件句柄，不直接接收分段 URL。
 - `videoUrl` 的空字符串 `""` 按 null 处理，兼容请求与快照；非空地址保持原样并校验，standard 仍必须提供有效视频地址。
-- 情景展示（`materials_voice`）素材总时长不足且最后一项是图片时，仅延长末图至完整配音结束，保存补足后的时长供恢复复用；末尾视频和无声模式不自动补足。
+- 未指定逐镜时长的情景展示（`materials_voice`）或端侧叠加任务，素材总时长不足且最后一项是图片时，仅延长末图至成片结束，保存补足后的时长供恢复复用。末尾视频和未提供 `overlayUrl` 的无声模式不自动补足。
 - 恢复任务经 `CompositionRequest.from_snapshot` 读取保存的模式；没有模式字段的旧任务按原 URL 规则恢复，不按新规则重判。
 - `processRules.videoDuration` 只接受 JSON 有限正数（整数或小数），布尔值与数字字符串返回 422、不创建任务。
+- 端侧纯素材分镜的 `processRules.shotDurations` 与 `materials` 一一对应，空口播也保留画面。服务端保存实际使用的时长并按原切点恢复，校验规则见 [合成 API](api.md)。未传逐镜时长的请求沿用原排片逻辑。
+- 普通 `standard` 口播仅在 `materials` 非空时要求匹配配置并发起素材匹配。省略字段或传 `[]` 都只用数字人画面，`null` 仍返回 422。新任务的执行快照统一省略空列表，避免旧进程按字段存在性触发匹配。`raw_request` 保留原始 JSON 供幂等比对。
 - 匹配请求的可选 `audio_duration` 只来自 FFprobe 音频文件总秒数，不主动舍入、不替换 ASR 合成时钟；探测失败省略字段并继续，省略原因须落到 `matching` 模块的持久化输出。跳过匹配及恢复已有匹配任务时不新增探测。
 - 普通 standard 任务在组装前将总长统一限制为 ASR 音频与数字人画面轨时长的较小值（画面时长向下取整到毫秒）。切片、匹配及旧 `subtitle_parts` 一起裁尾，跨截点的完整中英文文字和关键词保留；原始上游结果留在执行日志。探测与裁后快照一起保存，恢复不重复探测；已生成 Remotion 结果的历史任务和操练场封存样本沿用原快照。
 
@@ -59,7 +61,7 @@
 - 双语字效（声明 `textEn` 的资产）绑定中文标题或字幕时，由同一个字效显示两种语言。两行资产每切片一个实例；四行资产按同句最多两个切片分组，原文、译文分别用换行连接，受各自长度上限及行起点上限约束。组内同时出现，行起点如 `[0, 0, 30, 30]`；不做单行退化也不朝另一语言展开。标题四行资产保留两组分行，中英行数必须一致。中文关键词照常注入（英文关键词不注入）；英文独立字效及 IMS 文字不再渲染，缺少译文按内容错误终止。
 - Remotion 的 Agent、组合器、校验、发布与编辑预览以 upstream/dev 为准；合成侧只保留 Chrome 多进程配置和合成所需的渲染适配，后续修改等真实测试反馈后再做。
 - 合成侧 Remotion 失败时，在清理前把 `worker.log` 与完整异常链私有保存（目录权限 0700）。任务状态 GET 与回调只保留安全摘要；模块日志在详情保存成功后只留摘要、可用错误码和详情路径，保存失败则保留完整脱敏诊断。异常链与 worker 输出分别按正文指纹保存，相同内容复用、不同诊断保留；与普通错误共用原子写入，只复用正文完整一致的文件，损坏时重写。排障日志接口的 `error` 选项读取详细正文。诊断写入失败不覆盖原任务错误。
-- 请求携带 `overlayUrl`（客户端渲染的透明 WebM）时，按公网 URL 校验，并在受理预检检查 `ffmpeg`/`ffprobe` 及 `libvpx-vp9`/`libvpx` 解码器支持；任务在数据库使用 `ovl_` 状态前缀与旧版工作进程隔离（对外保持公共状态）。普通创建入口同时支持可选 `requestId` UUID 幂等去重（同键换输入返回 409）。携带 `overlayUrl` 时跳过服务端 Remotion 隔离环境检查与浏览器字幕容量测量，纯素材允许单图延长至目标时长；组装阶段经 `client_overlay.prepare` 安全下载、限制分辨率（≤ 4096×4096）与时长（≤ 600 秒）、在受限子进程下用 `libvpx` 核验 `yuva420p` + `alpha_mode=1`、执行无损 `ffmpeg -c:v copy` 重封装补齐流级 `DURATION` 并上传 ZOS，随后复用 `remotion.append_track` 接入 IMS 叠加轨。所有相关步骤与错误均归类到现有 `remotion` 日志模块，不新增日志目录。
+- 请求携带 `overlayUrl`（客户端渲染的透明 WebM）时，按公网 URL 校验，并在受理预检检查 `ffmpeg`/`ffprobe` 及 `libvpx-vp9`/`libvpx` 解码器支持；普通叠加任务在数据库使用 `ovl_` 状态前缀、携带 `processRules.shotDurations` 的逐镜定时叠加任务使用 `ovlt_` 状态前缀与旧版工作进程隔离（对外保持公共状态）。普通创建入口同时支持可选 `requestId` UUID 幂等去重（同键换输入返回 409）。携带 `overlayUrl` 时跳过服务端 Remotion 隔离环境检查与浏览器字幕容量测量，纯素材允许单图延长至目标时长；组装阶段经 `client_overlay.prepare` 安全下载、限制分辨率（≤ 4096×4096）与时长（≤ 600 秒）、在受限子进程下用 `libvpx` 核验 `yuva420p` + `alpha_mode=1`、执行确定性无损 `ffmpeg -c:v copy -fflags +bitexact` 重封装补齐流级 `DURATION`，按产物 `SHA-256` 写入 `{prefix}/overlays/{sha256[:2]}/{sha256}.webm` 并通过 `zos.upload_public_if_absent` 先做 `head_object` 判重去重，随后复用 `remotion.append_track` 接入 IMS 叠加轨。客户端直传入口 `POST /api/v1/video-compositions/overlays` 在 multipart 解析落盘前即按 `Content-Length` 与流式接收字节拦截超大请求体，再复用同一 `client_overlay.ingest_file` 校验重封装与内容哈希去重发布（413/422/503 区分超限、格式非法与环境缺失），供批量镜头方案复用。所有相关步骤与错误均归类到现有 `remotion` 日志模块，不新增日志目录。
 
 ## 执行日志
 
@@ -75,3 +77,5 @@
 - 三种模式均提供随包样本；纯素材样本复用已封存的中英准备结果并核实媒体时长，来源与截取规则见 `api.md`。新增或替换样本须验证完整性与实际合成时间线，不在运行时从数据库或执行日志补齐。
 - 操练场可选 `requestId` UUID 标识一次提交；同键同样本/模板返回已持久化任务，不重新准备或渲染，同键不同输入返回 409。数据库任务主键约束并发受理，重启保留去重；不带键的旧客户端仍每次创建新任务。请求头凭据不参与幂等比较，也不替换原任务绑定的凭据。
 - 共享的 ZOS S3 客户端遵循 `HTTP(S)_PROXY`/`NO_PROXY`，大文件串行分片上传，保持 TLS 校验。
+- 本地镜头素材秒传与上传（`material_upload.py`）：`POST /api/v1/video-compositions/materials/check` 与 `POST /api/v1/video-compositions/materials` 统一按文件内容 SHA-256 写入 `imv/video_composition/materials/{sha256[:2]}/{sha256}.{ext}`，复用 `zos.check_public_object` 与 `zos.upload_public_if_absent` 在客户端上传前零流量秒传、上传时兜底去重，并校验扩展名白名单、体积上限（200 MiB）与媒体有效性。图片通过像素上限检查后必须实际解码。视频时长规则与合成探测一致，仅确认单流后可回退容器时长。
+- 千问 TTS 配音合成（`qwen_tts.py`）：`POST /api/v1/video-compositions/tts` 复用 `ASRSettings.dashscope_api_key` 调用百炼 `qwen3-tts-flash`，按每镜 0.1 秒格（48 kHz 单声道 PCM，超长双级 `atempo` 保音高加速、不足/空镜补静音）拼接标准 WAV，并以脚本内容哈希先查 ZOS `imv/video_composition/tts/{sha256[:2]}/{sha256}.wav` 实现零计费秒传复用。

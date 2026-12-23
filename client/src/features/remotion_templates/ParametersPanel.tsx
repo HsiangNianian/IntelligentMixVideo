@@ -233,7 +233,10 @@ export function ParametersPanel({
           模板参数
           <span
             role="status"
-            className="ml-auto text-xs font-normal text-muted-foreground"
+            className={cn(
+              "ml-auto rounded-full px-2.5 py-0.5 text-xs font-medium",
+              dirty ? "bg-warning/12 text-warning" : version && !readOnly ? "bg-success/12 text-success" : "bg-raised text-fg-muted",
+            )}
           >
             {readOnly
               ? "历史版本 · 只读"
@@ -383,7 +386,7 @@ function TextBlockParameters({sections, title, values, disabled, onChange, onVal
   /** 一张特效卡片：开关在标题旁，关掉时卡片内容变淡但仍可调整。 */
   const effect = (card: EffectCard) => {
     const on = card.toggle ? values[card.toggle.key] !== false : true;
-    return <section key={card.id} aria-label={card.title} className="space-y-3 rounded-lg border p-3">
+    return <section key={card.id} aria-label={card.title} className="space-y-3 rounded-2xl border border-line bg-raised/45 p-3.5">
       <div className="flex items-center justify-between gap-2">
         <h4 className="text-sm font-medium">{card.title}</h4>
         {card.toggle && values[card.toggle.key] !== undefined && <Switch aria-label={`应用：${card.title}`} checked={on} disabled={disabled} onCheckedChange={(checked) => onChange(card.toggle!.key, checked)} />}

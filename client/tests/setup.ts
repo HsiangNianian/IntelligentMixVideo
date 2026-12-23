@@ -31,6 +31,7 @@ process.env.IMV_COMMIT = "abc1234";
 const { cleanup } = await import("@testing-library/react");
 // 字效会话存储同样在浏览器全局对象之后加载；每例使用独立内存实现，不调用 Tauri。
 const { resetUpdates } = await import("@/features/updates/store");
+const { resetPreviewCache } = await import("@/features/sprites/previewCache");
 const { memoryStorage, setStorage } = await import("@/features/remotion_templates/localSessions");
 
 /**
@@ -84,6 +85,7 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   resetUpdates();
+  resetPreviewCache();
   clearMocks();
   Reflect.deleteProperty(globalThis, "isTauri");
   mock.restore();

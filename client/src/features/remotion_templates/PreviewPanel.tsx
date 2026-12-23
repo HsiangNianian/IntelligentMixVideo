@@ -3,7 +3,8 @@
  * 清理消息监听和就绪超时。未填关键词时以示例关键词预览（见 `sampleKeywords`），参数本身不变。
  */
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Film, FolderOpen, Maximize, RotateCcw } from "lucide-react";
+import { FolderOpen, Maximize } from "lucide-react";
+import { Icon } from "@/components/studio/icons";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { apiUrl } from "./api";
@@ -158,11 +159,11 @@ export function PreviewPanel({
   const aspect = c ? c.width / c.height : 9 / 16;
   return (
     <section aria-label="实时预览" className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-canvas lg:bg-surface">
-      <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line bg-surface px-4 text-[13px] font-medium">
-        <Film className="size-4" />
+      <header className="flex h-14 shrink-0 items-center gap-2 border-b border-line bg-surface px-4 text-sm font-medium">
+        <Icon name="video-frame-play-vertical" variant="duotone" className="size-4 text-brand" />
         预览
         {version && (
-          <span className="rounded bg-brand/10 px-1.5 py-0.5 font-mono text-[10px] text-brand">
+          <span className="rounded-full bg-brand-soft px-2 py-0.5 font-mono text-[11px] font-medium text-brand-soft-fg">
             V{version.number}
           </span>
         )}
@@ -187,7 +188,7 @@ export function PreviewPanel({
           <div
             ref={stage}
             aria-label="字效画布"
-            className="relative overflow-hidden rounded-sm border border-line-strong bg-black text-white shadow-lift"
+            className="relative overflow-hidden rounded-2xl border border-line-strong bg-black text-white shadow-lift"
             style={{ width: `min(100cqw, ${100 * aspect}cqh)`, aspectRatio: aspect }}
           >
             {/* 先读元数据再播放，避免 WebKitGTK 直接自动播放较大 blob 时的解码错误。 */}
@@ -219,7 +220,7 @@ export function PreviewPanel({
             )}
             {!version && !background && (
               <div className="absolute inset-0 flex flex-col items-center justify-center px-6 text-center">
-                <Film className="mb-3 size-7 text-white/60" />
+                <Icon name="video-frame-play-vertical" className="mb-3 size-8 text-white/60" />
                 <p className="text-[13px] font-medium">你的字效将在这里呈现</p>
                 <p className="mt-2 text-xs leading-relaxed text-white/60">
                   先在左侧描述想法，再用视频背景查看效果
@@ -262,7 +263,7 @@ export function PreviewPanel({
               value={link}
               disabled={pending || rendering}
               onChange={(event) => setLink(event.target.value)}
-              className="h-8 min-w-0 text-xs"
+              className="h-8 min-w-0 rounded-full text-xs"
             />
             <Button type="submit" size="sm" variant="outline" disabled={pending || rendering}>加载</Button>
             {background && (
@@ -298,7 +299,7 @@ export function PreviewPanel({
                 disabled={pending || rendering}
                 onClick={() => setReload(reload + 1)}
               >
-                <RotateCcw />
+                <Icon name="restart" className="size-3.5" />
                 重试预览
               </Button>
             )}

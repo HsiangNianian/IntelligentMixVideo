@@ -44,12 +44,18 @@ try {
   const page = await browser.newPage({ viewport: { width: 1200, height: 900 } });
   page.setDefaultTimeout(15_000);
   const errors = [];
-  const requests = [];
+  const previewRequests = [];
+  const coverRequests = [];
   let version = "V1";
+  const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLttAAAAABJRU5ErkJggg==", "base64");
   page.on("pageerror", (error) => errors.push(error.message));
   await page.route("**/api/**", (route) => route.fulfill({ status: 404 }));
+  await page.route("**/api/sprites/review-sprite/cover**", (route) => {
+    coverRequests.push(route.request().url());
+    return route.fulfill({ contentType: "image/png", body: pixel });
+  });
   await page.route("**/api/sprites/review-sprite/preview**", (route) => {
-    requests.push(route.request().url());
+    previewRequests.push(route.request().url());
     return route.fulfill({ contentType: "text/html; charset=utf-8", body: `<p id="version">${version}</p><p id="values"></p><p id="time"></p><script>
       const channel=location.hash.slice(1);
       addEventListener('message',({data,source})=>{
@@ -61,28 +67,32 @@ try {
     </script>` });
   });
   await page.goto(`http://127.0.0.1:${server.httpServer.address().port}/__sprite_preview_test`);
-  /** 两个实际 iframe 都已执行该版本脚本，叠加已收到原摆放参数与当前时间。 */
-  async function expectVersion(name, expected) {
-    for (const kind of ["封面", "预览"]) {
-      const frame = page.frameLocator(`iframe[title="AI 资产${kind}：${name}"]`);
-      await frame.locator("#version").filter({ hasText: expected }).waitFor();
-    }
+  /** 封面走静态 img，叠加 iframe 执行该版本脚本并收到原摆放参数与当前时间。 */
+  async function expectVersion(name, expected, expectedVersionParam) {
+    const coverImg = page.locator("img").first();
+    await coverImg.waitFor({ state: "visible" });
+    assert.equal(new URL(await coverImg.getAttribute("src")).searchParams.get("v"), expectedVersionParam);
     const overlay = page.frameLocator(`iframe[title="AI 资产预览：${name}"]`);
+    await overlay.locator("#version").filter({ hasText: expected }).waitFor();
     await overlay.locator("#values").filter({ hasText: '[{"fontSize":200},{"x":300}]' }).waitFor();
     await overlay.locator("#time").filter({ hasText: /^1$/ }).waitFor();
   }
-  await expectVersion("测试资产", "V1");
-  assert.equal(requests.length, 2);
-  const firstSources = await page.locator("iframe").evaluateAll((frames) => frames.map((frame) => frame.src));
+  await expectVersion("测试资产", "V1", "v1");
+  assert.equal(coverRequests.length, 1);
+  assert.equal(previewRequests.length, 1);
+  assert.equal(await page.locator("iframe").count(), 1, "列表封面不挂载 iframe");
+  const firstOverlaySrc = await page.locator("iframe").first().getAttribute("src");
   await page.evaluate(() => window.show("v1", "改名资产"));
-  await expectVersion("改名资产", "V1");
-  assert.deepEqual(await page.locator("iframe").evaluateAll((frames) => frames.map((frame) => frame.src)), firstSources);
-  assert.equal(requests.length, 2, "改名不重新请求预览");
+  await expectVersion("改名资产", "V1", "v1");
+  assert.equal(await page.locator("iframe").first().getAttribute("src"), firstOverlaySrc);
+  assert.equal(coverRequests.length, 1, "改名不重新请求封面");
+  assert.equal(previewRequests.length, 1, "改名不重新请求叠加预览");
   version = "V2";
   await page.evaluate(() => window.show("v2", "改名资产"));
-  await expectVersion("改名资产", "V2");
-  assert.equal(requests.length, 4, "覆盖后封面和叠加各重新请求一次");
-  assert.ok(requests.slice(2).every((url) => new URL(url).searchParams.get("version") === "v2"));
+  await expectVersion("改名资产", "V2", "v2");
+  assert.equal(coverRequests.length, 2, "覆盖后封面按新版本重新请求");
+  assert.equal(previewRequests.length, 2, "覆盖后叠加重新请求一次");
+  assert.equal(new URL(previewRequests[1]).searchParams.get("version"), "v2");
   await page.evaluate(() => window.seek(2.5));
   await page.frameLocator('iframe[title="AI 资产预览：改名资产"]').locator("#time").filter({ hasText: /^1\.5$/ }).waitFor();
   assert.deepEqual(errors, []);

@@ -399,7 +399,8 @@ async function captureFrames(page) {
   await page.evaluate((frames) => window.__imvTool.setDuration(frames), request.composition.duration_frames);
   await page.evaluate((values) => window.__imvTool.setParameters(values), { ...(request.parameters ?? {}), ...(request.capture.parameters ?? {}) });
   const client = page._client();
-  await client.send("Emulation.setDefaultBackgroundColorOverride", { color: { r: 128, g: 128, b: 128, a: 1 } });
+  const background = request.capture.transparent ? { r: 0, g: 0, b: 0, a: 0 } : { r: 128, g: 128, b: 128, a: 1 };
+  await client.send("Emulation.setDefaultBackgroundColorOverride", { color: background });
   try {
     const measured = request.capture.trace ?? [];
     const motion = {};
@@ -542,10 +543,11 @@ function visibleWindow(canvas, output) {
  * `collectLines` it also names the top and bottom visual line (their canvas centre and their text), which `fitTexts`
  * uses to find where that line would sit as a single line. Render preflight (`mode: fit`) also counts laid-out
  * transparent text toward completeness: an operator may set one tier's opacity to zero. Only painted text contributes
- * geometry; generation still requires visible text.
+ * geometry; generation still requires visible text. A per-line probe supplies the physical `tierIndex` so that
+ * matching text on a different line cannot contribute to this line's visibility or bounds.
  */
-function textFitProblems(page, needle, placement, collectLines = false) {
-  return page.evaluate((needle, minLine, tolerance, placement, countTransparentText, collectLines) => {
+function textFitProblems(page, needle, placement, { collectLines = false, tierIndex = null } = {}) {
+  return page.evaluate((needle, minLine, tolerance, placement, countTransparentText, collectLines, tierIndex) => {
     const canvasNode = document.querySelector("[data-imv-validation-canvas]");
     const layer = document.querySelector("[data-imv-host-layer]")?.firstElementChild;
     if (!canvasNode || !layer) return null;
@@ -636,6 +638,8 @@ function textFitProblems(page, needle, placement, collectLines = false) {
       }
       return at === wanted.length;
     };
+    // Legacy components have no tier markers. With markers, keep every painted copy in the requested tier only.
+    const tier = tierIndex !== null && layer.querySelector("[data-imv-tier]") ? String(tierIndex) : null;
     const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
     const problems = new Set();
     const parts = []; // each text node's text, in document order, for the completeness check below
@@ -647,6 +651,7 @@ function textFitProblems(page, needle, placement, collectLines = false) {
     // `segments` holds the line's text pieces, ordered by their left edge when the top and bottom lines are needed.
     const rows = [];
     for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      if (tier !== null && node.parentElement?.closest("[data-imv-tier]")?.getAttribute("data-imv-tier") !== tier) continue;
       const shown = compact(node.nodeValue);
       if (!shown || !(wanted.includes(shown) || shown.includes(wanted)) || !node.parentElement || getComputedStyle(node.parentElement).visibility !== "visible") continue;
       const isPainted = painted(node.parentElement);
@@ -723,7 +728,7 @@ function textFitProblems(page, needle, placement, collectLines = false) {
       problems: [...problems], readable, area, extent, view, lines: rows.length,
       ...(collectLines ? { first: describe(ordered[0]), last: describe(ordered.at(-1)) } : {}),
     };
-  }, needle, MIN_LINE_HEIGHT, FIT_TOLERANCE, placement, ["fit", "capacity"].includes(request.mode), collectLines);
+  }, needle, MIN_LINE_HEIGHT, FIT_TOLERANCE, placement, ["fit", "capacity"].includes(request.mode), collectLines, tierIndex);
 }
 
 /** No host transform: generation checks mount the Sprite over the whole canvas where it was laid out. */
@@ -753,7 +758,7 @@ async function measureTextFit(page, needle, frames = sampleFrames(request.compos
     await page.evaluate((target) => window.__imvTool.setFrame(target), frame);
     const error = await page.evaluate(() => window.__imvRuntimeError ?? null);
     if (error) return { error, frame, shown: verdicts.length, full: 0, fits: false, readable: false, lines: 0, extent: null, first: null, last: null, problems: [] };
-    const verdict = await textFitProblems(page, needle, placement, collectLines);
+    const verdict = await textFitProblems(page, needle, placement, { collectLines });
     if (verdict) verdicts.push({ ...verdict, frame });
   }
   const largest = Math.max(0, ...verdicts.map((verdict) => verdict.area));
@@ -1037,7 +1042,7 @@ async function lineSyncProblem(page, lines) {
       await page.evaluate((target) => window.__imvTool.setFrame(target), frame);
       if (await page.evaluate(() => window.__imvRuntimeError ?? null)) return null; // the fit measurement reports it
       const shown = [];
-      for (const line of lines) shown.push((await textFitProblems(page, line, UNPLACED)) !== null);
+      for (const [tierIndex, line] of lines.entries()) shown.push((await textFitProblems(page, line, UNPLACED, { tierIndex })) !== null);
       // The composed instance (`data-imv-instance`) each text node of a line belongs to.
       for (const owner of await page.evaluate((lines) => {
         const layer = document.querySelector("[data-imv-host-layer]")?.firstElementChild;
@@ -1093,7 +1098,7 @@ async function cueHoldProblem(page, line, lineCount = 2) {
       if (frame < 0 || frame > last) continue;
       await page.evaluate((target) => window.__imvTool.setFrame(target), frame);
       if (await page.evaluate(() => window.__imvRuntimeError ?? null)) return null; // the fit measurement reports it
-      const verdict = await textFitProblems(page, line, UNPLACED);
+      const verdict = await textFitProblems(page, line, UNPLACED, { tierIndex: 0 });
       if (verdict && !verdict.problems.length) return null;
     }
     return `With every later line starting on the last frame, so a cue effect stays at its start for the whole hold, the first line `
@@ -1127,7 +1132,10 @@ async function lineJumpProblem(page, lines, layout = {}) {
         await page.evaluate((target) => window.__imvTool.setFrame(target), frame);
         if (await page.evaluate(() => window.__imvRuntimeError ?? null)) return null; // the fit measurement reports it
         const shown = [];
-        for (const line of lines.slice(0, index)) shown.push((await textFitProblems(page, line, UNPLACED))?.extent ?? null);
+        for (let tierIndex = 0; tierIndex < index; tierIndex++) {
+          const verdict = await textFitProblems(page, lines[tierIndex], UNPLACED, { tierIndex });
+          shown.push(verdict?.extent ?? null);
+        }
         boxes.push(shown);
       }
       for (let earlier = 0; earlier < index; earlier++) {
@@ -1154,6 +1162,38 @@ function wiringFrames(total) {
   return [...new Set([0.5, 0.1, 0.9, 0.03, 0.97, 0.25, 0.75].map((share) => Math.round(last * share)))];
 }
 
+/** In the browser, look for extra ink on a single copy of plain body text. This cannot prove glyphs touch. */
+function textWeightRisk(lines) {
+  const layer = document.querySelector("[data-imv-host-layer]")?.firstElementChild;
+  const compact = (value) => value.replace(/\s+/g, "");
+  for (const [index, line] of lines.entries()) {
+    // A backing outline may repeat the text in one tier or draw it in a separate TextRoot.
+    const tiers = layer?.querySelectorAll(`[data-imv-tier="${index}"]`);
+    if (!line || tiers?.length !== 1 || compact(tiers[0].textContent) !== compact(line)) continue;
+    const tier = tiers[0];
+    const lineWeight = Number(getComputedStyle(tier).fontWeight);
+    const walker = document.createTreeWalker(tier, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const element = node.parentElement;
+      if (!node.nodeValue.trim() || !(element instanceof HTMLElement) || element.closest('svg, [aria-hidden="true"], [data-imv-keyword]')) continue;
+      const style = getComputedStyle(element);
+      const width = parseFloat(style.webkitTextStrokeWidth);
+      const weight = Number(style.fontWeight);
+      // Even a regular face can have dense strokes. Only lower the threshold when the effect also forces bold.
+      const threshold = weight >= 700 && weight > lineWeight ? 0.025 : 0.04;
+      if (!(width > 1 && width >= threshold * parseFloat(style.fontSize))) continue;
+      const fill = style.webkitTextFillColor;
+      if (!fill?.startsWith("rgb(") || fill !== style.webkitTextStrokeColor || style.backgroundClip === "text") continue;
+      if (element.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false) continue;
+      return "[text_weight] Line " + (index + 1) + " uses weight " + weight + " and a " + width.toFixed(1)
+        + "px WebkitTextStroke matching the fill. This thickens the glyphs even with synthetic bold off. "
+        + "On a font change, remove this matching text stroke and inherit the line weight unless extra thickness was requested. "
+        + "Keep intentional outlines, borders and icons. Make at most one correction, save and review. Do not retry to clear this note.";
+    }
+  }
+  return null;
+}
+
 /**
  * Contract probes of a free-form effect (`Effect.tsx`, `request.effect_contract`), on the behaviour the bus, templates
  * and composition rely on. For a text effect: text injected instead of the sample must be what it shows; a keyword hit
@@ -1162,7 +1202,7 @@ function wiringFrames(total) {
  * and lowering `fontSize` must shrink the text,
  * which the host's fit relies on. Style parameter sampling (`wiring`, two extreme values) is advisory: identical ends
  * cannot prove a control unused (for example, 0 and 360 degrees). Runtime errors still fail. Returns a failed check
- * listing contract problems, or a passed check whose optional message is a sampling note for the user-review workflow.
+ * listing contract problems, or a passed check with optional weight and parameter-sampling notes for review.
  */
 async function effectContractCheck(page) {
   const spec = request.effect_contract;
@@ -1171,6 +1211,7 @@ async function effectContractCheck(page) {
   const middle = Math.floor(total / 2);
   const problems = [];
   const unobserved = [];
+  let weightNote = null;
   // Historical cue wrappers may remove an earlier line when a later one appears. Keep the old layout-only
   // cue-off patch for content measurements; wiring below uses actual enabled effects and staggered starts.
   const layout = { ...spec.layout, ...(spec.starts ? { lineStartFrames: spec.starts } : {}) };
@@ -1221,7 +1262,7 @@ async function effectContractCheck(page) {
       if (failure) problems.push(`The effect throws on its middle frame ${middle}: ${failure}`);
       else for (const [index, line] of spec.lines.entries()) {
         if (!line) continue;
-        const verdict = await textFitProblems(page, line, UNPLACED);
+        const verdict = await textFitProblems(page, line, UNPLACED, { tierIndex: index });
         if (!verdict || verdict.problems.length) {
           problems.push(`On the middle frame ${middle} of the ${total}-frame preview line ${index + 1} "${line}" is not shown in full${verdict ? `: ${verdict.problems.join("; ")}` : ""}. `
             + (Object.keys(spec.layout ?? {}).length
@@ -1230,10 +1271,13 @@ async function effectContractCheck(page) {
           break;
         }
       }
-      if (!failure && spec.font_size && spec.font_size.min < spec.font_size.max) {
+      // Reuse the middle frame before changing font size, with keyword styling off.
+      if (!problems.length) weightNote = await page.evaluate(textWeightRisk, spec.lines);
+      const first = spec.lines.findIndex(Boolean);
+      if (!failure && first >= 0 && spec.font_size && spec.font_size.min < spec.font_size.max) {
         const area = async (size) => {
           await mount({ ...spec.sample, keywords: [], fontSize: size, ...layout }, middle);
-          const verdict = await textFitProblems(page, spec.lines.find(Boolean), UNPLACED);
+          const verdict = await textFitProblems(page, spec.lines[first], UNPLACED, { tierIndex: first });
           return verdict?.extent ? (verdict.extent.right - verdict.extent.left) * (verdict.extent.bottom - verdict.extent.top) : null;
         };
         const [large, small] = [await area(spec.font_size.max), await area(spec.font_size.min)];
@@ -1289,12 +1333,17 @@ async function effectContractCheck(page) {
     await page.evaluate((values) => window.__imvTool.setParameters(values), request.parameters ?? {});
     await page.evaluate(() => window.__imvTool.setFrame(0));
   }
-  return problems.length
-    ? { name: "effect_contract", status: "failed", message: problems.join("\n").slice(0, 6000) }
-    : { name: "effect_contract", status: "passed", ...(unobserved.length ? { message: (
-      `Parameter sampling found no visible difference between the endpoints of: ${unobserved.join(", ")}. `
-      + "This is advisory: identical endpoints or limited samples do not prove a control unused. The effect can be saved for user review; do not remove controls or retry solely because of this note."
-    ).slice(0, 6000) } : {}) };
+  // The save gate reads one problem per line. A component exception can itself contain line breaks.
+  if (problems.length) {
+    const message = problems.map((problem) => problem.replace(/[\r\n]+/g, " ")).join("\n").slice(0, 6000);
+    return { name: "effect_contract", status: "failed", message };
+  }
+  const notes = weightNote ? [weightNote] : [];
+  if (unobserved.length) notes.push(
+    `Parameter sampling found no visible difference between the endpoints of: ${unobserved.join(", ")}. `
+    + "This is advisory: identical endpoints or limited samples do not prove a control unused. The effect can be saved for user review; do not remove controls or retry solely because of this note."
+  );
+  return { name: "effect_contract", status: "passed", ...(notes.length ? { message: notes.join("\n").slice(0, 6000) } : {}) };
 }
 
 /** The smallest `keywordSize` a placement may set (0 follows the text size, which is not scaled). */

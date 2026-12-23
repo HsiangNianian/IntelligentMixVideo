@@ -77,13 +77,29 @@ test("画布不一致的资产不能加入同一模板", () => {
   expect(addClip(first, { ...asset, id: "sprite-z", fps: 60 }, []).clips).toHaveLength(2);
 });
 
-// 场景：字效作用于当前选择的标题或字幕，同一文字对象只能有一个。
-test("字效作用于所选文字对象且每个对象最多一个", () => {
-  const text = { ...asset, id: "text", kind: SpriteKind.TEXT };
-  const title = addClip(sampleDraft(), text, [text], "title");
-  expect(title.clips[0].text_target).toBe("title");
-  expect(() => addClip(title, text, [text], "title")).toThrow("已有 Remotion 字效");
-  expect(addClip(title, text, [text], "subtitle").clips.map((clip) => clip.text_target)).toEqual(["title", "subtitle"]);
+// 场景：字效作用于当前选择的标题或字幕，同一文字对象再次添加直接覆盖旧字效且每个对象仍最多一个；双语字效覆盖中文旧字效后仍禁止叠加独立英文字效。
+test("字效作用于所选文字对象并支持直接覆盖旧字效", () => {
+  const first = { ...asset, id: "text-1", kind: SpriteKind.TEXT };
+  const second = { ...asset, id: "text-2", kind: SpriteKind.TEXT };
+  const bilingual = { ...asset, id: "text-bi", kind: SpriteKind.TEXT, bilingual: true };
+  const known = [first, second, bilingual];
+  const withTitle = addClip(sampleDraft(), first, known, "title");
+  expect(withTitle.clips[0].text_target).toBe("title");
+  // 同位置添加新字效直接覆盖，不抛出错误且仍只保留一个标题字效。
+  const replaced = addClip(withTitle, second, known, "title");
+  expect(replaced.clips).toHaveLength(1);
+  expect(replaced.clips[0]).toMatchObject({ sprite_id: "text-2", text_target: "title" });
+  expect(() => validateClipSlots(replaced)).not.toThrow();
+  // 添加到另一文字对象不影响标题字效。
+  const withSub = addClip(replaced, first, known, "subtitle");
+  expect(withSub.clips.map((clip) => [clip.text_target, clip.sprite_id])).toEqual([["title", "text-2"], ["subtitle", "text-1"]]);
+  // 用双语字效直接覆盖已有中文标题字效，保留字幕字效且槽位合法。
+  const covered = addClip(withSub, bilingual, known, "title");
+  expect(covered.clips.filter((clip) => clip.text_target === "title").map((clip) => clip.sprite_id)).toEqual(["text-bi"]);
+  expect(covered.clips.filter((clip) => clip.text_target === "subtitle").map((clip) => clip.sprite_id)).toEqual(["text-1"]);
+  expect(() => validateClipSlots(covered)).not.toThrow();
+  // 中文已是双语字效时仍拒绝单独绑定英文字效。
+  expect(() => addClip(covered, first, known, "title", "en")).toThrow("双语字效已显示英文");
 });
 
 // 场景：标题已用的同一资产仍能重复作为气泡，超出片长时隐藏或截尾，保存沿用原始时间规则。

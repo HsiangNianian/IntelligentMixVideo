@@ -97,26 +97,47 @@ def stream_duration(stream: dict, label: str, *, single_stream_duration: str | N
 
 
 async def video_duration(url: str, timeout: float, *, segmented: bool = False) -> float:
-    """读取首个视频流时长。分段合成优先用原始时间基，普通合成沿用秒数与 DURATION 标签。"""
+    """读取首个视频流时长。分段合成优先用原始时间基，普通合成仅在确认单流时允许回退容器时长。"""
     try:
         probe = public_probe_json if segmented else ffprobe_json
-        fields = "duration,start_time" + (",duration_ts,time_base" if segmented else "")
+        entries = (
+            "stream=duration,start_time,duration_ts,time_base:stream_tags" if segmented
+            else "stream=duration,start_time:stream_tags:format=duration,nb_streams"
+        )
         data = await probe(
-            url, timeout, "-select_streams", "v:0", "-show_entries", f"stream={fields}:stream_tags",
+            url, timeout, "-select_streams", "v:0", "-show_entries", entries,
         )
         stream = data["streams"][0]
         if segmented and isinstance(stream.get("duration_ts"), int) and stream.get("time_base"):
             # FFprobe 的 duration 只显示六位小数，多个非整微秒镜头拼接时需要保留余数。
             stream["duration"] = stream["duration_ts"] * Fraction(stream["time_base"])
-        return stream_duration(stream, "视频")
+        # v:0 已过滤其他流，不能用返回的 streams 长度判断是否有更长的音轨。
+        container = data.get("format") or {}
+        single_duration = container.get("duration") if not segmented and container.get("nb_streams") == 1 else None
+        return stream_duration(stream, "视频", single_stream_duration=single_duration)
     except (OSError, TimeoutError, ValueError, ArithmeticError, KeyError, IndexError, TypeError):
         raise CompositionError("material_probe_failed", "无法读取素材视频的有效时长", "assembling") from None
 
 
 async def material_durations(
     materials: list[Material], duration: float, timeout: float, *, extend_last_image: bool = False,
+    shot_durations: list[float] | None = None,
 ) -> list[float]:
-    """按序准备素材时长，够长即停止；允许时仅延长末尾图片补足目标，其余时长保留供裁切。"""
+    """分镜逐镜核验并保留指定切点；普通素材按序铺满即停，允许时延长末图。"""
+    if shot_durations is not None:
+        # 口播按 0.1 秒输入，半个刻度内的实测尾差仅由末镜吸收，其他镜头不挪动。
+        delta_ms = round(duration * 1000) - sum(round(seconds * 1000) for seconds in shot_durations)
+        if abs(delta_ms) > 50:
+            raise CompositionError("storyboard_duration_mismatch", "分镜总时长与配音时长相差超过 50 毫秒", "assembling")
+        shots = shot_durations.copy()
+        shots[-1] = round(shots[-1] + delta_ms / 1000, 3)
+        for index, (item, seconds) in enumerate(zip(materials, shots, strict=True), 1):
+            if item.type == "video" and await video_duration(item.file_url, timeout) + 1e-8 < seconds:
+                raise CompositionError(
+                    "materials_duration_insufficient", f"第 {index} 镜视频不足指定时长 {seconds:g} 秒", "assembling",
+                )
+        return shots
+
     durations = []
     total = 0.0
     for material in materials:

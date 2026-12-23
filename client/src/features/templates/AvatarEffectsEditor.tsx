@@ -1,8 +1,10 @@
 /** 圆形蒙版入口与右侧设置；取景参数仅作用于预览，留量与羽化随模板保存。 */
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { Label } from "@/components/ui/label";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { defaultAvatarEffects, type AvatarEffects } from "./avatarEffects";
 import type { ScreenPoint } from "./splitScreen";
 import { RemoveObjectButton } from "./RemoveObjectButton";
@@ -20,11 +22,24 @@ function AvatarNumberInput({ label, value, min, max, step, onChange }: { label: 
 }
 
 /** 工作区保存的预览参数；回车不提交表单，来源与取景不影响成片定位。 */
-export function AvatarPreviewControls({ source, center, onSourceChange, onCenterChange }: {
+export function AvatarPreviewControls({ source, center, disabled, onSourceChange, onCenterChange }: {
+  disabled: boolean;
   source: number; center?: ScreenPoint; onSourceChange: (source: number) => void; onCenterChange: (center: ScreenPoint) => void;
 }) {
+  const sourceId = useId();
   return <div className="space-y-3 text-xs">
-    <label className="block space-y-1">数字人预览来源<select aria-label="数字人预览来源" value={source} onChange={(event) => onSourceChange(Number(event.target.value))} className="h-8 w-full rounded-md border bg-background px-2">{[0, 1, 2].map((index) => <option key={index} value={index}>视频 {index + 1}</option>)}</select></label>
+    <div className="space-y-1.5">
+      <Label htmlFor={sourceId} className="text-xs font-normal">数字人预览来源</Label>
+      {/* 切换编辑锁时关闭挂在表单外的菜单，保留受控的来源值。 */}
+      <Select key={disabled ? "locked" : "enabled"} disabled={disabled} value={String(source)} onValueChange={(value) => onSourceChange(Number(value))}>
+        <SelectTrigger id={sourceId} size="sm" aria-label="数字人预览来源" className="w-full text-xs">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {[0, 1, 2].map((index) => <SelectItem key={index} value={String(index)}>视频 {index + 1}</SelectItem>)}
+        </SelectContent>
+      </Select>
+    </div>
     {center && <>
       <div className="grid grid-cols-2 gap-2">{(["x", "y"] as const).map((axis) => <label key={axis} className="space-y-1">预览取景 {axis.toUpperCase()}（%）<Input aria-label={`预览取景 ${axis.toUpperCase()}（%）`} type="number" min={0} max={100} step={1} value={center[axis]} onKeyDown={(event) => { if (event.key === "Enter") event.preventDefault(); }} onChange={(event) => { const value = event.target.valueAsNumber; if (Number.isFinite(value)) onCenterChange({ ...center, [axis]: Math.max(0, Math.min(100, value)) }); }} /></label>)}</div>
       <p className="leading-relaxed text-muted-foreground">当前位置仅用于预览，成片会自动定位人脸。</p>
@@ -55,8 +70,8 @@ export function AvatarEffectsEditor({ value, onChange, onClose, onRemove, childr
 /** 点击即添加圆形开场；重复选择只打开该对象，不重置参数。 */
 export function AvatarMaskCard({ onSelect }: { onSelect: () => void }) {
   return <div className="px-4 pb-4"><button type="button" aria-label="添加圆形蒙版" onClick={onSelect}
-    className="w-full rounded-lg border bg-background p-3 text-left transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring">
-    <div className="mx-auto mb-3 flex h-28 w-20 items-center justify-center rounded bg-muted" aria-hidden="true"><span className="size-12 rounded-full border-2 border-foreground/50 bg-background" /></div>
+    className="w-full rounded-2xl border border-line bg-surface p-3.5 text-left transition-colors hover:border-brand/40 hover:bg-hover/60 focus-visible:outline-2 focus-visible:outline-ring">
+    <div className="mx-auto mb-3 flex h-28 w-20 items-center justify-center rounded-xl bg-raised" aria-hidden="true"><span className="size-12 rounded-full border-2 border-foreground/50 bg-surface" /></div>
     <span className="text-sm font-medium">圆形蒙版</span><span className="mt-1 block text-xs text-muted-foreground">点击添加，开场显示</span>
   </button></div>;
 }

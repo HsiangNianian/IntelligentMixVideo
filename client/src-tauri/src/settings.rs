@@ -34,6 +34,21 @@ fn operate(directory: &Path, id: Option<&str>, values: Option<Value>) -> Result<
             merged.extend(values.as_object().cloned().unwrap_or_default());
             values = Value::Object(merged);
         }
+        // 批量任务账本在文件锁内执行期望快照比对（CAS），防止多桌面实例并发展开读写时互相覆盖。
+        if id.starts_with("$overlay_batch:") {
+            if let Some(object) = values.as_object_mut() {
+                if let Some(expected) = object.remove("expected_jobs") {
+                    let current = entries
+                        .get(id)
+                        .and_then(|entry| entry.get("jobs"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    if expected.as_str() != Some(current) {
+                        return Err("OVERLAY_BATCH_CONFLICT".into());
+                    }
+                }
+            }
+        }
         entries.insert(id.to_owned(), values);
         let temporary = directory.join("settings.json.tmp");
         let write = || -> std::io::Result<()> {
@@ -169,6 +184,51 @@ mod tests {
         assert_eq!(
             operate(&directory.0, None, None).unwrap()["existing"]["value"],
             1
+        );
+    }
+
+    /// 批量任务账本携带 expected_jobs 时在锁内执行 CAS：匹配时剥离校验字段并保存，过期快照返回冲突且保留原值。
+    #[test]
+    fn overlay_batch_cas_rejects_stale_snapshot_and_strips_expected_field() {
+        let directory =
+            Directory(std::env::temp_dir().join(format!("imv-settings-{}", uuid::Uuid::new_v4())));
+        let scope = "$overlay_batch:embedded";
+        let first = r#"[{"requestId":"r1"}]"#;
+        let second = r#"[{"requestId":"r1"},{"requestId":"r2"}]"#;
+        operate(
+            &directory.0,
+            Some(scope),
+            Some(json!({"jobs": first, "expected_jobs": ""})),
+        )
+        .unwrap();
+        let saved = operate(&directory.0, None, None).unwrap();
+        assert_eq!(saved[scope], json!({"jobs": first}));
+
+        // 模拟另一实例用旧快照写入：应被拒绝且磁盘保持 first。
+        assert_eq!(
+            operate(
+                &directory.0,
+                Some(scope),
+                Some(json!({"jobs": "[]", "expected_jobs": ""})),
+            )
+            .unwrap_err(),
+            "OVERLAY_BATCH_CONFLICT"
+        );
+        assert_eq!(
+            operate(&directory.0, None, None).unwrap()[scope]["jobs"],
+            first
+        );
+
+        // 持有最新快照后再次提交应成功更新并剥离 expected_jobs。
+        operate(
+            &directory.0,
+            Some(scope),
+            Some(json!({"jobs": second, "expected_jobs": first})),
+        )
+        .unwrap();
+        assert_eq!(
+            operate(&directory.0, None, None).unwrap()[scope],
+            json!({"jobs": second})
         );
     }
 }

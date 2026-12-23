@@ -8,6 +8,7 @@
 import asyncio
 from fractions import Fraction
 from functools import lru_cache
+import hashlib
 import json
 from math import ceil, isfinite
 from pathlib import Path
@@ -16,11 +17,12 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
+from fastapi import HTTPException, UploadFile
 import httpx
 
 from . import media, public_http, zos
 from .errors import CompositionError
-from .settings import ZosSettings
+from .settings import Settings, ZosSettings
 
 try:
     import resource
@@ -260,7 +262,7 @@ async def _probe_alpha_stream(path: Path, timeout: float, *, fallback_fps: int, 
 
 
 async def _remux(source: Path, target: Path, decoder: str, timeout: float) -> None:
-    """在资源受限子进程内执行无损 `-c:v copy` 重封装，补齐流级 `DURATION` 标签与准确容器时长。"""
+    """在资源受限子进程内执行确定性无损 `-c:v copy` 重封装，补齐流级 `DURATION` 并保持内容哈希稳定。"""
     process = None
     try:
         process = await asyncio.create_subprocess_exec(
@@ -268,6 +270,7 @@ async def _remux(source: Path, target: Path, decoder: str, timeout: float) -> No
             "-threads", "2",
             "-c:v", decoder, "-i", str(source),
             "-map", "0:v:0", "-an", "-c:v", "copy",
+            "-fflags", "+bitexact",
             "-max_muxing_queue_size", "1024",
             "-y", str(target),
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
@@ -285,8 +288,131 @@ async def _remux(source: Path, target: Path, decoder: str, timeout: float) -> No
             await process.wait()
 
 
+def _file_sha256(path: Path) -> str:
+    """流式计算本地文件 SHA-256 十六进制摘要，用于 ZOS 内容寻址去重。"""
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+async def ingest_file(
+    source: Path,
+    prefix: str,
+    timeout: float,
+    *,
+    fallback_fps: int = 30,
+    target_duration: float | None = None,
+    log=None,
+) -> dict:
+    """校验本地透明 WebM、确定性无损重封装、按 SHA-256 判重并发布至 ZOS，供下载与直传共用。"""
+    source_bytes = source.stat().st_size
+    remuxed = source.with_name("overlay.webm")
+    if remuxed == source:
+        remuxed = source.with_name("overlay-remuxed.webm")
+
+    if log:
+        await log("step_started", step="client_overlay_remux", input={"source_bytes": source_bytes})
+    source_info = await _probe_alpha_stream(source, timeout, fallback_fps=fallback_fps, require_duration=False)
+    await _remux(source, remuxed, source_info["decoder"], timeout)
+    remuxed_info = await _probe_alpha_stream(remuxed, timeout, fallback_fps=fallback_fps, require_duration=True)
+    remuxed_bytes = remuxed.stat().st_size
+    digest = await asyncio.to_thread(_file_sha256, remuxed)
+    object_key = f"{prefix.rstrip('/')}/overlays/{digest[:2]}/{digest}.webm"
+    duration = min(remuxed_info["duration"], target_duration) if target_duration is not None else remuxed_info["duration"]
+    frames = max(1, round(duration * remuxed_info["fps"]))
+    if log:
+        await log("step_finished", step="client_overlay_remux", output={
+            "codec": remuxed_info["codec"],
+            "pix_fmt": remuxed_info["pix_fmt"],
+            "width": remuxed_info["width"],
+            "height": remuxed_info["height"],
+            "fps": remuxed_info["fps"],
+            "probed_duration": remuxed_info["duration"],
+            "duration": duration,
+            "frames": frames,
+            "bytes": remuxed_bytes,
+            "sha256": digest,
+        })
+
+    if log:
+        await log("step_started", step="remotion_upload", input={"filename": remuxed.name, "object_key": object_key})
+    upload = asyncio.create_task(asyncio.to_thread(
+        zos.upload_public_if_absent, remuxed, object_key, "video/webm", ZosSettings(), timeout,
+    ))
+    try:
+        video_url, reused = await asyncio.shield(upload)
+    except Exception as exc:
+        raise CompositionError("overlay_upload_failed", "重封装后的客户端叠加视频上传 ZOS 失败", "assembling") from exc
+    finally:
+        await asyncio.gather(upload, return_exceptions=True)
+
+    if log:
+        await log("step_finished", step="remotion_upload", output={
+            "video_url": video_url, "content_type": "video/webm", "bytes": remuxed_bytes, "reused": reused,
+        })
+
+    return {
+        "video_url": video_url,
+        "duration": duration,
+        "width": remuxed_info["width"],
+        "height": remuxed_info["height"],
+        "fps": remuxed_info["fps"],
+        "frames": frames,
+        "bytes": remuxed_bytes,
+        "sha256": digest,
+        "reused": reused,
+        "source": "client_overlay",
+    }
+
+
+async def upload_overlay(file: UploadFile) -> dict:
+    """接收客户端直传的透明 WebM，经核验与无损重封装后按 SHA-256 判重发布至 ZOS 并返回公开 overlayUrl。"""
+    try:
+        try:
+            require_libvpx_decoders()
+            ZosSettings()
+            try:
+                timeout = Settings().composition_http_timeout_seconds
+            except Exception:
+                timeout = 60.0
+        except Exception:
+            raise HTTPException(503, "透明叠加上传所需的 FFmpeg/libvpx 或 ZOS 存储配置不可用") from None
+
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "upload.webm"
+            size = 0
+            with source.open("wb") as target:
+                while chunk := await file.read(256 * 1024):
+                    size += len(chunk)
+                    if size > MAX_OVERLAY_BYTES:
+                        raise HTTPException(413, "客户端叠加视频超过上传大小限制")
+                    await asyncio.to_thread(target.write, chunk)
+            if size == 0:
+                raise HTTPException(422, "上传的透明叠加视频不能为空")
+
+            try:
+                result = await ingest_file(source, "imv/video_composition", timeout)
+            except CompositionError as exc:
+                code = exc.error["code"]
+                status = 503 if code == "overlay_upload_failed" else 422
+                raise HTTPException(status, exc.error["message"]) from None
+
+            return {
+                "overlayUrl": result["video_url"],
+                "duration": result["duration"],
+                "width": result["width"],
+                "height": result["height"],
+                "fps": result["fps"],
+                "frames": result["frames"],
+                "bytes": result["bytes"],
+                "sha256": result["sha256"],
+                "reused": result["reused"],
+            }
+    finally:
+        await file.close()
+
+
 async def prepare(task_id: str, data: dict, timeout: float, *, log=None) -> dict:
-    """下载、核验、无损重封装客户端透明 WebM 并发布至 ZOS，返回标准 `remotion_result`。"""
+    """下载、核验、无损重封装客户端透明 WebM 并按内容哈希去重发布至 ZOS，返回标准 `remotion_result`。"""
     overlay_url = data["request"].get("overlayUrl")
     if not overlay_url:
         raise CompositionError("overlay_invalid", "缺少客户端叠加视频地址", "assembling")
@@ -297,7 +423,6 @@ async def prepare(task_id: str, data: dict, timeout: float, *, log=None) -> dict
 
     with TemporaryDirectory() as directory:
         source = Path(directory) / "source.webm"
-        remuxed = Path(directory) / "overlay.webm"
 
         if log:
             await log("step_started", step="client_overlay_download", input={"overlay_url": overlay_url})
@@ -305,51 +430,9 @@ async def prepare(task_id: str, data: dict, timeout: float, *, log=None) -> dict
         if log:
             await log("step_finished", step="client_overlay_download", output={"bytes": downloaded_bytes})
 
-        if log:
-            await log("step_started", step="client_overlay_remux", input={"source_bytes": downloaded_bytes})
-        source_info = await _probe_alpha_stream(source, timeout, fallback_fps=output_fps, require_duration=False)
-        await _remux(source, remuxed, source_info["decoder"], timeout)
-        remuxed_info = await _probe_alpha_stream(remuxed, timeout, fallback_fps=output_fps, require_duration=True)
-        remuxed_bytes = remuxed.stat().st_size
-        duration = min(remuxed_info["duration"], target_duration)
-        frames = max(1, round(duration * remuxed_info["fps"]))
-        if log:
-            await log("step_finished", step="client_overlay_remux", output={
-                "codec": remuxed_info["codec"],
-                "pix_fmt": remuxed_info["pix_fmt"],
-                "width": remuxed_info["width"],
-                "height": remuxed_info["height"],
-                "fps": remuxed_info["fps"],
-                "probed_duration": remuxed_info["duration"],
-                "duration": duration,
-                "frames": frames,
-                "bytes": remuxed_bytes,
-            })
-
-        object_key = f"{zos.object_prefix(data)}/{task_id}/overlay.webm"
-        if log:
-            await log("step_started", step="remotion_upload", input={"filename": remuxed.name, "object_key": object_key})
-        upload = asyncio.create_task(asyncio.to_thread(
-            zos.upload_public, [(remuxed, object_key, "video/webm")], ZosSettings(), timeout,
-        ))
-        try:
-            urls = await asyncio.shield(upload)
-        except Exception as exc:
-            raise CompositionError("overlay_upload_failed", "重封装后的客户端叠加视频上传 ZOS 失败", "assembling") from exc
-        finally:
-            await asyncio.gather(upload, return_exceptions=True)
-
-        if log:
-            await log("step_finished", step="remotion_upload", output={
-                "video_url": urls[0], "content_type": "video/webm", "bytes": remuxed_bytes,
-            })
-
-        return {
-            "video_url": urls[0],
-            "duration": duration,
-            "width": remuxed_info["width"],
-            "height": remuxed_info["height"],
-            "fps": remuxed_info["fps"],
-            "frames": frames,
-            "source": "client_overlay",
-        }
+        result = await ingest_file(
+            source, zos.object_prefix(data), timeout,
+            fallback_fps=output_fps, target_duration=target_duration, log=log,
+        )
+        result.pop("bytes", None)
+        return result

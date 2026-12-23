@@ -55,7 +55,15 @@ all historical versions open through `restore_version_files` in the same task-lo
   These bounded probes do not enumerate every combination or change saved defaults. No visible difference is only an
   advisory `notes` entry on check/save: periodic endpoints or limited samples cannot prove a control unused. It does
   not block saving or frame capture, and the Executor should not remove controls or retry solely to clear the note;
-  the user can inspect the result and ask for adjustments. Actual runtime errors and the required content/layout
+  the user can inspect the result and ask for adjustments.
+  The same middle frame with keywords off supplies computed styles for one optional text-weight note per
+  execution, shared by checks, saves and cached reviews. An opaque stroke matching the fill can close gaps even
+  on regular faces with synthetic bold off. It must exceed 1 px and reach 4% of the font size (2.5% only when
+  the component raises the line weight to at least 700). Layered copies, contrasting outlines and hollow text
+  are excluded. During a font change the Executor should remove the flagged simulated weight once before
+  reporting, preserving intentional thickening, outlines and decorations. The host never retries a request,
+  blocks a save or changes the source because of this note.
+  Actual runtime errors and the required content/layout
   checks still fail. A check failure is a
   `passed: false` result; a save failure is `CODE_VALIDATION_FAILED` listing every problem.
 - **Observations.** `preview.render` (at most 12 per task, never cached as a publication report), `effect.save`'s
@@ -66,6 +74,25 @@ all historical versions open through `restore_version_files` in the same task-lo
   (`accepted_version_images`) when it designs or recovers an edit. This baseline always uses the accepted source and
   saved parameters, including after checkpoint recovery; unfinished workspace edits never become baseline evidence.
   Long-text previews preserve the line/language shape and count inserted newlines within their 100-character budget.
+- **Reference review.** The Executor receives the source dimensions alongside each reference. For text effects the
+  middle frame also states the bounds of pixels that differ from the neutral background, in preview pixels. These
+  dimensions guide visual comparison only. The host signals `review_ready` when the current save step has
+  delivered its middle frame and the files still match. The Executor can still correct a visible mismatch.
+  Repeating a save within one execution can reuse the last successful review when the files and assembled draft
+  match and the frame exists. Each save still needs its own review before completion. Edits, explicit checks and
+  checkpoint recovery discard this reuse. Replacing an unfinished step also requires a save and review in its
+  new window. Continuing the same step keeps its review. If a fresh check fails, all completion paths require
+  another successful save and review, even if a later check passes on unchanged files.
+- **Flat text references.** On a new single-tier text task with one reference, `reference_layout.py` measures a thumbnail
+  up to 640 px across. When it finds a wide solid panel with contrasting ink, it estimates the text rows, fill
+  colours, border, backing on each side and small coloured shapes crossing the corners. It gives Executor a
+  suggested CSS layout and local SVG paths in the pinned reference message. Executor fills in the details and
+  draws actual content through `TextRoot` and `LineText`. Let the line inherit its family and weight. For heavy
+  display faces, `fontSynthesisWeight: "none"` can avoid artificial bold when a regular-only font is substituted.
+  On save, the same measurements at equal panel width highlight possible wrapping, size, edge and corner errors,
+  including gaps in a formerly connected decoration.
+  The sketch and comparison are advisory. They add no model calls or renders, never overwrite source, and
+  do not block delivery. Edits, multiple references and unrecognized designs retain normal visual review.
 - **Motion from the running code, pictures as the fallback.** Each capture also measures every line and keyword hit on the
   trial frames (`measureSubjects` in the validation worker: text box centre and width with transforms applied, painted
   opacity, share of characters painted), and `tools/workspace.motion_facts` turns that into sentences in `motion` on the
@@ -520,7 +547,9 @@ cannot be combined with an explicit `line_count`.
 Text configuration comes from the manifest: 1 to 4 non-bilingual lines, one bilingual pair, or two bilingual pairs.
 `text` and `textEn` retain the two languages, with per-line fonts and size ratios, `lineGap`, `translationGap` (four-line bilingual only) and
 `lineStartFrames`. Every requested content group must exist. Lines may animate independently but cannot shift when
-another line starts; each line must render fully on the bus freeze frame. The shared `effect_contract` probes also
+another line starts. Each line must render fully on the bus freeze frame. Per-line checks use the zero-based
+`data-imv-tier` marker so repeated words on other lines cannot affect visibility or bounds. Components without
+markers keep the legacy text matching. Whole-text checks still measure all painted copies. The shared `effect_contract` probes also
 check injected content, keywords, font scaling and parameter wiring (see Free-form effects).
 
 Contract diagnostics retain source ranges and checked excerpts. `exec` and `spawn` are refused as bare identifiers;
@@ -536,6 +565,15 @@ plan revision numbers or batch counters does not count as progress.
 The threshold counts model rounds, not individual tool calls. A round counts
 at most once, and any new evidence in that round resets the counter even if
 later calls repeat earlier results.
+
+The same switch and threshold also bound repeated validation failures. Until a check passes or a save succeeds,
+each distinct blocking problem counts once per model round across `validate.check` and `effect.save`.
+Failed `effect_contract` probes count separately. Skipped stages (`not_run`) contribute no failures. Edits, batch
+changes and additional problems leave prior counts intact. A different jump distance on the same line still counts
+as the same problem. Repeated `VALIDATION_UNAVAILABLE` errors with the same message count even when the validator
+could not return a problem list. When a problem reaches the threshold the run stops with `no_progress` before
+the next model call.
+
 Only a successful generation-starting tool sets `generation_started`. A failed
 first attempt may still be followed by an explanatory answer; failure after a
 successful generation attempt does not remove the completion requirement.
@@ -673,8 +711,14 @@ returns the original Sprite without sampling again. `animation_frames` and `stat
 because composition versions carry no such evidence, and `preview_url` serves the sealed
 interactive player page rather than an MP4.
 
-`GET /api/sprites` lists summaries (no TSX) with `Cache-Control: no-store`, so a CDN or proxy in front of the
-backend never serves a catalog from before a deletion. `GET /api/sprites/stream` is an SSE stream that sends
+`GET /api/sprites` lists summaries (no TSX) with `Cache-Control: no-cache` and an `ETag` (`304 Not Modified` when unchanged), so a CDN or proxy in front of the
+backend still revalidates on every request and never serves a catalog from before a deletion.
+`GET /api/sprites/{id}/cover` renders a transparent WebP on demand and stores it only in the server's local
+`.data/cache/sprites/<id>/` directory. A matching `?v=<source_version_id>` permits immutable caching. A stale version
+returns 404 and an unversioned request revalidates by ETag. Capture runs outside the publication lock. Before
+writing the result or recording a failure cooldown, the renderer checks the cover fingerprint under that lock
+and discards the result if the publication changed or was deleted.
+`GET /api/sprites/stream` is an SSE stream that sends
 `catalog.changed` on connect and after every committed publish, rename or delete (`sprite_store` wakes the open
 streams through `sprite_events`, in-process like the work streams), and a named `ping` every 15 s while idle; the
 event carries no catalog, it only tells the template editor to read `GET /api/sprites` again. A record that cannot be parsed or fails its hash check is
@@ -760,8 +804,10 @@ choice) take turns, so a double click rebuilds once.
 A saved publication whose copy does not declare the current protocol is rebuilt from its published source on its first
 preview. Without the protocol line it cannot take placement transforms, so an asset saved before they existed would not
 follow position edits in the template editor; a version 1 copy would download its own fonts. A failed rebuild or store
-serves the old copy and the next preview retries. Concurrent previews
-of one Sprite rebuild once.
+serves the old copy and the next preview retries. Concurrent previews of one Sprite rebuild once.
+The HTML can change even when the source version stays the same. A current player with a matching
+`version` uses `Cache-Control: no-cache` and an ETag computed from the entire page. The server returns
+304 only for unchanged content. Old players and missing or mismatched version parameters use `no-store`.
 
 ## Overlay renders for the bus
 

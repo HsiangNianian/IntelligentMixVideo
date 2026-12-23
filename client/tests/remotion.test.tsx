@@ -9,6 +9,7 @@ import {
   within,
 } from "@testing-library/react";
 import { StrictMode } from "react";
+import { Toaster } from "@/components/ui/sonner";
 import { RemotionWorkspace } from "@/features/remotion_templates/RemotionWorkspace";
 import { backgroundUrl, validValue } from "@/features/remotion_templates/model";
 import * as local from "@/features/remotion_templates/localSessions";
@@ -201,7 +202,12 @@ test("预览地址的片段被代理转发时 overlay 仍是布尔值", async ()
 test("生成、复制并新增独立会话", async () => {
   server();
   const clipboard = spyOn(navigator.clipboard, "writeText").mockResolvedValue();
-  render(<RemotionWorkspace />);
+  render(
+    <>
+      <RemotionWorkspace />
+      <Toaster />
+    </>,
+  );
   expect(screen.queryByRole("button", { name: "复制代码" })).toBeNull();
   expect(screen.getByRole<HTMLButtonElement>("button", { name: "保存资产" }).disabled).toBe(true);
   await generate();
@@ -211,8 +217,10 @@ test("生成、复制并新增独立会话", async () => {
   expect(screen.getByTitle("Remotion 字效播放器").getAttribute("sandbox")).toBe(
     "allow-scripts",
   );
+  const card = screen.getByLabelText("成功版本 V1");
   fireEvent.click(latestCopy());
-  await screen.findByText("已复制");
+  const toastText = await screen.findByText("已复制");
+  expect(card.contains(toastText)).toBe(false);
   expect(clipboard.mock.calls[0][0]).toContain('return "今日灵感"');
   fireEvent.change(screen.getByRole("textbox", { name: "背景视频直链" }), {
     target: { value: "https://media.test/video.mp4" },

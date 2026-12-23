@@ -7,8 +7,8 @@ import { TemplateCard, TemplateCardSkeleton } from "./TemplateCard";
 
 export type SectionState = "ready" | "loading" | "error";
 
-/** 加载占位与模板卡片共用列宽，避免封面载入时重新排版。 */
-const templateGrid = "grid grid-cols-2 gap-x-3 gap-y-5 sm:grid-cols-[repeat(auto-fill,minmax(128px,1fr))] sm:gap-x-4 min-[75rem]:grid-cols-8";
+/** 加载占位与模板卡片共用列宽，避免封面载入时重新排版；卡片保持宽松比例，防止底部元信息折行。 */
+const templateGrid = "grid grid-cols-2 gap-x-4 gap-y-6 sm:grid-cols-[repeat(auto-fill,minmax(160px,1fr))] sm:gap-x-5 sm:gap-y-7";
 
 interface SectionProps {
   state: SectionState;
@@ -45,7 +45,7 @@ export function TemplateSection({ state, templates, searching, error, onRefresh,
 
       {state === "loading" && <div className={templateGrid}>
         <span role="status" className="sr-only">正在读取云端模板</span>
-        {Array.from({ length: 8 }, (_, index) => <TemplateCardSkeleton key={index} />)}
+        {Array.from({ length: 6 }, (_, index) => <TemplateCardSkeleton key={index} />)}
       </div>}
       {state === "ready" && !empty && <>
         <div className={searching ? "flex items-center justify-between gap-3" : "sr-only"}>
@@ -57,9 +57,16 @@ export function TemplateSection({ state, templates, searching, error, onRefresh,
             <TemplateCard template={template} editing={template.template_id === editing?.id} dirty={editing?.dirty ?? false}
               updatingCover={editing?.pendingCovers?.get(template.template_id) === (template.cover?.revision ?? template.template_id)}
               onOpen={() => onOpen(template)} onDelete={() => onDelete(template)} onCopyId={() => onCopyId(template)} />
-            <h4 title={template.name} className="mt-3 truncate text-sm">{template.name}</h4>
-            <p className="mt-1 line-clamp-2 text-xs text-muted-foreground">{template.description || "暂无模板说明"}</p>
-            <p className="mt-1 text-[11px] text-fg-subtle">{template.updated_at.slice(0, 10)} · {template.track_count ?? 0} 个对象</p>
+            <div className="mt-2.5 space-y-1 px-0.5">
+              <h4 title={template.name} className="truncate text-[13.5px] font-medium leading-5 text-fg">{template.name}</h4>
+              {template.description && (
+                <p title={template.description} className="truncate text-xs leading-4 text-fg-muted">{template.description}</p>
+              )}
+              <div className="flex items-center justify-between gap-2 whitespace-nowrap text-[11px] tabular-nums text-fg-subtle">
+                <span className="font-mono">{template.updated_at.slice(0, 10)}</span>
+                {typeof template.track_count === "number" && <span>{template.track_count} 个图层</span>}
+              </div>
+            </div>
           </div>)}
         </div>}
       </>}

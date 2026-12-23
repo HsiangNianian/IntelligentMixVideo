@@ -24,8 +24,8 @@ export function FrameMaskCard({ mask, onSelect }: { mask?: FrameMask; onSelect: 
   return <div className="space-y-3 p-4">
     <p className="text-xs text-muted-foreground">在原视频上叠加纯色、渐变或图片背景，不改变视频构图。</p>
     <button type="button" aria-label="选择上下蒙版" onClick={onSelect}
-      className="w-full rounded-lg border bg-background p-3 text-left transition-colors hover:bg-accent focus-visible:outline-2 focus-visible:outline-ring">
-      <div className="relative mx-auto mb-3 aspect-[9/16] h-28 overflow-hidden rounded bg-muted" aria-hidden="true">
+      className="w-full rounded-2xl border border-line bg-surface p-3.5 text-left transition-colors hover:border-brand/40 hover:bg-hover/60 focus-visible:outline-2 focus-visible:outline-ring">
+      <div className="relative mx-auto mb-3 aspect-[9/16] h-28 overflow-hidden rounded-xl bg-raised" aria-hidden="true">
         {(["top", "bottom"] as const).map((edge) => {
           const bar = mask?.[edge], gradient = bar?.gradient;
           return <div key={edge} className={`absolute inset-x-0 ${edge === "top" ? "top-0" : "bottom-0"}`}
@@ -97,14 +97,15 @@ export function FrameMaskPanel({ mask, onChange, onRemove, onClose, onUploadingC
         <input type="file" accept=".png,.jpg,.jpeg,.webp" className="hidden" aria-label={`上传${label}图片`}
           ref={(input) => { if (input) inputs.current[edge] = input; }} disabled={!!pending}
           onChange={(event) => { const file = event.target.files?.[0]; event.target.value = ""; if (file) setPending({ edge, file }); }} />
-        <ToggleGroup type="single" variant="outline" size="sm" disabled={!!pending} aria-label={`${label}填充方式`} value={bar.imageId ? "image" : gradient.enabled ? "gradient" : "solid"}
+        <ToggleGroup type="single" spacing={1} disabled={!!pending} aria-label={`${label}填充方式`} value={bar.imageId ? "image" : gradient.enabled ? "gradient" : "solid"}
+          className="grid w-full grid-cols-3 gap-1 rounded-full bg-raised p-1"
           onValueChange={(value) => {
             if (value === "image") { inputs.current[edge]?.click(); return; }
             if (value) onChange({ ...mask, [edge]: { ...bar, imageId: "", imageFit: undefined, gradient: { ...gradient, enabled: value === "gradient" } } });
           }}>
-          <ToggleGroupItem value="solid" aria-label={`${label}纯色`}>纯色</ToggleGroupItem>
-          <ToggleGroupItem value="gradient" aria-label={`${label}渐变`}>渐变</ToggleGroupItem>
-          <ToggleGroupItem value="image" aria-label={`${label}图片`}>图片</ToggleGroupItem>
+          <ToggleGroupItem value="solid" aria-label={`${label}纯色`} className="h-7 w-full rounded-full border-0 bg-transparent px-2 text-xs font-medium text-fg-muted shadow-none transition-colors hover:bg-hover/60 hover:text-fg data-[state=on]:bg-brand-soft data-[state=on]:text-brand-soft-fg">纯色</ToggleGroupItem>
+          <ToggleGroupItem value="gradient" aria-label={`${label}渐变`} className="h-7 w-full rounded-full border-0 bg-transparent px-2 text-xs font-medium text-fg-muted shadow-none transition-colors hover:bg-hover/60 hover:text-fg data-[state=on]:bg-brand-soft data-[state=on]:text-brand-soft-fg">渐变</ToggleGroupItem>
+          <ToggleGroupItem value="image" aria-label={`${label}图片`} className="h-7 w-full rounded-full border-0 bg-transparent px-2 text-xs font-medium text-fg-muted shadow-none transition-colors hover:bg-hover/60 hover:text-fg data-[state=on]:bg-brand-soft data-[state=on]:text-brand-soft-fg">图片</ToggleGroupItem>
         </ToggleGroup>
         <div className="space-y-2">
           <Label>{label}高度 / 画布百分比</Label>
@@ -126,16 +127,17 @@ export function FrameMaskPanel({ mask, onChange, onRemove, onClose, onUploadingC
           <Button type="button" variant="outline" size="sm" disabled={!!pending} onClick={() => inputs.current[edge]?.click()}>更换{label}图片</Button>
           <p className="text-xs text-muted-foreground">{bar.imageFit === "cover" ? "选区等比铺满，调整栏高后边缘可能被裁切。" : bar.imageFit === "contain" ? "整图等比显示，留白处透出视频。" : "旧图沿用原布局，重新选择原图可手动裁剪。"}</p>
         </div>}
-        {!bar.imageId && <div className="flex items-center gap-3"><Label>{colorLabel}</Label><Input aria-label={colorLabel} type="color" value={bar.color}
-          onChange={(event) => onChange({ ...mask, [edge]: { ...bar, color: event.target.value } })} className="h-8 w-12 p-1" /><span className="text-xs text-muted-foreground">{bar.color.toUpperCase()}</span></div>}
+        {!bar.imageId && <div className="flex items-center gap-3"><Label>{colorLabel}</Label><input aria-label={colorLabel} type="color" value={bar.color}
+          onChange={(event) => onChange({ ...mask, [edge]: { ...bar, color: event.target.value } })} className="h-8 w-11 shrink-0 cursor-pointer rounded-xl border border-line bg-surface p-1 transition-colors hover:border-line-strong" /><span className="font-mono text-xs tabular-nums text-fg-muted">{bar.color.toUpperCase()}</span></div>}
         {!bar.imageId && gradient.enabled && <>
-          <div className="flex items-center gap-3"><Label>{label}结束色</Label><Input aria-label={`${label}结束色`} type="color" value={gradient.endColor}
-            onChange={(event) => onChange({ ...mask, [edge]: { ...bar, gradient: { ...gradient, endColor: event.target.value } } })} className="h-8 w-12 p-1" /><span className="text-xs text-muted-foreground">{gradient.endColor.toUpperCase()}</span></div>
+          <div className="flex items-center gap-3"><Label>{label}结束色</Label><input aria-label={`${label}结束色`} type="color" value={gradient.endColor}
+            onChange={(event) => onChange({ ...mask, [edge]: { ...bar, gradient: { ...gradient, endColor: event.target.value } } })} className="h-8 w-11 shrink-0 cursor-pointer rounded-xl border border-line bg-surface p-1 transition-colors hover:border-line-strong" /><span className="font-mono text-xs tabular-nums text-fg-muted">{gradient.endColor.toUpperCase()}</span></div>
           <div className="space-y-2"><Label>{label}渐变方向</Label>
-            <ToggleGroup type="single" variant="outline" size="sm" aria-label={`${label}渐变方向`} value={gradient.direction}
+            <ToggleGroup type="single" spacing={1} aria-label={`${label}渐变方向`} value={gradient.direction}
+              className="grid w-full grid-cols-2 gap-1 rounded-full bg-raised p-1"
               onValueChange={(direction) => { if (direction === "up" || direction === "down") onChange({ ...mask, [edge]: { ...bar, gradient: { ...gradient, direction } } }); }}>
-              <ToggleGroupItem value="down" aria-label={`${label}上到下`}>上 → 下</ToggleGroupItem>
-              <ToggleGroupItem value="up" aria-label={`${label}下到上`}>下 → 上</ToggleGroupItem>
+              <ToggleGroupItem value="down" aria-label={`${label}上到下`} className="h-7 w-full rounded-full border-0 bg-transparent px-2 text-xs font-medium text-fg-muted shadow-none transition-colors hover:bg-hover/60 hover:text-fg data-[state=on]:bg-brand-soft data-[state=on]:text-brand-soft-fg">上 → 下</ToggleGroupItem>
+              <ToggleGroupItem value="up" aria-label={`${label}下到上`} className="h-7 w-full rounded-full border-0 bg-transparent px-2 text-xs font-medium text-fg-muted shadow-none transition-colors hover:bg-hover/60 hover:text-fg data-[state=on]:bg-brand-soft data-[state=on]:text-brand-soft-fg">下 → 上</ToggleGroupItem>
             </ToggleGroup>
           </div>
           <div className="space-y-2"><Label>{label}渐变范围 / 栏高百分比</Label>

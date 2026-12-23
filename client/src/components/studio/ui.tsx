@@ -9,21 +9,18 @@ import { cn } from "@/lib/utils";
 /** 与模板编辑使用相同的 7px 分隔带，居中显示抓手，整条分隔带均可拖动。 */
 export const studioDivider = "w-[7px] bg-transparent before:h-10 before:w-[3px] before:rounded-full before:bg-(--scrollbar) hover:bg-primary/20 focus-visible:bg-primary/20 data-[separator=active]:bg-primary/20";
 
-/**
- * 按钮层级：primary 是一屏里最主要的操作，用墨色底加由上到下的细微亮度渐变、顶部内高光与柔和投影，按下时轻微下沉；
- * 禁用时退成中性浅灰而不是调淡，避免出现发灰的色块。secondary 用于并列操作，ghost 用于工具栏，danger 只用于确认删除。
- */
+/** Material 3 按钮层级：Filled 主胶囊按钮、Tonal 次级按钮、Text/Ghost 轻操作、Danger 删除。 */
 const buttonVariants = {
   primary:
-    "border border-ink bg-ink bg-linear-to-b from-white/[0.14] to-transparent font-medium text-on-ink shadow-[inset_0_1px_0_oklch(1_0_0/0.16),0_1px_2px_oklch(0.2_0.01_265/0.2),0_6px_14px_-6px_oklch(0.2_0.01_265/0.4)] hover:bg-ink-hover active:translate-y-px active:shadow-[inset_0_1px_0_oklch(1_0_0/0.1),0_1px_1px_oklch(0.2_0.01_265/0.2)] disabled:border-line disabled:bg-raised disabled:bg-none disabled:text-fg-subtle disabled:opacity-100 disabled:shadow-none",
-  secondary: "border border-line-strong bg-raised text-fg hover:bg-hover",
-  ghost: "text-fg-muted hover:bg-raised hover:text-fg",
+    "bg-brand font-medium text-brand-ink shadow-xs hover:bg-brand-hover hover:shadow-sm active:translate-y-px disabled:bg-raised disabled:text-fg-subtle disabled:opacity-100 disabled:shadow-none",
+  secondary: "bg-brand-soft/65 font-medium text-brand-soft-fg hover:bg-brand-soft",
+  ghost: "text-fg-muted hover:bg-hover/70 hover:text-fg",
   danger: "bg-danger font-medium text-white hover:brightness-110",
 };
 
 const buttonSizes = {
-  sm: "h-8 gap-1.5 rounded-lg px-3 text-[13px] [&_svg]:size-3.5",
-  md: "h-10 gap-2 rounded-[10px] px-4 text-sm [&_svg]:size-4",
+  sm: "h-8 gap-1.5 rounded-full px-3.5 text-[13px] [&_svg]:size-3.5",
+  md: "h-10 gap-2 rounded-full px-5 text-sm [&_svg]:size-4",
 };
 
 interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
@@ -83,7 +80,7 @@ export function IconButton({ label, variant = "ghost", className, type = "button
       <button
         type={type}
         aria-label={label}
-        className={cn("inline-flex size-8 shrink-0 items-center justify-center rounded-lg transition-colors duration-150 disabled:opacity-40 [&_svg]:size-4", iconVariants[variant], className)}
+        className={cn("inline-flex size-8 shrink-0 items-center justify-center rounded-full transition-colors duration-150 disabled:opacity-40 [&_svg]:size-4", iconVariants[variant], className)}
         {...props}
       />
     </Tooltip>

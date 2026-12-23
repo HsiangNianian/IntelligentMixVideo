@@ -50,10 +50,22 @@ function textClip(draft: Draft, role: TextRole, except?: string, language?: Text
   return draft.clips.find((clip) => clip.id !== except && clip.text_target === role && textKey(role, clip.language) === textKey(role, language));
 }
 
-/** 添加与改绑共用的文字检查：双语字效占用中英两种语言，并自动创建或恢复对应英文对象。 */
-function prepareTextBinding(draft: Draft, asset: SpriteAsset | undefined, known: SpriteAsset[], role: "title" | "subtitle", language?: TextLanguage, except?: string): Draft {
+/** 添加与改绑共用的文字检查：双语字效占用中英两种语言，并自动创建或恢复对应英文对象；`replace` 允许直接覆盖同一文字槽位的已有字效。 */
+function prepareTextBinding(
+  draft: Draft,
+  asset: SpriteAsset | undefined,
+  known: SpriteAsset[],
+  role: "title" | "subtitle",
+  language?: TextLanguage,
+  except?: string,
+  replace = false,
+): Draft {
   if (asset?.bilingual && language === "en") throw new Error(`「${asset.name}」是双语字效，已同时显示中英两种语言，请作用于中文${role === "title" ? "标题" : "字幕"}`);
-  if (textClip(draft, role, except, language)) throw new Error(`${textRoles[role]}已有 Remotion 字效，请先移除再添加`);
+  const existing = textClip(draft, role, except, language);
+  if (existing) {
+    if (!replace) throw new Error(`${textRoles[role]}已有 Remotion 字效，请先移除再添加`);
+    draft = { ...draft, clips: draft.clips.filter((clip) => clip.id !== existing.id) };
+  }
   const chinese = textClip(draft, role, except);
   if ((asset?.bilingual && textClip(draft, role, except, "en"))
     || (language === "en" && known.some((item) => item.id === chinese?.sprite_id && item.bilingual)))
@@ -87,14 +99,13 @@ export function asBubble(clip: RemotionClip, asset: SpriteAsset, tracks: Draft["
 }
 
 /**
- * 添加一次摆放并按分类占用模板对象：字效作用于 `role`（当前选择的文字对象），转场追加到统一列表，视频特效占用 VFX 名额；
- * 名额已被占用时拒绝并说明原因，占用文字或交界处的片段起点与时长由 `timeClips` 按所占对象计算。
- * 叠加渲染要求所有片段的画布尺寸与帧率相同，所以与已添加片段画布不同的资产也在这里拒绝；`known` 是用来查找已添加片段资产的目录，服务端保存时仍会复核。
+ * 添加一次摆放并按分类占用模板对象：字效作用于 `role`（当前选择的文字对象）时直接覆盖同位置已有 Remotion 字效，
+ * 转场追加到统一列表，视频特效占用 VFX 名额；占用文字或交界处的片段起点与时长由 `timeClips` 按所占对象计算。
+ * 叠加渲染要求所有片段的画布尺寸与帧率相同，所以与保留片段画布不同的资产也在这里拒绝；`known` 是用来查找已添加片段资产的目录，服务端保存时仍会复核。
  */
 export function addClip(draft: Draft, asset: SpriteAsset, known: SpriteAsset[], role: TextRole = "title", language?: TextLanguage, bubbleStart = 0): Draft {
-  if (draft.tracks.length + draft.clips.length >= maxTracks) throw new Error("轨道数量不能超过 100");
   const clash = draft.clips
-    .map((clip) => known.find((item) => item.id === clip.sprite_id))
+    .map((existing) => known.find((item) => item.id === existing.sprite_id))
     .find((item) => item && (item.width !== asset.width || item.height !== asset.height || item.fps !== asset.fps));
   if (clash) throw new Error(`「${asset.name}」的画布（${canvasLabel(asset)}）与已添加的「${clash.name}」（${canvasLabel(clash)}）不一致，叠加视频要求同一模板里的资产画布尺寸和帧率相同`);
   let clip: RemotionClip = {
@@ -109,7 +120,7 @@ export function addClip(draft: Draft, asset: SpriteAsset, known: SpriteAsset[], 
     if (role === "bubble") {
       clip = asBubble({ ...clip, start: bubbleStart }, asset, draft.tracks);
     } else {
-      draft = prepareTextBinding(draft, asset, known, role, language);
+      draft = prepareTextBinding(draft, asset, known, role, language, undefined, true);
       clip.text_target = role;
       if (language) clip.language = language;
     }
@@ -118,7 +129,7 @@ export function addClip(draft: Draft, asset: SpriteAsset, known: SpriteAsset[], 
   } else if (asset.kind !== SpriteKind.FILTER_OVERLAY && vfxTaken(draft, known)) {
     throw new Error("画面特效最多一个，Remotion 视频特效也占用这个名额，请先移除已有的画面特效");
   }
-  // 自动新增英文对象也计入上限；失败时纯函数不会改变调用方的草稿。
+  // 替换后的剩余片段与自动新增的英文对象均计入上限；失败时纯函数不会改变调用方的草稿。
   if (draft.tracks.length + draft.clips.length >= maxTracks) throw new Error("轨道数量不能超过 100");
   return { ...draft, clips: [...draft.clips, clip] };
 }

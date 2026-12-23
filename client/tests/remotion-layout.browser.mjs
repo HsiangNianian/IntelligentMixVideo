@@ -101,7 +101,8 @@ try {
     ["job.updated", { ...jobs[1], context: checkpoints[1] }],
     ...loopRounds.map((round) => ["job.round", { job_id: "job-2", round }]),
     ["version.ready", { version_id: "version-2", job_id: "job-2" }],
-    ["message.created", message(4, jobs[1], "assistant", "已更新暖金色标题和下划线，保留淡入动画。")],
+    ["message.created", { ...message(4, jobs[1], "assistant", "已更新暖金色标题和下划线，保留淡入动画。"),
+      suggestions: ["把关键词放大并加一圈白色描边保留原来阴影"] }],
   ].map(([type, data], index) => ({ id: index + 1, work_id: "work-1", created_at: "2026-09-17T06:01:00Z", type, data }));
   await page.route("**/api/templates/**", async (route) => {
     const req = route.request();
@@ -449,6 +450,14 @@ try {
     path: join(screenshots, "imv-remotion-1280.png"),
     fullPage: true,
   });
+  // 场景：聊天栏缩到最窄时，长建议要在卡片内换行，点击发送前可读到完整指令。
+  await handle.press("Home");
+  const suggestions = page.getByLabel("可选的修改方向");
+  const suggestion = suggestions.getByRole("button");
+  await suggestion.waitFor();
+  assert.ok((await page.locator("#chat").boundingBox()).width <= 281);
+  assert.ok(await suggestions.evaluate(el => el.scrollWidth <= el.clientWidth + 1), "建议按钮不能超出回复卡片");
+  assert.ok(await suggestion.evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1), "建议文字不能截断");
   await page.setViewportSize({ width: 390, height: 844 });
   await page.screenshot({
     path: join(screenshots, "imv-remotion-mobile-chat.png"),

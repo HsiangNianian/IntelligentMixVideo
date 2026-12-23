@@ -5,7 +5,7 @@ from typing import Annotated, Literal, Self
 from uuid import UUID
 
 from pydantic import (
-    BaseModel, ConfigDict, Field, TypeAdapter, ValidationInfo, model_validator,
+    BaseModel, ConfigDict, Field, TypeAdapter, ValidationInfo, field_validator, model_validator,
 )
 from pydantic.alias_generators import to_camel
 from pydantic.json_schema import SkipJsonSchema
@@ -55,9 +55,12 @@ class PackRules(APIModel):
 
 
 class ProcessRules(APIModel):
-    """无语音纯素材使用秒制成片时长，其余字段不参与合成。"""
+    """无语音纯素材指定总秒数，端侧分镜可按素材顺序额外指定每镜秒数。"""
 
     video_duration: PositiveSeconds | None = Field(default=None, strict=True)
+    shot_durations: list[Annotated[float, Field(strict=True, ge=0.1, le=600, multiple_of=0.1)]] | None = Field(
+        default=None, min_length=1, max_length=6000, exclude_if=lambda value: value is None,
+    )
 
 
 class CompositionRequest(APIModel):
@@ -72,10 +75,15 @@ class CompositionRequest(APIModel):
     overlay_url: PublicURL | None = None
     style_id: UUID
     title: str | None = None
-    materials: list[Material] = Field(default_factory=list, description="standard 省略为纯数字人、显式数组匹配；纯素材要求非空数组并按序使用")
+    materials: list[Material] = Field(default_factory=list, description="standard 省略或传空数组为纯数字人口播，非空数组才匹配素材。纯素材模式要求非空数组并按序使用。")
     pack_rules: PackRules = Field(default_factory=PackRules)
     process_rules: ProcessRules = Field(default_factory=ProcessRules)
     callback_url: MediaURL | None = None
+
+    @property
+    def needs_matching(self) -> bool:
+        """受理和恢复使用同一规则，只有提供候选素材的标准口播才发起匹配。"""
+        return self.composition_mode == "standard" and bool(self.materials)
 
     @classmethod
     def from_snapshot(cls, value: dict) -> Self:
@@ -113,6 +121,18 @@ class CompositionRequest(APIModel):
     @model_validator(mode="after")
     def mode_fields(self) -> Self:
         """按模式检查真实依赖；纯素材不需要数字人视频，无语音不需要配音或文案。"""
+        shots = self.process_rules.shot_durations
+        if shots is not None:
+            if not self.overlay_url or self.composition_mode not in ("materials_voice", "materials_silent"):
+                raise ValueError("shotDurations 仅适用于带 overlayUrl 的纯素材任务")
+            if len(shots) != len(self.materials):
+                raise ValueError("分镜时长数量须与素材数量一致")
+            # 与客户端相同，先累加十分之一秒整数，避免多镜小数求和漂移。
+            total = sum(round(seconds * 10) for seconds in shots) / 10
+            if total > 600:
+                raise ValueError("分镜总时长不能超过 600 秒")
+            if self.composition_mode == "materials_silent" and total != self.process_rules.video_duration:
+                raise ValueError("分镜总时长须与 videoDuration 一致")
         if self.composition_mode == "segmented":
             # 仅分段入口构造此快照，各组音视频已单独校验，实际使用的画面在探测后写入。
             if not self.text:
@@ -137,6 +157,128 @@ class AcceptedResponse(APIModel):
     code: Literal[200] = 200
     message: Literal["操作成功"] = "操作成功"
     data: UUID
+
+
+class OverlayUploadResponse(APIModel):
+    """客户端透明叠加视频直传响应：返回按 SHA-256 内容寻址的公开 ZOS 地址、复用标记及媒体元数据。"""
+
+    overlay_url: MediaURL
+    duration: PositiveSeconds
+    width: int = Field(gt=0)
+    height: int = Field(gt=0)
+    fps: PositiveSeconds
+    frames: int = Field(gt=0)
+    bytes: int = Field(gt=0)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    reused: bool = False
+
+
+class MaterialCheckItem(APIModel):
+    """单条本地镜头素材秒传检查项：由客户端先算 SHA-256、字节大小与扩展名。"""
+
+    sha256: str = Field(pattern=r"^[0-9a-fA-F]{64}$")
+    size: int = Field(gt=0, le=200 * 1024 * 1024)
+    ext: str = Field(min_length=1, max_length=16)
+
+    @field_validator("ext")
+    @classmethod
+    def valid_ext(cls, value: str) -> str:
+        """校验扩展名在受支持的视频/图片白名单内并规范化为小写。"""
+        cleaned = value.strip().lower().lstrip(".")
+        if cleaned not in {"mp4", "mov", "webm", "mkv", "jpg", "jpeg", "png", "webp"}:
+            raise ValueError("不支持的素材扩展名")
+        return cleaned
+
+
+class MaterialCheckRequest(APIModel):
+    """批量检查本地镜头素材是否已在 ZOS 存在（单次最多 50 条）。"""
+
+    items: list[MaterialCheckItem] = Field(min_length=1, max_length=50)
+
+
+class MaterialCheckResult(APIModel):
+    """单条秒传检查结果：命中时直接返回公开 fileUrl。"""
+
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    exists: bool
+    file_url: MediaURL | None = None
+    type: Literal["video", "image"]
+
+
+class MaterialCheckResponse(APIModel):
+    """批量秒传检查响应，与请求条目保持同序。"""
+
+    items: list[MaterialCheckResult]
+
+
+class MaterialUploadResponse(APIModel):
+    """本地镜头素材上传至 ZOS 后的响应，支持内容哈希去重复用标记。"""
+
+    file_url: MediaURL
+    type: Literal["video", "image"]
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    bytes: int = Field(gt=0)
+    reused: bool = False
+
+
+class TtsShotItem(APIModel):
+    """单镜千问配音输入：支持 0.1 秒精度时长，空口播镜自动补齐等长静音。"""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid", str_strip_whitespace=True)
+    text: str = Field(default="", max_length=600)
+    duration_seconds: float = Field(strict=True, ge=0.1, le=600, allow_inf_nan=False)
+
+    @field_validator("text")
+    @classmethod
+    def single_line_or_empty(cls, value: str) -> str:
+        """非空口播保持单行有效文字，便于与对应分镜字幕一一对齐。"""
+        if not value:
+            return ""
+        if len(value.splitlines()) != 1 or not any(ch.isalnum() for ch in value):
+            raise ValueError("非空口播必须为单行有效文字")
+        return value
+
+    @field_validator("duration_seconds")
+    @classmethod
+    def tenth_second_precision(cls, value: float) -> float:
+        """与端侧分镜一致，要求为不小于 0.1 的十分之一秒数（上限 600 秒）。"""
+        ticks = round(value * 10)
+        if ticks < 1 or ticks > 6000 or abs(value * 10 - ticks) > 1e-6:
+            raise ValueError("单镜时长须为 0.1～600 秒的十分之一秒数")
+        return round(ticks / 10, 1)
+
+
+class TtsSynthesizeRequest(APIModel):
+    """千问 TTS 整段分镜配音请求：至少包含一镜有效口播，总长不超过 600 秒。"""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid")
+    shots: list[TtsShotItem] = Field(min_length=1, max_length=100)
+    voice: Literal["Cherry", "Serena", "Ethan", "Chelsie", "Dylan", "Jada", "Sunny"] = "Cherry"
+    language_type: Literal["Chinese", "English", "Auto"] = "Chinese"
+
+    @model_validator(mode="after")
+    def check_totals(self) -> Self:
+        """校验总时长、总字数及至少存在一条有效口播。"""
+        total_ticks = sum(round(item.duration_seconds * 10) for item in self.shots)
+        if total_ticks > 6000:
+            raise ValueError("分镜配音总时长不能超过 600 秒")
+        spoken = [item.text for item in self.shots if item.text]
+        if not spoken:
+            raise ValueError("请至少填写一个分镜的口播文案")
+        if len("\n".join(spoken)) > 20000:
+            raise ValueError("分镜总口播字数不能超过 20000")
+        return self
+
+
+class TtsSynthesizeResponse(APIModel):
+    """千问 TTS 合成并发布至 ZOS 的响应，可直接回填为合成请求的 audioUrl。"""
+
+    audio_url: MediaURL
+    duration: PositiveSeconds
+    bytes: int = Field(gt=0)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    voice: str
+    reused: bool = False
 
 
 class PlaygroundRequest(APIModel):

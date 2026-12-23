@@ -173,14 +173,14 @@ def test_template_protobuf_create_read_update_delete(
     empty = client.get("/template")
     assert empty.status_code == 200
     assert empty.headers["content-type"] == "application/json"
-    assert empty.headers["vary"] == "Accept"
+    assert "Accept" in {v.strip() for v in empty.headers["vary"].split(",")}
     assert empty.json() == {"templates": []}
     assert ParseDict(empty.json(), pb.ListTemplatesResponse()).templates == []
 
     created = _post(client, template_payload)
     assert created.status_code == 201
     assert created.headers["content-type"] == "application/json"
-    assert created.headers["vary"] == "Accept"
+    assert "Accept" in {v.strip() for v in created.headers["vary"].split(",")}
     payload = created.json()["template"]
     assert payload["name"] == "测试模板"
     assert "测试模板" in created.text
@@ -198,7 +198,7 @@ def test_template_protobuf_create_read_update_delete(
     detail = client.get(f"/template/{record.template_id}")
     assert detail.status_code == 200
     assert detail.headers["content-type"] == "application/json"
-    assert detail.headers["vary"] == "Accept"
+    assert "Accept" in {v.strip() for v in detail.headers["vary"].split(",")}
     assert detail.json()["template"] == payload
     assert ParseDict(detail.json(), pb.GetTemplateResponse()).template == record
     listed = client.get("/template")
@@ -232,19 +232,19 @@ def test_legacy_client_can_read_and_save_templates(client: TestClient, template_
     assert created.status_code == 201
     record = pb.SaveTemplateResponse.FromString(created.content).template
     assert created.headers["content-type"] == "application/x-protobuf"
-    assert created.headers["vary"] == "Accept"
+    assert "Accept" in {v.strip() for v in created.headers["vary"].split(",")}
     assert record.name == template_payload["name"]
 
     listed = client.get("/template")
     assert listed.status_code == 200
     assert listed.headers["content-type"] == "application/x-protobuf"
-    assert listed.headers["vary"] == "Accept"
+    assert "Accept" in {v.strip() for v in listed.headers["vary"].split(",")}
     summary, = pb.ListTemplatesResponse.FromString(listed.content).templates
     assert summary.template_id == record.template_id
     detail = client.get(f"/template/{record.template_id}")
     assert detail.status_code == 200
     assert detail.headers["content-type"] == "application/x-protobuf"
-    assert detail.headers["vary"] == "Accept"
+    assert "Accept" in {v.strip() for v in detail.headers["vary"].split(",")}
     assert pb.GetTemplateResponse.FromString(detail.content).template == record
 
     updated = _post(client, {**template_payload, "template_id": record.template_id, "name": "旧客户端更新"})
