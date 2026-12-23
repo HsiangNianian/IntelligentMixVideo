@@ -19,9 +19,9 @@ import { openDiagnostics, beginDiagnostic, inDiagnosticContext, briefly } from "
 /** 固定面板使用独立值，插件导航统一加前缀，存储 ID 不受影响。 */
 const GENERAL_TAB = "general";
 
-/** 导航项共用样式：与首页侧边导航一致，窄屏只显示图标并保留无障碍名称。 */
+/** 导航项共用样式：与主页侧栏胶囊指示器一致，窄屏只显示图标并保留无障碍名称。 */
 const navTriggerClass =
-  "h-10 w-full flex-none gap-3 rounded-lg px-3 justify-center sm:justify-start hover:bg-muted data-[state=active]:bg-accent data-[state=active]:text-primary group-data-[variant=default]/tabs-list:data-[state=active]:shadow-none";
+  "h-10 w-full flex-none justify-center gap-3 rounded-full px-3.5 text-muted-foreground transition-[background-color,color] duration-200 ease-emphasized hover:bg-hover/70 hover:text-foreground data-[state=active]:bg-accent data-[state=active]:font-semibold data-[state=active]:text-accent-foreground data-[state=active]:[&_svg]:text-primary group-data-[variant=default]/tabs-list:data-[state=active]:shadow-none dark:data-[state=active]:border-transparent dark:data-[state=active]:bg-accent dark:data-[state=active]:text-accent-foreground motion-reduce:transition-none sm:justify-start";
 
 /** 两种表单共用固定操作栏；取消关闭弹窗，保存当前页成功后关闭。 */
 function SettingsActions({ saving, onClose, children }: {
@@ -34,8 +34,8 @@ function SettingsActions({ saving, onClose, children }: {
       <div className="min-w-0 basis-full text-xs leading-5 text-muted-foreground sm:basis-auto sm:flex-1">
         {children ?? "保存仅作用于当前页"}
       </div>
-      <Button type="button" variant="outline" disabled={saving} onClick={onClose} className="h-9 min-w-20 rounded-md px-5">取消</Button>
-      <Button type="submit" disabled={saving} className="h-9 min-w-20 rounded-md px-5">{saving ? "保存中…" : "保存"}</Button>
+      <Button type="button" variant="outline" disabled={saving} onClick={onClose} className="h-9 min-w-20 rounded-full px-5">取消</Button>
+      <Button type="submit" disabled={saving} className="h-9 min-w-20 rounded-full px-5">{saving ? "保存中…" : "保存"}</Button>
     </div>
   );
 }
@@ -191,7 +191,7 @@ function PluginForm({ plugin, saved, onClose }: { plugin: Plugin; saved?: Values
             <Label className="text-sm font-medium leading-5" htmlFor={`${id}-${key}`}>{field.title ?? key}</Label>
             <Input
               id={`${id}-${key}`}
-              className={field.type === "boolean" ? "size-4 cursor-pointer accent-primary shadow-none" : "h-10 rounded-md border-input/80 bg-background px-3 shadow-xs transition-colors hover:border-ring/50 focus-visible:ring-2 focus-visible:ring-ring/20"}
+              className={field.type === "boolean" ? "size-4 cursor-pointer accent-primary shadow-none" : "h-10 rounded-xl border-input/80 bg-sunken/70 px-3.5 transition-colors hover:border-ring/50 focus-visible:bg-surface focus-visible:ring-2 focus-visible:ring-ring/25 dark:bg-raised/60"}
               type={field.format === "password" ? "password" : field.type === "boolean" ? "checkbox" : field.type === "string" ? "text" : "number"}
               value={field.type === "boolean" ? undefined : String(values[key] ?? "")}
               checked={field.type === "boolean" ? Boolean(values[key]) : undefined}
@@ -237,7 +237,7 @@ export function PluginSettings({ onClose }: { onClose?: () => void }) {
       {error && <p role="alert" className="p-4 sm:p-6">{error}</p>}
       {import.meta.env.IMV_DEBUG === "true" && !data && !error && <p role="status" className="flex items-center gap-2 p-4 text-sm text-muted-foreground sm:p-6"><Spinner />正在读取设置…</p>}
           <Tabs orientation="vertical" value={active} onValueChange={setActive} className="min-h-0 flex-1 gap-0">
-            <div className="flex w-14 shrink-0 flex-col overflow-y-auto border-r bg-muted/40 p-2 sm:w-52 sm:p-3">
+            <div className="flex w-14 shrink-0 flex-col overflow-y-auto border-r bg-rail p-2 sm:w-52 sm:p-3">
               <TabsList aria-label="设置模块" className="w-full gap-1 rounded-none bg-transparent p-0">
                 <Hint label="通用" side="right" visibleBelow="sm"><div className="flex w-full"><TabsTrigger value={GENERAL_TAB} className={navTriggerClass}>
                   <Settings2 className="size-[18px]" aria-hidden="true" />

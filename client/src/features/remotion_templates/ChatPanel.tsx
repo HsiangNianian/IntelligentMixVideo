@@ -1,7 +1,8 @@
 /** 当前会话的聊天展示与输入；每条消息最多附 4 张参考图（点击选择、拖入或粘贴），只作为生成参考，预览 URL 随组件卸载释放。 */
 import { cn } from "@/lib/utils";
 import { Fragment, useEffect, useId, useRef, useState, type ReactNode } from "react";
-import { ArrowUp, ImagePlus, Square, Sparkles, X } from "lucide-react";
+import { ArrowUp, ImagePlus, Square, X } from "lucide-react";
+import { Icon } from "@/components/studio/icons";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { Hint } from "@/components/Hint";
@@ -209,9 +210,9 @@ export function ChatPanel({
       aria-label="字效聊天"
       className={cn("studio-chat flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-surface", !messages.length && "studio-chat-empty")}
     >
-      <div className="flex h-14 shrink-0 items-center gap-2 border-b px-5 text-sm font-medium">
-        <Sparkles className="size-4 text-brand" /> 创作对话{" "}
-        <span className="ml-auto text-xs font-normal text-muted-foreground">
+      <div className="flex h-14 shrink-0 items-center gap-2 border-b border-line px-5 text-sm font-medium">
+        <Icon name="stars" variant="duotone" className="size-4 text-entry-spark" /> 创作对话{" "}
+        <span className="ml-auto rounded-full bg-raised px-2.5 py-0.5 text-xs font-normal text-fg-muted">
           当前会话
         </span>
       </div>
@@ -246,17 +247,31 @@ export function ChatPanel({
             <p className="max-w-72 leading-6 text-muted-foreground">
               描述文字、颜色、位置和出场方式，也可以上传、拖入或粘贴参考图片。
             </p>
-            <button
-              type="button"
-              className="mt-2 rounded-xl border bg-muted/40 p-3 text-left text-xs leading-5 hover:bg-muted"
-              onClick={() =>
-                setText(
-                  "制作一个白色粗体居中标题，文字是「今日灵感」，带黄色下划线。",
-                )
-              }
-            >
-              试试：白色粗体居中标题，带黄色下划线 ↗
-            </button>
+            <div className="mt-2 flex w-full max-w-md flex-col gap-2">
+              {[
+                {
+                  label: "试试：白色粗体居中标题，带黄色下划线 ↗",
+                  prompt: "制作一个白色粗体居中标题，文字是「今日灵感」，带黄色下划线。",
+                },
+                {
+                  label: "试试：电影感淡入片头，主副标题上下排版 ↗",
+                  prompt: "制作一个电影感居中片头，主标题「光影纪行」缓慢淡入，下方配小号副标题「2026 影像志」。",
+                },
+                {
+                  label: "试试：高能数据大字卡片，带弹性入场 ↗",
+                  prompt: "制作一个醒目的数据展示字效，大号数字「98%」配上方标签「完播率提升」，带弹性缩放入场。",
+                },
+              ].map((item) => (
+                <button
+                  key={item.label}
+                  type="button"
+                  className="rounded-xl border border-line bg-brand-soft/45 px-3.5 py-2.5 text-left text-xs leading-5 text-fg transition-colors hover:border-brand/40 hover:bg-brand-soft/80"
+                  onClick={() => setText(item.prompt)}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
           </div>
         )}
         {configuration}
@@ -274,8 +289,8 @@ export function ChatPanel({
                 className={cn(
                   "max-w-[90%] space-y-2 rounded-2xl px-4 py-3 text-sm leading-6",
                   message.role === "user"
-                    ? "rounded-br-md bg-raised"
-                    : "rounded-bl-md px-0 bg-transparent",
+                    ? "rounded-br-md bg-brand-soft/65 text-brand-soft-fg"
+                    : "rounded-bl-md bg-transparent px-0",
                 )}
               >
                 {!!(message.images?.length || message.image_asset_ids?.length) && (
@@ -353,7 +368,7 @@ export function ChatPanel({
       {/* 输入区接受拖入或粘贴参考图：拖放始终阻止浏览器默认打开文件，避免离开应用；未锁定时附图并显示遮罩。粘贴只截获图片，文字照常输入。 */}
       <form
         className={cn(
-          "studio-composer relative m-4 mt-0 shrink-0 rounded-2xl border border-line-strong bg-surface p-3 shadow-sm transition-colors focus-within:border-brand/40 focus-within:ring-4 focus-within:ring-brand/5",
+          "studio-composer relative m-4 mt-0 shrink-0 rounded-[24px] border border-line-strong bg-sunken/70 p-3.5 transition-colors focus-within:border-brand/50 focus-within:bg-surface focus-within:ring-4 focus-within:ring-brand/10 dark:bg-raised/60",
           dragging && "border-primary/60",
         )}
         onSubmit={(event) => {
@@ -507,7 +522,7 @@ export function ChatPanel({
             )}
           </div>
           {busy && canStop ? (
-            <Button type="button" variant="outline" size="sm" className="ml-auto" onClick={onStop}>
+            <Button type="button" variant="outline" size="sm" className="ml-auto rounded-full px-4" onClick={onStop}>
               <Square />
               停止
             </Button>
@@ -515,7 +530,7 @@ export function ChatPanel({
             <Button
               type="submit"
               size="sm"
-              className="ml-auto bg-brand text-brand-ink hover:bg-brand-hover"
+              className="ml-auto rounded-full bg-brand px-4 text-brand-ink hover:bg-brand-hover"
               disabled={disabled || (!text.trim() && !images.length) || (first && frames === null)}
             >
               发送

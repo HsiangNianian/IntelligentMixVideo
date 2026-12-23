@@ -258,10 +258,10 @@ export function RemotionWorkspace({ review }: { review?: { panel?: string } } = 
             <Input data-update-draft={assetName || saveMode !== savedMode ? "AI 字效 · 资产保存设置" : undefined} aria-label="资产名称" value={assetName} onChange={(event) => setAssetName(event.target.value)}
               placeholder={overwriting ? overwriteTarget.name : "资产名称（选填）"} maxLength={100}
               title={overwriting ? `留空保留「${overwriteTarget.name}」` : `留空使用 AI 名称「${viewed?.spec.name ?? ""}」`}
-              disabled={!viewed || locked || publishing} className="h-8 w-40 max-w-[30vw] text-xs" />
+              disabled={!viewed || locked || publishing} className="h-8 w-40 max-w-[30vw] rounded-full px-3.5 text-xs" />
             {overwriteTarget && (
               <Select value={overwriting ? "overwrite" : "new"} onValueChange={(value) => setSaveMode(value as SaveMode)} disabled={locked || publishing}>
-                <SelectTrigger size="sm" aria-label="保存方式" className="h-8 min-w-0 w-40 max-w-[30vw] text-xs" title={`覆盖保存沿用资产「${overwriteTarget.name}」的分类（${targetKindLabel ?? "未知"}）与画布`}>
+                <SelectTrigger size="sm" aria-label="保存方式" className="h-8 min-w-0 w-40 max-w-[30vw] rounded-full text-xs" title={`覆盖保存沿用资产「${overwriteTarget.name}」的分类（${targetKindLabel ?? "未知"}）与画布`}>
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>

@@ -33,16 +33,24 @@ interface RailProps {
 export function Rail({ onNavigate, editing, dirty, version, showOverlay = isClientOverlayEnabled() }: RailProps) {
   const visibleItems = showOverlay ? items : items.filter(({ page }) => page !== "overlay");
   return (
-    <nav aria-label="主导航" className="@container/rail paper-surface flex h-full w-[76px] shrink-0 flex-col border-r border-line bg-rail px-2 py-5 xl:w-52 xl:px-5">
-      <ul className="flex flex-col gap-3">
+    <nav aria-label="主导航" className="@container/rail flex h-full w-[80px] shrink-0 flex-col bg-rail px-2.5 pb-5 pt-3 xl:w-56 xl:px-3.5">
+      <ul className="flex flex-col gap-1.5">
         {visibleItems.map(({ page: target, label, icon }) => {
           const active = target === "home";
           const item = (
             <button type="button" aria-label={label} aria-current={active ? "page" : undefined} onClick={() => onNavigate(target)}
-              className={cn("group relative flex min-h-12 w-full flex-col items-center justify-center gap-1 border-l-2 py-2 transition-colors @min-[110px]/rail:flex-row @min-[110px]/rail:justify-start @min-[110px]/rail:gap-3 @min-[110px]/rail:px-3", active ? "border-fg bg-fg/5 text-fg" : "border-transparent text-fg-muted hover:bg-fg/5 hover:text-fg")}>
-              <span className="relative shrink-0">
+              className={cn(
+                "group relative flex min-h-11 w-full flex-col items-center justify-center gap-1 rounded-2xl px-1.5 py-2 transition-[background-color,color] duration-200 ease-emphasized motion-reduce:transition-none @min-[110px]/rail:min-h-10 @min-[110px]/rail:flex-row @min-[110px]/rail:justify-start @min-[110px]/rail:gap-3 @min-[110px]/rail:rounded-full @min-[110px]/rail:px-3.5",
+                active
+                  ? "text-brand-soft-fg @min-[110px]/rail:bg-brand-soft @min-[110px]/rail:font-semibold"
+                  : "text-fg-muted hover:bg-hover/70 hover:text-fg",
+              )}>
+              <span className={cn(
+                "relative flex h-7 w-12 shrink-0 items-center justify-center rounded-full transition-colors duration-200 ease-emphasized @min-[110px]/rail:h-auto @min-[110px]/rail:w-auto @min-[110px]/rail:bg-transparent",
+                active ? "bg-brand-soft text-brand" : "group-hover:bg-hover @min-[110px]/rail:group-hover:bg-transparent",
+              )}>
                 <Icon name={icon} className="size-5" />
-                {target === "editor" && editing !== null && dirty && <PulseDot className="absolute -right-1 -top-1 text-warning ring-2 ring-rail" />}
+                {target === "editor" && editing !== null && dirty && <PulseDot className="absolute -right-0.5 -top-0.5 text-warning ring-2 ring-rail @min-[110px]/rail:-right-1 @min-[110px]/rail:-top-1" />}
               </span>
               <span className="font-serif text-[10px] @min-[110px]/rail:text-[13px]">{label}</span>
             </button>

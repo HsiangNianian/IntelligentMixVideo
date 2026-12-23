@@ -40,17 +40,17 @@ function WindowControls() {
 
 /** 主页和编辑页共用品牌与窗口操作。服务启动期间仅提供窗口控制。 */
 export function TitleBar({ title, logoHidden, onHome, onSettings }: { title?: string; logoHidden?: boolean; onHome?: () => void; onSettings?: () => void }) {
-  return <header aria-label="窗口标题栏" data-tauri-drag-region className="relative flex h-9 shrink-0 select-none items-center border-b border-line bg-canvas pl-3 text-fg">
-    <span data-splash-target className="pointer-events-none flex items-center gap-1 text-xs font-semibold tracking-wide">
+  return <header aria-label="窗口标题栏" data-tauri-drag-region className="relative flex h-11 shrink-0 select-none items-center bg-rail pl-4 text-fg">
+    <span data-splash-target className="pointer-events-none flex items-center gap-2 text-sm font-semibold tracking-tight">
       <LogoMark className={logoHidden ? "size-6 opacity-0" : "size-6"} />IMV
     </span>
     {onHome && <Hint label="返回主页" side="bottom">
-      <button type="button" aria-label="返回主页" onClick={onHome} className="ml-3 grid size-7 place-items-center rounded-md hover:bg-hover"><Icon name="home-smile-angle" className="size-4" /></button>
+      <button type="button" aria-label="返回主页" onClick={onHome} className="ml-3 grid size-8 place-items-center rounded-full text-fg-muted transition-colors hover:bg-hover hover:text-fg"><Icon name="home-smile-angle" className="size-4" /></button>
     </Hint>}
-    {title && <span className="pointer-events-none absolute inset-x-40 truncate text-center text-xs font-medium">{title}</span>}
-    <div className="ml-auto flex h-full items-center">
+    {title && <span className="pointer-events-none absolute inset-x-40 truncate text-center text-xs font-medium text-fg-muted">{title}</span>}
+    <div className="ml-auto flex h-full items-center pr-1.5">
       {onSettings && <Hint label="设置" side="bottom">
-        <button type="button" aria-label="设置" aria-haspopup="dialog" onClick={onSettings} className="mr-1 grid size-7 place-items-center rounded-md hover:bg-hover"><Icon name="settings" className="size-4" /></button>
+        <button type="button" aria-label="设置" aria-haspopup="dialog" onClick={onSettings} className="mr-1 grid size-8 place-items-center rounded-full text-fg-muted transition-colors hover:bg-hover hover:text-fg"><Icon name="settings" className="size-4" /></button>
       </Hint>}
       {isTauri() && <WindowControls />}
     </div>

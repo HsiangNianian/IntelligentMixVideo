@@ -50,7 +50,7 @@ export function TemplateCard({ template, editing, dirty, updatingCover, onOpen, 
   const needsCover = !invalid && (!template.cover?.url || template.cover.revision !== template.cover.publishedRevision);
   return <article className="group relative [container-type:inline-size]">
     <button type="button" data-template-id={template.template_id} disabled={invalid} onClick={onOpen} aria-label={`选择模板：${template.name}`}
-      className={cn("block w-full overflow-hidden rounded-[24px] border border-line-strong text-left shadow-lift focus-visible:outline-offset-4", editing && "ring-1 ring-brand ring-offset-4 ring-offset-canvas")}>
+      className={cn("block w-full overflow-hidden rounded-[22px] border border-line bg-raised text-left shadow-xs transition-[transform,box-shadow,border-color] duration-200 ease-emphasized hover:-translate-y-1 hover:border-brand/40 hover:shadow-lift focus-visible:outline-offset-4 motion-reduce:transition-none", editing && "ring-2 ring-brand ring-offset-4 ring-offset-surface")}>
       {invalid ? <span className="flex aspect-[9/16] flex-col items-center justify-center gap-3 bg-raised px-5 text-center text-warning"><Icon name="danger-triangle" className="size-6" /><span className="font-serif text-xl">{template.name}</span><span className="text-xs">{template.validation_error}</span></span> : <TemplateCover template={template} deferred />}
     </button>
     {needsCover && <span className="pointer-events-none absolute inset-x-2 bottom-2 rounded-md bg-raised/95 p-1.5 text-center text-xs">{updatingCover ? "封面更新中…" : "封面更新失败"}</span>}

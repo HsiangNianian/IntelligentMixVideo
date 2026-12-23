@@ -55,7 +55,7 @@ export function TaskStatus({ job }: { job: SessionJob }) {
     return (
       <section
         aria-label="任务处理进度"
-        className="rounded-xl border bg-muted/30 p-3 text-xs"
+        className={`rounded-xl border p-3 text-xs transition-colors ${active ? "border-brand/35 bg-brand-soft/45" : "bg-muted/30"}`}
       >
         <Button
           variant="ghost"
@@ -102,7 +102,7 @@ export function TaskStatus({ job }: { job: SessionJob }) {
                     }
                     className={`size-3.5 shrink-0 ${running ? "animate-spin text-primary" : "text-muted-foreground"}`}
                   />
-                  <span className="flex-1">{phaseLabels[step.phase]}</span>
+                  <span className={`flex-1 ${running ? "font-medium text-foreground" : "text-muted-foreground"}`}>{phaseLabels[step.phase]}</span>
                   <span className="text-muted-foreground">
                     {elapsed(
                       step.started_at,
