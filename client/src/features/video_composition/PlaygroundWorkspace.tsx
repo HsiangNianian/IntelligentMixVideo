@@ -271,17 +271,17 @@ export function PlaygroundWorkspace({ active = true }: { active?: boolean }) {
           </div>
         </header>
 
-        <fieldset className="px-5 pb-5 [@media(max-height:680px)]:pb-2">
-          <legend className="mb-2 text-xs font-medium text-fg-muted">内容样本</legend>
-          <div className="grid grid-cols-3 gap-1.5">
+        <fieldset className="px-5 pb-4 [@media(max-height:680px)]:pb-2">
+          <legend className="mb-2 text-xs font-medium text-fg-muted [@media(max-height:680px)]:mb-1">内容样本</legend>
+          <div className="grid grid-cols-3 gap-1 rounded-full bg-raised p-0.5">
             {(Object.keys(samples) as CompositionMode[]).map((mode) => <button key={mode} type="button" aria-pressed={saved.mode === mode} disabled={pickDisabled}
               onClick={() => { setError(""); void persist({ ...current.current, mode }); }}
-              className={cn("rounded-2xl px-2 py-2.5 text-[13px] font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60",
-                saved.mode === mode ? "bg-brand-soft text-brand-soft-fg" : "bg-raised/70 text-fg-muted hover:bg-hover hover:text-fg")}>
-              {samples[mode].label}<span className={cn("mt-0.5 block text-[10.5px] font-normal", saved.mode === mode ? "text-brand" : "text-fg-subtle")}>固定样本</span>
+              className={cn("rounded-full px-2 py-1.5 text-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-60",
+                saved.mode === mode ? "bg-brand-soft text-brand-soft-fg" : "text-fg-muted hover:bg-hover/70 hover:text-fg")}>
+              {samples[mode].label}
             </button>)}
           </div>
-          <p className="mt-2.5 flex items-start gap-1.5 text-[11.5px] leading-relaxed text-fg-subtle"><Icon name="info-circle" className="mt-px size-3.5 shrink-0" />{samples[saved.mode].description}</p>
+          <p className="mt-2 flex items-start gap-1.5 text-[11.5px] leading-relaxed text-fg-subtle [@media(max-height:680px)]:mt-1"><Icon name="info-circle" className="mt-px size-3.5 shrink-0" />{samples[saved.mode].description}</p>
         </fieldset>
 
         <TemplatePicker templates={templates} loading={loading} error={templateError} value={saved.styleId} disabled={pickDisabled}
@@ -502,7 +502,7 @@ function TaskPanel({ task, mode, templateName, running, step, hasKey, querying, 
     <footer className="flex shrink-0 items-center gap-3 border-t border-line px-5 py-3">
       <p className="flex min-w-0 flex-1 items-center gap-1.5 text-[11.5px] text-fg-subtle"><Icon name="clock-circle" className="size-3.5 shrink-0" />
         <span className="truncate">{!task ? "还没有任务" : running ? (queryError ? "查询已暂停，可手动重试" : "每 15 秒自动查询") : "任务已结束"}</span></p>
-      <Button size="sm" disabled={!hasKey || !task || querying} onClick={onQuery}>{querying ? <Spinner /> : <Icon name="restart" />}{querying ? "查询中…" : "查询进度"}</Button>
+      <Button variant={task ? "secondary" : "ghost"} size="sm" className={cn(!task && "bg-raised text-fg-muted")} disabled={!hasKey || !task || querying} onClick={onQuery}>{querying ? <Spinner /> : <Icon name="restart" />}{querying ? "查询中…" : "查询进度"}</Button>
     </footer>
   </section>;
 }

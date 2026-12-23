@@ -342,14 +342,14 @@ export function RemotionWorkspace({ review }: { review?: { panel?: string } } = 
             configuration={
               !session.workId ? (
                 <p
-                  className="text-xs text-muted-foreground"
+                  className="ml-auto truncate rounded-full bg-raised px-2.5 py-0.5 font-mono text-[11px] font-normal tabular-nums text-fg-muted"
                   aria-label="生成配置"
                 >
                   {fixedCompositionSummary()}
                 </p>
               ) : session.version ? (
                 <p
-                  className="text-xs text-muted-foreground"
+                  className="ml-auto truncate rounded-full bg-raised px-2.5 py-0.5 font-mono text-[11px] font-normal tabular-nums text-fg-muted"
                   aria-label="成功版本配置"
                 >
                   {compositionSummary(session.version.spec.composition)}

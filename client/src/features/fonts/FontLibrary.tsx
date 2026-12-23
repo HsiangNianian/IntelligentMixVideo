@@ -47,15 +47,11 @@ export function FontLibrary({ previewer, loader }: { previewer?: Previewer; load
             <Icon name="text-square" variant="duotone" className="size-5" />
           </span>
           <div>
-            <div className="flex items-baseline gap-3">
-              <h1 className="sketch-text text-2xl leading-tight">字体库</h1>
-              <span className="hidden font-mono text-[11px] tracking-[.16em] text-fg-subtle sm:inline">FONT LIBRARY</span>
-            </div>
+            <h1 className="sketch-text text-2xl leading-tight">字体库</h1>
             <p className="mt-0.5 text-xs text-fg-muted">浏览团队共享字体与字样预览，支持上传 .ttf / .otf</p>
           </div>
         </div>
         <div className="flex items-center gap-3">
-          <span className="hidden rounded-full bg-raised px-2.5 py-1 font-mono text-[11px] text-fg-muted sm:inline">.ttf / .otf</span>
           <input ref={input} type="file" accept=".ttf,.otf,font/ttf,font/otf" aria-label="选择字体文件" className="sr-only" tabIndex={-1}
             onChange={(event) => { const file = event.target.files?.[0]; if (file) void addFont(file); }} />
           <Button type="button" variant="default" disabled={uploading} onClick={() => input.current?.click()}>

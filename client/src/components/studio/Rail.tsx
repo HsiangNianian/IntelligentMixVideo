@@ -52,15 +52,15 @@ export function Rail({ onNavigate, editing, dirty, version, showOverlay = isClie
                 <Icon name={icon} className="size-5" />
                 {target === "editor" && editing !== null && dirty && <PulseDot className="absolute -right-0.5 -top-0.5 text-warning ring-2 ring-rail @min-[110px]/rail:-right-1 @min-[110px]/rail:-top-1" />}
               </span>
-              <span className="font-serif text-[10px] @min-[110px]/rail:text-[13px]">{label}</span>
+              <span className="text-[11px] font-medium @min-[110px]/rail:text-[13px]">{label}</span>
             </button>
           );
           return <li key={target}>{target === "editor" ? <Tooltip side="right" label={editing ? `正在编辑「${editing}」${dirty ? " · 有未保存的修改" : ""}` : "还没有打开模板"}>{item}</Tooltip> : item}</li>;
         })}
       </ul>
-      <div className="mt-auto flex flex-col items-center gap-3 border-t border-line pt-4">
+      <div className="mt-auto flex flex-col items-center gap-1 border-t border-line pt-3 @min-[110px]/rail:flex-row @min-[110px]/rail:justify-between @min-[110px]/rail:px-2">
         <ThemeToggle />
-        <span className="font-mono text-[10px] text-fg-subtle">v{version}</span>
+        <span className="font-mono text-[11px] text-fg-subtle">v{version}</span>
       </div>
     </nav>
   );
