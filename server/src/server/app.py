@@ -14,6 +14,7 @@ from fastapi import FastAPI, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.datastructures import MutableHeaders
@@ -98,10 +99,36 @@ class CacheAwareCORSMiddleware(CORSMiddleware):
             CORSMiddleware.allow_explicit_origin(headers, origin)
 
 
+class SelectiveGZipMiddleware:
+    """对大体积 Protobuf/HTML/JSON 启用 GZip 压缩，自动跳过 SSE 流式推送与已压缩的图片封面，避免缓冲流事件或浪费 CPU。"""
+
+    def __init__(self, app: ASGIApp, minimum_size: int = 1024) -> None:
+        """包装 Starlette GZipMiddleware 并保留直通路径。"""
+        self.app = app
+        self.gzip = GZipMiddleware(app, minimum_size=minimum_size)
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """流式 SSE 与静态图片直通，其余 HTTP 响应交给 GZip 按阈值压缩。"""
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        path = scope.get("path", "")
+        headers = {k.lower(): v for k, v in scope.get("headers", ())}
+        accept = headers.get(b"accept", b"").decode("latin1").lower()
+        if (
+            "text/event-stream" in accept
+            or path.endswith(("/stream", "/events", "/cover"))
+        ):
+            await self.app(scope, receive, send)
+            return
+        await self.gzip(scope, receive, send)
+
+
 # 文档版本直接读取已安装的服务端包元数据，与发布清单保持一致。
 app = FastAPI(title="IntelligentMixVideo API", version=version("imv-server"), lifespan=lifespan)
 # 先加入的中间件在内层：InternalErrors 位于 CORS 之内，500 也带跨域响应头。
 app.add_middleware(InternalErrors)
+app.add_middleware(SelectiveGZipMiddleware, minimum_size=1024)
 app.add_middleware(DiagnosticRequests)
 # 允许本地 Vite 与 Tauri 客户端访问 API；Windows 正式客户端使用动态 localhost 端口。
 app.add_middleware(

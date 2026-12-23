@@ -681,7 +681,9 @@ def test_published_sprite_survives_chat_delete_api(
     published.service.store = restarted
     listed = client.get("/api/sprites")
     assert listed.status_code == 200
-    assert listed.headers["cache-control"] == "no-store"
+    assert listed.headers["cache-control"] == "no-cache"
+    assert listed.headers["etag"]
+    assert client.get("/api/sprites", headers={"If-None-Match": listed.headers["etag"]}).status_code == 304
     assert list(pb.ListSpritesResponse.FromString(listed.content).sprites) == [summary]
     preview = client.get(summary.preview_url)
     assert preview.status_code == 200 and "// rebuilt" in preview.text
@@ -1275,7 +1277,7 @@ def test_deleting_an_unused_sprite_removes_its_record_and_bundle(client: TestCli
     summary = published_sprite(client, published.version.id)
     assert client.get(summary.preview_url).status_code == 200
     # 目录不可缓存：删除后客户端刷新拿到的不能是 CDN 或代理保存的旧目录。
-    assert client.get("/api/sprites").headers["Cache-Control"] == "no-store"
+    assert client.get("/api/sprites").headers["Cache-Control"] == "no-cache"
     assert client.delete(f"/api/sprites/{summary.sprite_id}").status_code == 204
     assert pb.ListSpritesResponse.FromString(client.get("/api/sprites").content).sprites == []
     assert not (objects(published.store) / "sprites" / summary.sprite_id).exists()
@@ -1533,3 +1535,80 @@ def test_a_stale_preview_hash_refresh_does_not_undo_a_rename(client: TestClient,
     stored = sprite_store.get(summary.sprite_id)
     assert stored["name"] == "改名后"
     assert stored["preview_sha256"] == hashlib.sha256(b"// refreshed").hexdigest()
+
+
+def test_sprite_cover_caches_transparent_webp_on_local_disk_only(client: TestClient, published, monkeypatch) -> None:
+    """静态封面懒渲染为透明 RGBA WebP 并仅缓存在服务端本地磁盘（不上传对象存储），二次命中磁盘且支持 ETag/304 与覆盖/删除清理。"""
+    import io
+    from PIL import Image
+    from server.remotion_templates.tool_validation import ToolValidator
+
+    summary = published_sprite(client, published.version.id)
+    calls = 0
+
+    async def fake_capture(self, component, composition, box, frame, scale, directory):
+        nonlocal calls
+        calls += 1
+        directory.mkdir(parents=True, exist_ok=True)
+        out = directory / f"frame-{frame}.png"
+        Image.new("RGBA", (32, 24), (255, 200, 0, 180)).save(out, format="PNG")
+        return out
+
+    monkeypatch.setattr(ToolValidator, "capture_cover", fake_capture)
+    first = client.get(f"/api/sprites/{summary.sprite_id}/cover?v={summary.source_version_id}")
+    assert first.status_code == 200
+    assert first.headers["content-type"] == "image/webp"
+    assert first.headers["cache-control"] == "public, max-age=31536000, immutable"
+    assert calls == 1
+    with Image.open(io.BytesIO(first.content)) as decoded:
+        assert decoded.format == "WEBP" and decoded.mode == "RGBA" and decoded.size == (32, 24)
+    # 封面只留在本地 .data/cache/sprites/<id>/，绝不上传对象存储。
+    assert [item.name for item in (objects(published.store) / "sprites" / summary.sprite_id).iterdir()] == ["interactive.js"]
+    assert list((published.store.root / "cache" / "sprites" / summary.sprite_id).glob("cover-*.webp"))
+
+    # 二次请求和重命名都直接复用本地 WebP 缓存，不再启动渲染；带匹配 ETag 返回 304。
+    assert rename(client, summary.sprite_id, "改名不重渲封面").status_code == 200
+    second = client.get(f"/api/sprites/{summary.sprite_id}/cover")
+    assert second.status_code == 200 and second.headers["cache-control"] == "no-cache" and calls == 1
+    assert client.get(f"/api/sprites/{summary.sprite_id}/cover", headers={"If-None-Match": second.headers["etag"]}).status_code == 304
+
+    # 覆盖新版本后自动清理旧封面缓存并重新生成新版本封面；删除资产一并删除本地缓存目录。
+    newer = another_version(published, code=CODE + "\n// cover-v2")
+    overwritten = published_sprite(client, newer.id, target_sprite_id=summary.sprite_id)
+    assert list((published.store.root / "cache" / "sprites" / summary.sprite_id).glob("cover-*.webp")) == []
+    third = client.get(f"/api/sprites/{summary.sprite_id}/cover?v={overwritten.source_version_id}")
+    assert third.status_code == 200 and third.headers["etag"] != first.headers["etag"] and calls == 2
+    assert client.delete(f"/api/sprites/{summary.sprite_id}").status_code == 204
+    assert not (published.store.root / "cache" / "sprites" / summary.sprite_id).exists()
+
+
+def test_sprite_preview_versioned_cache_and_selective_gzip(client: TestClient, published, monkeypatch) -> None:
+    """带匹配 version 的预览页返回不可变强缓存与 ETag/304；主应用 SelectiveGZipMiddleware 压缩大响应且跳过封面图片。"""
+    from PIL import Image
+    from server.remotion_templates.tool_validation import ToolValidator
+
+    from server.remotion_templates.publication import PREVIEW_PROTOCOL
+
+    summary = published_sprite(client, published.version.id)
+    # 构造超过 1 KiB 的现行协议预览脚本，验证 FastAPI GZip 中间件压缩与不可变缓存头。
+    large_bundle = PREVIEW_PROTOCOL + b"\n" + (b"console.log('sprite-preview-payload');\n" * 60)
+    sprites._store_bundle(published.store, sprites.get(summary.sprite_id), large_bundle)
+    url = f"/api/sprites/{summary.sprite_id}/preview?overlay=true&sync=1&version={summary.source_version_id}"
+    preview = client.get(url, headers={"Accept-Encoding": "gzip"})
+    assert preview.status_code == 200
+    assert preview.headers["cache-control"] == "public, max-age=31536000, immutable"
+    assert preview.headers.get("content-encoding") == "gzip"
+    assert client.get(url, headers={"If-None-Match": preview.headers["etag"]}).status_code == 304
+    # 未带 version 仍保持 no-store，不错误缓存可变入口。
+    unversioned = client.get(f"/api/sprites/{summary.sprite_id}/preview")
+    assert unversioned.headers["cache-control"] == "no-store"
+
+    async def fake_capture(self, component, composition, box, frame, scale, directory):
+        directory.mkdir(parents=True, exist_ok=True)
+        out = directory / f"frame-{frame}.png"
+        Image.new("RGBA", (240, 160), (40, 120, 220, 255)).save(out, format="PNG")
+        return out
+
+    monkeypatch.setattr(ToolValidator, "capture_cover", fake_capture)
+    cover = client.get(f"/api/sprites/{summary.sprite_id}/cover?v={summary.source_version_id}", headers={"Accept-Encoding": "gzip"})
+    assert cover.status_code == 200 and cover.headers.get("content-encoding") is None

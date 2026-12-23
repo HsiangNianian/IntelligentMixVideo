@@ -12,6 +12,7 @@ template data. HTTP framing lives in `sprite_router.py`.
 
 import asyncio
 import hashlib
+import io
 import json
 import logging
 import shutil
@@ -25,6 +26,7 @@ from uuid import UUID, uuid4
 from fastapi import HTTPException
 from generated.imv.sprite.v1 import sprite_pb2 as pb
 from google.protobuf.json_format import MessageToDict, ParseDict, ParseError
+from PIL import Image
 from sqlalchemy.exc import IntegrityError
 from starlette.concurrency import run_in_threadpool
 
@@ -69,6 +71,149 @@ _bundles: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDict
 REBUILD_COOLDOWN = 300.0
 # 最近一次重建失败的单调时间，按资产 ID；成功或删除后清除，只含已发布资产。
 _rebuild_failed: dict[str, float] = {}
+# 同一资产的静态封面生成互斥锁，避免并发请求重复启动 Chromium 截帧。
+_covers: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+# 静态封面生成全局并发上限，避免首次冷启动时多张封面同时截帧打满服务端 CPU。
+_cover_slots = asyncio.Semaphore(2)
+# 封面截帧失败冷却时间（秒）；期间直接回 404，防止异常资产被反复重试。
+COVER_COOLDOWN = 120.0
+_cover_failed: dict[str, float] = {}
+# 静态封面最大边长（像素），控制在 ~5-15 KB WebP 体积内同时保证卡片清晰锐利。
+COVER_MAX_EDGE = 480.0
+
+
+def _cover_lock(sprite_id: str) -> asyncio.Lock:
+    """Serialize lazy local-disk cover generation for one Sprite."""
+    lock = _covers.get(sprite_id)
+    if lock is None:
+        lock = _covers[sprite_id] = asyncio.Lock()
+    return lock
+
+
+def cover_etag(sprite: pb.PublishedSprite) -> str:
+    """Deterministic fingerprint of a Sprite's rendered cover; renames keep the same cover while overwrites invalidate it."""
+    payload = json.dumps({
+        "source_version_id": sprite.source_version_id,
+        "code_sha256": sprite.code_sha256,
+        "default_config_json": sprite.default_config_json,
+        "kind": sprite.kind,
+        "canvas": [sprite.canvas.width, sprite.canvas.height, sprite.canvas.fps, sprite.canvas.preview_frames],
+        "box": [sprite.content_box.x, sprite.content_box.y, sprite.content_box.width, sprite.content_box.height],
+    }, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(payload).hexdigest()[:20]
+
+
+def cover_file(store: Store, sprite: pb.PublishedSprite) -> Path:
+    """Local disk cache path for a Sprite's static WebP cover; never uploaded to object storage."""
+    return store.root / "cache" / "sprites" / sprite.sprite_id / f"cover-{cover_etag(sprite)}.webp"
+
+
+def _clear_cover_cache(store: Store, sprite_id: str, *, keep: str | None = None) -> None:
+    """Remove stale local cover WebP files for one Sprite without touching its player bundle cache."""
+    directory = store.root / "cache" / "sprites" / sprite_id
+    if not directory.is_dir():
+        return
+    for item in directory.glob("cover-*.webp"):
+        if keep is None or item.name != keep:
+            item.unlink(missing_ok=True)
+
+
+def _encode_webp(png_path: Path) -> bytes:
+    """Encode a captured transparent PNG frame into a compact RGBA WebP thumbnail."""
+    with Image.open(png_path) as image:
+        rgba = image.convert("RGBA")
+        out = io.BytesIO()
+        rgba.save(out, format="WEBP", quality=82, method=4)
+        return out.getvalue()
+
+
+def _write_cover(store: Store, sprite: pb.PublishedSprite, webp: bytes) -> Path:
+    """Atomically write the WebP cover into the local cache directory and clean older cover revisions."""
+    target = cover_file(store, sprite)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    staged = target.with_name(f".{target.name}.{uuid4().hex}.tmp")
+    try:
+        staged.write_bytes(webp)
+        staged.replace(target)
+    finally:
+        staged.unlink(missing_ok=True)
+    _clear_cover_cache(store, sprite.sprite_id, keep=target.name)
+    return target
+
+
+async def cover_webp(service, sprite_id: str) -> tuple[bytes, str]:
+    """Return a Sprite's static transparent WebP cover from local disk cache, rendering it lazily on first request.
+
+    Covers stay purely in the server's local `.data/cache/sprites/<id>/` directory and are never uploaded to
+    object storage. When rendering is unavailable or fails, raises NotFound (404) so the client falls back cleanly.
+    """
+    sprite = await run_in_threadpool(get, sprite_id)
+    etag = cover_etag(sprite)
+    target = cover_file(service.store, sprite)
+    if await run_in_threadpool(target.is_file):
+        return await run_in_threadpool(target.read_bytes), etag
+    failed = _cover_failed.get(sprite_id)
+    if failed is not None and monotonic() - failed < COVER_COOLDOWN:
+        raise NotFound("sprite cover unavailable")
+    sandbox_problem = getattr(service.harness.renderer, "sandbox_problem", None)
+    if callable(sandbox_problem) and sandbox_problem():
+        raise NotFound("sprite cover unavailable")
+    async with _cover_lock(sprite_id):
+        sprite = await run_in_threadpool(get, sprite_id)
+        etag = cover_etag(sprite)
+        target = cover_file(service.store, sprite)
+        if await run_in_threadpool(target.is_file):
+            return await run_in_threadpool(target.read_bytes), etag
+        failed = _cover_failed.get(sprite_id)
+        if failed is not None and monotonic() - failed < COVER_COOLDOWN:
+            raise NotFound("sprite cover unavailable")
+        canvas = sprite.canvas
+        width = max(1, canvas.width or 1080)
+        height = max(1, canvas.height or 1920)
+        fps = max(1, canvas.fps or 30)
+        frames = max(1, canvas.preview_frames or 1)
+        mid = max(0, (frames - 1) // 2)
+        has_box = sprite.kind == pb.SPRITE_KIND_TEXT and sprite.content_box.width > 0 and sprite.content_box.height > 0
+        box = (
+            {"x": sprite.content_box.x, "y": sprite.content_box.y, "width": sprite.content_box.width, "height": sprite.content_box.height}
+            if has_box else {"x": 0.0, "y": 0.0, "width": float(width), "height": float(height)}
+        )
+        scale = min(1.0, COVER_MAX_EDGE / max(1.0, box["width"]), COVER_MAX_EDGE / max(1.0, box["height"]))
+        work = service.store.root / "sprites" / f".cover-{uuid4()}"
+        frames_dir = work / "out"
+        try:
+            from .tool_validation import ToolValidator, ValidationUnavailable
+            from .tools.contracts import ComponentDefinition
+
+            component = ComponentDefinition(
+                code=sprite.tsx_code,
+                parameter_schema=json.loads(sprite.config_schema_json or "{}"),
+                default_parameters=json.loads(sprite.default_config_json or "{}"),
+            )
+            async with _cover_slots:
+                still = await ToolValidator(service.harness.renderer, work).capture_cover(
+                    component,
+                    {"width": width, "height": height, "fps": fps, "duration_frames": frames},
+                    box, mid, scale, frames_dir,
+                )
+            if still is None:
+                _cover_failed[sprite_id] = monotonic()
+                raise NotFound("sprite cover unavailable")
+            webp = await run_in_threadpool(_encode_webp, still)
+            await run_in_threadpool(_write_cover, service.store, sprite, webp)
+            _cover_failed.pop(sprite_id, None)
+            return webp, etag
+        except NotFound:
+            raise
+        except ValidationUnavailable:
+            _cover_failed[sprite_id] = monotonic()
+            raise NotFound("sprite cover unavailable") from None
+        except Exception:
+            logging.getLogger(__name__).exception("Sprite cover render failed: %s", sprite_id)
+            _cover_failed[sprite_id] = monotonic()
+            raise NotFound("sprite cover unavailable") from None
+        finally:
+            await run_in_threadpool(shutil.rmtree, work, True)
 
 
 def bundle_lock(sprite_id: str) -> asyncio.Lock:
@@ -394,6 +539,7 @@ def remove(store: Store, sprite_id: str, used_by: list[str]) -> None:
     if not sprite_store.remove(sprite_id):
         raise NotFound("sprite not found")
     _rebuild_failed.pop(sprite_id, None)
+    _cover_failed.pop(sprite_id, None)
 
 
 def _validated_request(request: pb.PublishSpriteRequest, version: TemplateVersion) -> None:
@@ -746,6 +892,8 @@ def _overwrite(
     finally:
         staged.unlink(missing_ok=True)
     _rebuild_failed.pop(target.sprite_id, None)
+    _cover_failed.pop(target.sprite_id, None)
+    _clear_cover_cache(store, target.sprite_id)
     return summarize(published_from(data))
 
 

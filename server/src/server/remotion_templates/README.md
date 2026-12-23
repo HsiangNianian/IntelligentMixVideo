@@ -711,8 +711,8 @@ returns the original Sprite without sampling again. `animation_frames` and `stat
 because composition versions carry no such evidence, and `preview_url` serves the sealed
 interactive player page rather than an MP4.
 
-`GET /api/sprites` lists summaries (no TSX) with `Cache-Control: no-store`, so a CDN or proxy in front of the
-backend never serves a catalog from before a deletion. `GET /api/sprites/stream` is an SSE stream that sends
+`GET /api/sprites` lists summaries (no TSX) with `Cache-Control: no-cache` and an `ETag` (`304 Not Modified` when unchanged), so a CDN or proxy in front of the
+backend still revalidates on every request and never serves a catalog from before a deletion. `GET /api/sprites/{id}/cover` renders a transparent WebP thumbnail lazily on first request into the server's local `.data/cache/sprites/<id>/` directory (never uploaded to object storage) and serves it with `ETag` (and immutable caching when `?v=` is supplied). `GET /api/sprites/stream` is an SSE stream that sends
 `catalog.changed` on connect and after every committed publish, rename or delete (`sprite_store` wakes the open
 streams through `sprite_events`, in-process like the work streams), and a named `ping` every 15 s while idle; the
 event carries no catalog, it only tells the template editor to read `GET /api/sprites` again. A record that cannot be parsed or fails its hash check is

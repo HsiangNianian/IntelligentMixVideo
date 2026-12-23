@@ -489,7 +489,7 @@ test("双语气泡字保存两栏固定文案", async () => {
 test("所作用文字不在预览内时字效标为未应用", () => {
   const asset: SpriteAsset = { id: "sprite-t", name: "金色标题", kind: SpriteKind.TEXT, seconds: 3, aspect: 9 / 16, width: 1080, height: 1920, fps: 30, box: { x: 0, y: 0, width: 1080, height: 1920 }, parameters: [] };
   const clip: RemotionClip = { id: "clip-t", sprite_id: "sprite-t", start: 0, duration: 3, parameters: {}, transform: {}, text_target: "title" };
-  const props: Parameters<typeof SpriteClips>[0] = { clips: [clip], catalog: { assets: [asset], error: "", refresh: () => {}, peek: () => {} }, duration: 30, selected: null, onSelect: () => {} };
+  const props: Parameters<typeof SpriteClips>[0] = { clips: [clip], catalog: { assets: [asset], error: "", open: () => {}, refresh: () => {}, peek: () => {} }, duration: 30, selected: null, onSelect: () => {} };
   const { rerender } = render(<SpriteClips {...props} />);
   expect(screen.getByRole("listitem", { name: "AI 资产：金色标题" }).textContent).toContain("顶部标题字效 · 0～3 秒");
   rerender(<SpriteClips {...props} hidden={new Set([clip.id])} />);
@@ -1145,6 +1145,33 @@ test("收到目录推送后刷新 AI 资产目录，未展开时不订阅、卸�
   expect(within(region).getByRole("button", { name: "添加 AI 资产：冷色光斑" })).toBeTruthy();
   unmount();
   expect(source.readyState).toBe(FakeEventSource.CLOSED);
+});
+
+// 场景：切回 AI 资产页签复用已读目录，且 SSE 刚收到心跳时窗口重新聚焦不重复拉取全量目录；手动点「刷新目录」仍立即重新读取。
+test("切页签复用目录且 SSE 健康时聚焦不重复拉取", async () => {
+  sprites({ catalog: [summary("sprite-1")] });
+  const fallback = fetchMock.getMockImplementation()!;
+  let listings = 0;
+  fetchMock.mockImplementation((async (url, init) => {
+    if (new URL(String(url)).pathname === "/api/sprites" && init?.method !== "DELETE") listings++;
+    return fallback(url, init);
+  }) as typeof fetch);
+  render(<TemplateWorkspace selection={{ templateId: null, name: "新模板", description: "" }} onHome={() => {}} />);
+  await screen.findByRole("tab", { name: "AI 资产" });
+  await waitFor(() => expect(listings).toBe(1));
+  const region = await openAssets();
+  await within(region).findByRole("button", { name: "添加 AI 资产：霓虹标题" });
+  expect(listings).toBe(1);
+  // 来回切换素材页签直接复用已加载目录。
+  fireEvent.click(screen.getByRole("tab", { name: "特效素材" }));
+  fireEvent.click(screen.getByRole("tab", { name: "AI 资产" }));
+  expect(listings).toBe(1);
+  // SSE 心跳正常时窗口聚焦跳过全量重拉；手动刷新仍强制请求。
+  FakeEventSource.instances[0].emit("ping");
+  fireEvent.focus(window);
+  expect(listings).toBe(1);
+  fireEvent.click(within(region).getByRole("button", { name: "刷新目录" }));
+  await waitFor(() => expect(listings).toBe(2));
 });
 
 /** 只模拟媒体元数据，让工作区计算时间线；用例结束时还原原型，不读取视频或执行 SDK。 */

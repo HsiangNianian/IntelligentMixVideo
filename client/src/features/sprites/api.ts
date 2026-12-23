@@ -125,9 +125,9 @@ export const CATALOG_SILENCE_MS = 45_000;
 /**
  * 订阅目录变化：服务端在连接时与之后任何人保存、改名或删除资产时推送 `catalog.changed`，每条都调用 `onChange` 重新读取目录。
  * 断线由浏览器自动重连，重连后的第一条事件同样触发读取，断线期间的变化不会丢；静默超过 `CATALOG_SILENCE_MS` 时换一条新连接。
- * 返回停止订阅的函数。
+ * 可选的 `onPing` 在收到心跳事件时触发，供调用方判断推送链路是否畅通以减少冗余轮询。返回停止订阅的函数。
  */
-export function watchCatalog(onChange: () => void): () => void {
+export function watchCatalog(onChange: () => void, onPing?: () => void): () => void {
   let source: EventSource | undefined;
   let silence: ReturnType<typeof setTimeout> | undefined;
   /** 收到任何事件都说明连接仍有效，重新计时。 */
@@ -139,7 +139,10 @@ export function watchCatalog(onChange: () => void): () => void {
   function connect() {
     source?.close();
     source = new EventSource(`${apiBase()}/api/sprites/stream`);
-    source.addEventListener("ping", alive);
+    source.addEventListener("ping", () => {
+      alive();
+      onPing?.();
+    });
     source.addEventListener("catalog.changed", () => {
       alive();
       onChange();
