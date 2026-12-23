@@ -14,10 +14,10 @@ import { releaseCoverTab, requestCoverTab } from "./coverCapture";
 import { needsInitialCover, type Template, type TemplateSummary } from "./model";
 import type { EditingState } from "./TemplateWorkspace";
 
-/** 只创建草稿，编辑器保存时才真正写入存储。 */
+/** 只创建草稿，编辑器保存时才真正写入存储；`implicit` 表示从侧栏「模板编辑」直接进入的空白草稿，未改动前不触发未保存拦截。 */
 export type TemplateSelection =
   | { templateId: string }
-  | { templateId: null; name: string; description: string };
+  | { templateId: null; name: string; description: string; implicit?: boolean };
 interface Props {
   onSelect: (selection: TemplateSelection) => void;
   onDelete?: (selection: TemplateSelection) => void;

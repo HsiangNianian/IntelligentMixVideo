@@ -105,6 +105,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
   // 设置页可以切换服务，仍在编辑的模板和封面修订只属于读取或保存它们的服务。
   const [current, setCurrent] = useState<(Template & { address: string; coverError?: string }) | null>(null);
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [implicitDraft, setImplicitDraft] = useState(false);
   const [editing, setEditing] = useState<{ field: "name" | "description"; value: string } | null>(null);
   const [media, setMedia] = useState<PreviewMedia>();
   const playhead = useRef<() => number>(null);
@@ -162,7 +163,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
     onCenterChange={(point) => { if (draft) editTrack(() => ({ ...draft, avatar_preview: { ...avatarPreview, ...point } })); }} />;
   const timedDraft = useMemo(() => draft && preview.timeline ? timeClips(draft, preview.timeline) : draft, [draft, preview.timeline]);
   const timedClips = timedDraft ? activeDraft(timedDraft).clips : undefined;
-  const dirty = draft !== null && (current === null || mediaChanged || JSON.stringify(draft) !== baseline || (editing !== null && editing.value !== draft[editing.field]));
+  const dirty = draft !== null && ((current === null && !implicitDraft) || mediaChanged || JSON.stringify(draft) !== baseline || (editing !== null && editing.value !== draft[editing.field]));
   useUpdateBlocker("模板正在处理", busy || loading || maskUploading || pendingCovers.size > 0);
   useEffect(() => { recovery.template = current ? { templateId: current.template_id } : null; }, [current]);
   useEffect(() => { onEditingState?.(draft ? { id: current?.template_id ?? null, name: draft.name, dirty, pendingCovers } : null); }, [draft?.name, !!draft, current?.template_id, dirty, pendingCovers, onEditingState]);
@@ -236,7 +237,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
     }
     if (!current || deletedTemplate.templateId !== current.template_id) return;
     history.reset();
-    setCurrent(null); setDraft(null); setEditing(null); setBaseline(""); setError("");
+    setCurrent(null); setDraft(null); setImplicitDraft(false); setEditing(null); setBaseline(""); setError("");
   }, [deletedTemplate, current, openRequest]);
 
   // 默认地址（本机保存的本地视频优先）与弹窗均读取真实元数据；已选择来源时不再启动默认读取。
@@ -290,6 +291,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
           description: openRequest.templateId === null ? openRequest.description : "",
         };
         setCurrent(template && { ...template, address });
+        setImplicitDraft(!template && Boolean(openRequest.templateId === null && openRequest.implicit));
         setMediaChanged(false);
         history.reset();
         setDraft(next);
@@ -498,6 +500,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
       trace.step(`模板 ${saved.template_id} 已保存`);
       if (!mounted.current) { trace.finish("保存已完成，页面已卸载，跳过界面更新"); return; }
       if (nextSelection) setAction(null);
+      setImplicitDraft(false);
       setMediaChanged(false);
       const next = toDraft(saved);
       setCurrent(item => {

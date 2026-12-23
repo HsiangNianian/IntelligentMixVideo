@@ -122,7 +122,9 @@ test("中英文 Remotion 绑定及时间轴相互独立", () => {
   expect(buildTestTimeline(draft, []).SubtitleTracks.map((row) => row.SubtitleTrackClips[0].Content)).toContain(bilingual.tracks[1].editor.subtitle);
   draft = addClip(draft, asset, [asset], "subtitle");
   expect(() => validateClipSlots(draft)).not.toThrow();
-  expect(() => addClip(draft, asset, [asset], "subtitle", "en")).toThrow("已有 Remotion");
+  const replacedEnglish = addClip(draft, { ...asset, id: "sprite-en-2" }, [asset, { ...asset, id: "sprite-en-2" }], "subtitle", "en");
+  expect(replacedEnglish.clips.filter((clip) => clip.text_target === "subtitle" && clip.language === "en").map((clip) => clip.sprite_id)).toEqual(["sprite-en-2"]);
+  expect(replacedEnglish.clips.filter((clip) => clip.text_target === "subtitle" && clip.language !== "en")).toHaveLength(1);
   expect(() => bindClip(draft, englishClip.id, { text_target: "subtitle" })).toThrow("已有 Remotion");
   const timed = timeClips(draft, resolveTemplate(draft, previewContext(sampleMedia)));
   const sprites = timed.clips.map((clip) => ({ id: clip.id, spriteId: clip.sprite_id, name: "字效", aspect: 9 / 16,

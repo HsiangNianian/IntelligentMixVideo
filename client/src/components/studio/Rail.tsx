@@ -55,7 +55,7 @@ export function Rail({ onNavigate, editing, dirty, version, showOverlay = isClie
               <span className="text-[11px] font-medium @min-[110px]/rail:text-[13px]">{label}</span>
             </button>
           );
-          return <li key={target}>{target === "editor" ? <Tooltip side="right" label={editing ? `正在编辑「${editing}」${dirty ? " · 有未保存的修改" : ""}` : "还没有打开模板"}>{item}</Tooltip> : item}</li>;
+          return <li key={target}>{target === "editor" ? <Tooltip side="right" label={editing ? `正在编辑「${editing}」${dirty ? " · 有未保存的修改" : ""}` : "新建模板"}>{item}</Tooltip> : item}</li>;
         })}
       </ul>
       <div className="mt-auto flex flex-col items-center gap-1 border-t border-line pt-3 @min-[110px]/rail:flex-row @min-[110px]/rail:justify-between @min-[110px]/rail:px-2">

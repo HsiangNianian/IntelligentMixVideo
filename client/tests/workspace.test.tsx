@@ -523,14 +523,25 @@ test("新建模板弹窗沿用更新保护", async () => {
   await waitFor(() => expect(updateBlockers()).not.toContain("新建云端模板"));
 });
 
-// 场景：空编辑页提供创作入口，不允许保存空模板。
-test("未选择模板时通过主页开始创作", () => {
+// 场景：未打开模板时直接点击「模板编辑」自动新建空白模板；未做改动时返回切选其他模板不弹拦截，改动后触发未保存保护。
+test("未打开模板时直接点模板编辑自动新建模板", async () => {
+  const template = savedTemplate();
+  fetchMock.mockImplementation((async (url) => {
+    if (String(url).includes("/api/sprites")) return emptySpriteCatalog();
+    if (String(url).endsWith("/template")) return jsonListResponse([template]);
+    return jsonTemplateResponse(template, "get");
+  }) as typeof fetch);
   render(<HomePage />);
+  await screen.findByRole("region", { name: "全部模板" });
   fireEvent.click(screen.getByRole("button", { name: "模板编辑" }));
-  expect(screen.getByText("请从主页选择已有模板或创建新模板。")).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "保存模板" })).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "前往主页" }));
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "新建云端模板" }).disabled).toBe(false);
+  const info = await screen.findByRole("region", { name: "模板信息" });
+  expect(within(info).getByLabelText("模板名称").textContent).toBe("未命名模板");
+  expect(within(info).getByRole("button", { name: "保存模板" })).toBeTruthy();
+  // 未修改空白草稿时切回主页并选择已有模板，不触发未保存弹窗。
+  fireEvent.click(screen.getByRole("button", { name: "返回主页" }));
+  fireEvent.click(screen.getByRole("button", { name: `选择模板：${template.name}` }));
+  await waitFor(() => expect(screen.getByLabelText("模板名称").textContent).toBe(template.name));
+  expect(screen.queryByRole("dialog", { name: "保存当前修改？" })).toBeNull();
 });
 
 // 场景：主页填写信息后跳转，模板信息默认展示文本及铅笔入口，并明确新模板尚未保存。
