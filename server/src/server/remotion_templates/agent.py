@@ -8,11 +8,14 @@ import json
 import re
 from enum import StrEnum
 
+from PIL import Image
+
 from .context import OUTCOME_PREFIX, Conversation, StepWindow, image_message
 from .models import DialogueOutput
 from .planning import WORKSPACE_TOOL_MODULES, ExecutionState, PlanAction, PlanResult, StepResult, default_plan
 from .provider import REFERENCE_IMAGES_LABEL, ExecutionFailure, ModelContractFailure, ModelFailure
 from .progress import CALL_TEXT_LIMIT, ROUND_TEXT_LIMIT, RoundCall, clip
+from .reference_layout import read_panel
 from .tools.catalog import PLAN_TOOL, REPORT_TOOL, available
 from .tools.registry import ToolFault, get_tool, parse_arguments, wire_name
 from .tools.session import ToolSession
@@ -59,7 +62,7 @@ Canvas and time: 1080x1920 at 30 FPS. The bus controls the effect's length, so t
 Effect.tsx is a default-exported React component, export default function Effect(props: EffectProps), importing only from "react", "remotion" and "imv". Anything React and Remotion can draw is allowed: CSS, SVG, gradients, masks, clip-path, filters, blend modes, several copies of the text, per-glyph motion, spring, interpolate, Easing, Sequence.
 A text effect (kind text) draws its text through the content runtime "imv":
 - const content = useTextContent(props): content.lines, each {index, text, lang ("zh" or "en"), group, start (the frame it appears), shown, frame (frames since it appeared), fontFamily, fontWeight, fontSize, runs [{text, keyword, glyphs, start}], glyphCount}, and content.keywordStyle, content.keywordEffect, content.overlap, content.frame, content.fps, content.duration.
-- Return <TextRoot content={content}>{(line) => ...}</TextRoot>. TextRoot lays the lines out (stacked or overlapping, with the configured gaps), sets each line's font and size and keeps a line hidden, with its space, until it starts. Whatever the function returns for a line is yours.
+- Return <TextRoot content={content}>{(line) => ...}</TextRoot>. TextRoot lays the lines out (stacked or overlapping, with the configured gaps), sets each line's font and size and keeps a line hidden, with its space, until it starts. Inherit the line's fontFamily and fontWeight so they stay editable. Use text.fonts for weight, prefer 400 for a heavy regular-only face. Do not simulate weight with a same-colour stroke, repeated text or shadows that close up glyphs.
 - Draw every run whose keyword is true inside <KeywordRun content={content} run={run}>...</KeywordRun> (LineText draws a whole line this way and takes an optional keyword renderer): it carries the six keyword options templates set. Draw the effect's own keyword look (colour, glow, outline, motion) inside it, only while content.keywordEffect is true; while it is false a hit looks exactly like the rest of its line (same colour, fill, stroke and shadow, inherited from the line) apart from the six options.
 - Never write the sample text, keywords or their positions into the code. Never set font sizes yourself (use line.fontSize, or em units relative to it), never fix a box height with overflow hidden: the host lowers fontSize to fit long text (up to 100 characters) and the text must stay whole.
 - Exports of "imv" (everything "imv" exports is listed here—do not call workspace_read on "imv-runtime.tsx" unless a type error mentions it):
@@ -81,7 +84,8 @@ How to work:
 3. Judge motion from code and numbers first. Work out from your code where each subject starts and ends (screen x grows to the right, y downwards: an element that starts left of its place has a negative translateX at the start). effect_save and preview_render reply with motion: what each line and keyword actually does, measured from your running code, such as "first painted 700 px to the right of its resting position". Compare those sentences with the request word by word; a direction or an order that disagrees is wrong, however the code reads.
 Pictures are the fallback, for what numbers cannot tell: colours, fills, strokes, clipping, doubled or ghosted text, and how close the look is to a reference image. preview_render shows keyframes the host picks where the picture changes most, or the frames you name; your observation images arrive as messages, on neutral #808080 gray (the gray is not content), and each message numbers its own images from 1. Render when you need to see something, not by routine.
 4. effect_save runs the same checks as validate_check, saves the candidate when they pass, replies with its motion and sends its middle frame, which you see in your next turn; when you do not need extra preview frames first, batch workspace_write/workspace_edit and effect_save in one reply instead of running validate_check and effect_save in separate turns. Use validate_check only when you want to check without saving, and any change afterwards needs another save.
-5. Before reporting a save step done, check each requested motion against the reply's motion, then look at the middle frame for defects: doubled, ghosted or overlapping glyphs, text cut off or missing, colours or fills that do not show, and for how close it is to the references. In the summary state what motion says each subject does, in its own terms. Passing the checks is not a match with the request. Close is enough: do not chase small differences.
+5. Font changes include cleaning up simulated weight. If the latest check or save flags text_weight during a font change, use workspace_edit to remove the flagged same-colour WebkitTextStroke from the body text and effect_save once before reporting. Avoid deferring this fix to suggestions. Preserve intentional thickening, contrasting outlines, borders and SVG. Never repeat this correction.
+6. When review_ready is true, check each requested motion against the reply's motion and the saved middle frame against the request. Check for missing, clipped, doubled or overlapping glyphs and wrong colours or fills. If the result is close, call tools_report_step with step_done now. Describe the measured motion in the summary. Avoid new library searches, checks and saves for minor differences. If a specific requirement is missing or visibly wrong, fix just that defect, save and review again.
 Edits (the handoff has base): change only what user_intent.instruction asks, editing the lines involved; keep names, structure, parameters and everything else as they are. An older work is already opened as complete Effect.tsx source with contract.parameter_schema and contract.default_parameters in effect.json; edit those values directly, preserving nested props and existing drawing, instead of adding text/params or rebuilding it. Its code already draws on the whole canvas: keep layout at the full canvas and update contract.content_box if the drawing's content region changes. It uses exactly the same workspace, preview, check and save tools. base.motion in the handoff and the first observation image show the accepted version as it is now; earlier_turns in the handoff list what the user asked before and how it ended. To go back to an earlier version, workspace_read each file with its number (versions in the handoff) and write it into the workspace, then make the requested change.
 Build first: choose what the request leaves open (colours, fonts, motion, timing, layout) sensibly from the request and the references. Report how you read anything ambiguous in choices and other directions in suggestions; report needs_input only when the request cannot lead to any effect at all, never once you saved a candidate.
 tools_report_step {status, summary (for the user, in Chinese: what the effect shows and does), choices, suggestions}. tool_calls_left_in_batch counts this batch; at 0 the host gives the step another batch by itself while it makes progress, so never report blocked because the batch ran out: keep working on the step.
@@ -221,7 +225,10 @@ class AgentRun:
         session = self.session
         if self.layer is Layer.EXECUTOR:
             # Everything else, images included, is already in the window; only what changes each turn follows it.
-            return {**session.turn_state(), "step_id": self.state.step.id if self.state.step else None, "stalled_turns": self.stalled_turns,
+            step = self.state.step
+            ready = step and "effect" in step.tool_modules and not self._missing_output()
+            return {**session.turn_state(), "step_id": step.id if step else None, "stalled_turns": self.stalled_turns,
+                    **({"review_ready": True} if ready else {}),
                     "tool_calls_left_in_batch": self.state.snapshot()["tool_calls_left_in_batch"],
                     "tool_calls_left_in_task": self.state.snapshot()["tool_calls_left_in_task"]}, []
         data = {"user_intent": session.intent, **session.snapshot(), "execution": self.state.snapshot(),
@@ -386,7 +393,7 @@ class AgentRun:
     def _missing_saved_effect(self):
         """Require unchanged workspace files and the latest save's review evidence for any free-form publication."""
         if self.session.workspace_hash() != self.session.saved_hash:
-            return "the files changed after the latest effect_save. Save again and check the new result."
+            return "the files changed after the latest effect_save or its validation is no longer current. Save again and check the new result."
         if self.session.sheet_seen != self.session.latest_sprite_id:
             return ("the middle frame of the latest save has not reached the Executor yet. "
                     "Compare its motion and that frame with the request, then report (or fix and save again).")
@@ -501,9 +508,21 @@ class AgentRun:
     def _append_references(self):
         """Put the reference images right after the step's handoff, where they stay in the cached prefix instead of being re-sent after the window."""
         if self.session.images:
+            sizes = []
+            for index, path in enumerate(self.session.images, 1):
+                with Image.open(path) as image:
+                    sizes.append(f"{index}: {image.width}x{image.height}")
             self.executor_context.append([image_message(
                 "The user's reference images, in order with user_intent.reference_images; each entry's source and meaning say where it came from. "
-                "Interpret only the requested effect's appearance, not application chrome or scenery.", self.session.images)])
+                f"Source sizes in pixels ({', '.join(sizes)}). Interpret only the requested effect's appearance, not application chrome or scenery. "
+                "For text, separate scenery, backing, face, inset strokes, editable text and attached drawings. "
+                "Build back to front: use CSS for flat layers, keep all four insets independent. Anchor inline SVG to the face corners. "
+                "Break each drawing into its actual parts, rotations, cutouts and curves. Follow the silhouette, not a stock icon or emoji. "
+                "Keep text wrappable and let its backing grow with it. For heavy titles use fontSynthesisWeight:'none' on TextRoot "
+                "so switching to a dense regular-only font does not add artificial bold. Check wrapping and corner details at equal width. "
+                "If the save measurements flag a clear layout mismatch, correct it directly in the files and save once, without a separate check. "
+                + (self.session.reference_panel.guide() if self.session.reference_panel else ""),
+                self.session.images)])
 
     def _prepare_executor_turn(self):
         """Keep a free-form step's window append-only: compact it only when it outgrew its budget, then add new observation images once."""
@@ -561,6 +580,11 @@ class AgentRun:
         step = (self.state.revision, self.state.index)
         if self.window_step == step:
             return {"continues": self.state.step.id if self.state.step else None}
+        # A per-line JSX sketch would duplicate the same panel on every tier of a multi-line title.
+        if (self.window_step is None and len(self.session.images) == 1 and self.session.spec is None
+                and self.session.kind in (None, "text", "subtitle") and self.session.requested_lines in (None, 1)
+                and not self.session.requested.intersection({"two_tier", "bilingual"})):
+            self.session.reference_panel = await asyncio.to_thread(read_panel, self.session.images[0])
         self.window_step = step
         self.executor_context = StepWindow()
         if self.session.intent.get("accepted_base") and not self.session.observations and self.state.index == 0:
@@ -712,6 +736,9 @@ class AgentRun:
             self.plan_result = {"status": "blocked", "summary": args.reason, "sprite_id": self._latest_sprite_id()}
             return Layer.OUTER, {}
         ignored = self.state.control(args, start_batch=True)
+        # update_plan replaces the unfinished step at this index. A continuation keeps the same window and evidence.
+        if args.action == "update_plan" and self.step_sprites.pop(self.state.index, None):
+            self.session.pending_sheet = self.session.sheet_seen = None
         self.batch_evidence = 0
         if not ignored:
             return Layer.EXECUTOR, {}

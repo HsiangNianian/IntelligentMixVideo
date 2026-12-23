@@ -25,6 +25,7 @@ from server.remotion_templates.history import reply_text
 from server.remotion_templates.models import JobReply
 from server.remotion_templates.models import GenerationJob
 from server.remotion_templates.provider import Budget, ExecutionFailure, Provider, _image_content, expand_image_paths
+from server.remotion_templates.reference_layout import measure_panel
 from server.remotion_templates.planning import PlanAction
 from server.remotion_templates.runtime import MAX_REFERENCE_IMAGES, earlier_images, outcome_record
 from server.remotion_templates.renderer import Renderer
@@ -432,6 +433,41 @@ def test_save_runs_the_whole_gate_and_attaches_the_acceptance_sheet(tmp_path, du
 
 
 @needs_bundler
+def test_repeated_save_reuses_only_current_intact_review(tmp_path):
+    """同一执行内重复保存不重渲染，仍给新候选回看。截帧丢失或文件变化必须重新验收。"""
+    current = free_session(tmp_path)
+    first = asyncio.run(current.execute("effect.save", {}, available()))
+    shot = current.observations[0][0]
+    current.sheet_seen = first["sprite_id"]
+    current.observations = []
+    again = asyncio.run(current.execute("effect.save", {}, available()))
+    assert len(current.calls) == 1 and current.observations[0][0] == shot
+    assert current.observations_fresh and current.pending_sheet == again["sprite_id"] != current.sheet_seen
+    shot.unlink()
+    asyncio.run(current.execute("effect.save", {}, available()))
+    assert len(current.calls) == 2 and current.observations[0][0].is_file()
+    current.files[MANIFEST] = current.files[MANIFEST].replace("#FFFFFF", "#AA0000")
+    updated = asyncio.run(current.execute("effect.save", {}, available()))
+    assert len(current.calls) == 3 and current.saved_sprite(updated["sprite_id"]).default_parameters["color"] == "#AA0000"
+
+
+@needs_bundler
+def test_a_missing_middle_frame_cannot_create_a_reviewable_candidate(tmp_path):
+    """校验器只回传通过状态却没有中间帧时，不把空观察记为已经回看。"""
+    current = free_session(tmp_path)
+
+    async def no_frame(request, **_options):
+        """Simulate a successful worker response with missing capture output."""
+        return passing_report(request.duration_frames)
+
+    current.validate_render = no_frame
+    with pytest.raises(ToolFault) as error:
+        asyncio.run(current.execute("effect.save", {}, available()))
+    assert error.value.error.code == "VALIDATION_UNAVAILABLE"
+    assert not current.saved_sprites and current.pending_sheet is None
+
+
+@needs_bundler
 @pytest.mark.parametrize("kind", ["number", "integer"])
 @pytest.mark.parametrize("bounds", [{}, {"minimum": 1}, {"maximum": 3}, {"minimum": 1, "maximum": 3}])
 def test_numeric_enums_preserve_optional_bounds_when_checked_and_saved(tmp_path, kind, bounds):
@@ -460,6 +496,28 @@ def test_sampling_advisory_reaches_check_and_save_without_blocking(tmp_path):
     saved = asyncio.run(current.execute("effect.save", {}, available()))
     assert saved["notes"] == [note] and saved["review"]["frames"]
     assert current.latest_sprite_id == saved["sprite_id"]
+
+
+@needs_bundler
+@pytest.mark.parametrize("check_first", [False, True])
+def test_text_weight_note_is_delivered_once_across_checks_cached_saves_and_edits(tmp_path, check_first):
+    """首次成功检查或保存提示一次，重复保存及编辑后重验保留参数提示与回看图，避免引导重复修改。"""
+    weight = "[text_weight] Line 1 has a heavy stroke matching the fill."
+    sampling = "No visible change was observed for decorationAngle."
+    check = CheckResult(name="effect_contract", status="passed", message=f"{weight}\n{sampling}")
+    current = free_session(tmp_path, report=passing_report().model_copy(update={"checks": [check]}))
+    if check_first:
+        checked = asyncio.run(current.execute("validate.check", {}, available()))
+        assert checked["passed"] and checked["notes"] == [weight, sampling]
+    first = asyncio.run(current.execute("effect.save", {}, available()))
+    assert first["notes"] == ([sampling] if check_first else [weight, sampling])
+    cached = asyncio.run(current.execute("effect.save", {}, available()))
+    assert cached["notes"] == [sampling] and cached["review"]["frames"]
+    assert len(current.calls) == 1 + int(check_first)
+    current.edit_file(WorkspaceEditInput(path=MANIFEST, edits=[{"old_str": "#FFFFFF", "new_str": "#AA0000"}]))
+    edited = asyncio.run(current.execute("effect.save", {}, available()))
+    assert edited["notes"] == [sampling] and edited["sprite_id"] == current.latest_sprite_id
+    assert len(current.calls) == 2 + int(check_first)
 
 
 @needs_bundler
@@ -566,6 +624,173 @@ def test_long_preview_preserves_line_shape_within_the_text_limit(tmp_path, shape
         assert all(line for line in values[key].split("\n"))
     assert shown["frames"] and current.files == files
     assert current.validation_reports == {}
+
+
+@needs_bundler
+def test_flat_reference_reaches_executor_and_reports_wrap_and_missing_edge(monkeypatch, tmp_path):
+    """单张卡片按画布比例提示 CSS 与角标轮廓，回看指出错误折行和缺失的右衬边，但不强制重试。"""
+    reference = Image.new("RGB", (360, 160), "#494949")
+    reference.paste("#237D5F", (44, 40, 320, 130))
+    reference.paste("white", (60, 40, 300, 120))
+    reference.paste("#D84A24", (43, 21, 75, 57))
+    for left in range(70, 280, 12):
+        reference.paste("#737373", (left, 47, left + 6, 49))
+    for left in range(90, 264, 22):
+        reference.paste("black", (left, 70, left + 18, 90))
+    path = tmp_path / "design.png"
+    reference.save(path)
+    run, harness, _ = free_run(monkeypatch, tmp_path, [
+        call("delegate", "tools_plan_execute", {"action": "delegate"}),
+        call("save", "effect_save", {}),
+        report("done"),
+    ])
+    run.session.images = [path]
+    mounted = run.session.validate_render
+
+    async def draw(request, capture, **kwargs):
+        """绘制两行文字、单边衬板和不同宽度的回看边距。"""
+        result = await mounted(request, capture=capture, **kwargs)
+        shot = Image.new("RGB", (400, 180), "#808080")
+        shot.paste("#237D5F", (64, 50, 320, 140))
+        shot.paste("white", (80, 50, 320, 130))
+        for top in (70, 98):
+            shot.paste("black", (125, top, 275, top + 12))
+        shot.save(capture.directory / f"frame-{capture.frames[0]}.png")
+        return result
+
+    run.session.validate_render = draw
+    result = asyncio.run(run.plan_execute())
+    instructions = harness.windows[1][1]["content"][0]["text"]
+    assert "width 720, minHeight 240" in instructions and "text.font_size=66" in instructions
+    assert "#237D5F" in instructions and "(48, 0, 60, 30)" in instructions
+    assert "left:-48, right:-60" in instructions and "dashed #737373" in instructions
+    assert "#D84A24" in instructions and "viewBox='0 0 32 36'" in instructions
+    assert "fontSynthesisWeight" in instructions and "<LineText" in instructions
+    review = harness.windows[2][-1]["content"][0]["text"]
+    assert "2 rows vs 1" in review and "right backing 0 vs 60" in review
+    assert "top-left fill not detected" in review
+    assert "left backing" not in review and harness.published == [result["published"]]
+
+
+def test_reference_compares_gaps_in_a_corner_decoration():
+    """只有与原图意外断开的角标提示修正，原图已有的留白保持不变。"""
+    image = Image.new("RGB", (320, 160), "#808080")
+    image.paste("white", (40, 50, 280, 130))
+    image.paste("black", (65, 80, 255, 100))
+    image.paste("#D84A24", (25, 44, 58, 69))
+    image.paste("white", (27, 23, 56, 44))
+    connected = measure_panel(image)
+    image.paste("#808080", (24, 34, 61, 41))
+    detached = measure_panel(image)
+    assert connected and detached and "top-left appears detached" in connected.compare(detached)
+    assert detached.compare(detached) == ""
+
+
+def test_reference_measurements_ignore_transparency_and_scale():
+    """透明区的 RGB 不应构成卡片。等比缩放和留白变化不应触发修复。"""
+    image = Image.new("RGBA", (320, 150), (255, 255, 255, 0))
+    image.paste("black", (65, 65, 255, 85))
+    assert measure_panel(image) is None
+    image.paste("white", (40, 35, 280, 115))
+    assert measure_panel(image) is None
+    image.paste("black", (65, 65, 255, 85))
+    panel = measure_panel(image)
+    padded = Image.new("RGB", (440, 230), "#808080")
+    padded.paste(image, (70, 27), image)
+    actual = measure_panel(padded.resize((880, 460), Image.Resampling.NEAREST))
+    assert panel and actual and panel.compare(actual) == "" and not panel.accents
+
+
+@needs_bundler
+def test_reference_review_reports_sizes_and_stops_steering_after_edits(monkeypatch, tmp_path):
+    """参考图按原顺序给出尺寸，回看排除灰底，只有看到本步骤未改动的候选时才提示汇报。"""
+    run, harness, _ = free_run(monkeypatch, tmp_path, [
+        call("start", "tools_plan_execute", {"action": "delegate"}),
+        call("save", "effect_save", {}),
+        call("edit", "workspace_edit", {"path": MANIFEST, "edits": [{"old_str": "#FFFFFF", "new_str": "#112233"}]}),
+        call("corrected", "effect_save", {}),
+        report("done"),
+    ])
+    for index, size in enumerate([(480, 160), (300, 200)]):
+        path = tmp_path / f"ref-{index}.png"
+        Image.new("RGB", size).save(path)
+        run.session.images.append(path)
+    mounted = run.session.validate_render
+
+    async def draw(request, capture, **kwargs):
+        """Draw one wide rectangle against the worker's neutral background, with asymmetric margins."""
+        result = await mounted(request, capture=capture, **kwargs)
+        shot = Image.new("RGB", (240, 120), "#808080")
+        shot.paste("white", (10, 24, 190, 84))
+        shot.save(capture.directory / f"frame-{capture.frames[0]}.png")
+        return result
+
+    run.session.validate_render = draw
+    result = asyncio.run(run.plan_execute())
+    refs = harness.windows[1][1]["content"]
+    assert "1: 480x160" in refs[0]["text"] and "2: 300x200" in refs[0]["text"]
+    assert [item["path"] for item in refs[1:]] == [str(path) for path in run.session.images]
+    assert "180x60" in harness.windows[2][-1]["content"][0]["text"]
+    snapshots = [json.loads(options["data"].split("\n", 1)[1]) for options in harness.options[1:]]
+    assert [state.get("review_ready", False) for state in snapshots] == [False, True, False, True]
+    assert harness.published == [result["published"]] and run.session.saved_sprite(result["published"]).default_parameters["color"] == "#112233"
+
+
+@needs_bundler
+@pytest.mark.parametrize("replace", [True, False], ids=["replace", "continue"])
+def test_review_belongs_to_the_step_that_saved_it(monkeypatch, tmp_path, replace):
+    """替换受阻步骤必须重新保存回看，同一步骤继续执行时保留已经收到的回看。"""
+    plan = {"goal": "重新核对", "steps": [
+        {"id": "review", "goal": "检查字效", "tool_modules": ["effect"], "done_when": "保存并回看"},
+    ]}
+    resume = {"action": "update_plan", "plan": plan} if replace else {"action": "continue"}
+    run, harness, _ = free_run(monkeypatch, tmp_path, [
+        call("delegate", "tools_plan_execute", {"action": "delegate"}),
+        call("save", "effect_save", {}), report("blocked", status="blocked"),
+        call("resume", "tools_plan_execute", resume), report("attempt"),
+        call("resave", "effect_save", {}), report("done"),
+    ])
+    result = asyncio.run(run.plan_execute())
+    snapshot = json.loads(harness.options[4]["data"].split("\n", 1)[1])
+    assert snapshot.get("review_ready", False) is not replace
+    assert (result["published"] != snapshot["latest_sprite_id"]) is replace
+    assert harness.published == [result["published"]] and run.session.sheet_seen == result["published"]
+    assert len(run.session.calls) == 1
+
+
+@needs_bundler
+@pytest.mark.parametrize("completion", ["step", "plan"])
+def test_failed_recheck_requires_a_new_save_and_review(monkeypatch, tmp_path, completion):
+    """保存后完整复检失败，步骤汇报与 Plan 完成都不能交付旧候选。复检通过后仍须重新保存并回看。"""
+    premature = [report("early")] if completion == "step" else [
+        report("blocked", status="blocked"),
+        call("complete", "tools_plan_execute", {"action": "complete"}),
+        call("resume", "tools_plan_execute", {"action": "continue"}),
+    ]
+    run, harness, _ = free_run(monkeypatch, tmp_path, [
+        call("delegate", "tools_plan_execute", {"action": "delegate"}),
+        call("save", "effect_save", {}), call("recheck", "validate_check", {}), *premature,
+        call("passing", "validate_check", {}), report("still-early"),
+        call("resave", "effect_save", {}), report("done"),
+    ])
+    render = run.session.validate_render
+
+    async def fail_recheck(request, **options):
+        """第二次执行完整门禁时发现缺行，后续复检和保存恢复。"""
+        result = await render(request, **options)
+        if len(run.session.calls) == 2:
+            return result.model_copy(update={"passed": False, "checks": [
+                CheckResult(name="effect_contract", status="failed", message="missing line"),
+            ]})
+        return result
+
+    monkeypatch.setattr(run.session, "validate_render", fail_recheck)
+    result = asyncio.run(run.plan_execute())
+    snapshots = [json.loads(options["data"].split("\n", 1)[1]) for role, options in zip(harness.roles, harness.options) if role == "executor"]
+    assert not snapshots[2]["checked"] and not snapshots[2].get("review_ready")
+    assert snapshots[-3]["checked"] and not snapshots[-3].get("review_ready")
+    assert snapshots[-1]["review_ready"] and len(run.session.calls) == 4
+    assert harness.published == [result["published"]] and result["published"] != snapshots[2]["latest_sprite_id"]
 
 
 @needs_bundler
@@ -745,6 +970,22 @@ def free_run(monkeypatch, tmp_path, responses, intent=None):
     budget = Budget()
     run = AgentRun(harness, None, budget, tmp_path, [], lambda *_: None, intent=intent or {"original_request": {"description": "金色标题"}})
     return run, harness, budget
+
+
+@needs_bundler
+def test_text_weight_advisory_allows_immediate_review_and_delivery(monkeypatch, tmp_path):
+    """正文加粗提示无需重试，Executor 能直接回看并交付唯一一次保存的候选。"""
+    run, harness, _ = free_run(monkeypatch, tmp_path, [
+        call("outer", "tools_plan_execute", {"action": "delegate"}),
+        call("save", "effect_save", {}),
+        report("done"),
+    ])
+    note = "[text_weight] Line 1 has a heavy stroke matching the fill."
+    check = CheckResult(name="effect_contract", status="passed", message=note)
+    stub_checks(run.session, passing_report().model_copy(update={"checks": [check]}))
+    result = asyncio.run(run.plan_execute())
+    assert note in json.dumps(harness.windows[-1])
+    assert len(run.session.calls) == 1 and harness.published == [result["published"]]
 
 
 @needs_bundler
@@ -1340,6 +1581,68 @@ def test_real_font_size_probe_accepts_small_defaults_but_rejects_fixed_sizes(tmp
     if fixed:
         assert any("does not make the text smaller" in item["message"] for item in checked["problems"]), checked
     assert current.files == before
+
+
+@needs_browser
+@pytest.mark.parametrize(("style", "risk"), [
+    ('fontWeight: 900, WebkitTextStroke: "0.03em currentColor"', True),
+    ('WebkitTextStroke: "0.045em #fff"', True),
+    ('fontWeight: 900, WebkitTextStroke: "0.08em #123456"', False),
+    ('fontWeight: 900, WebkitTextStroke: "1px currentColor"', False),
+    ('fontWeight: 900', False),
+    ('WebkitTextStroke: "0.03em currentColor"', False),
+    ('WebkitTextFillColor: "transparent", WebkitTextStroke: "0.08em currentColor"', False),
+])
+def test_real_text_weight_distinguishes_extra_bold_from_normal_outlines(tmp_path, style, risk):
+    """浏览器按实际字重、可见填色与描边判断，正常描边、细线、单独加粗和镂空字不提示，所有样式均可原样保存。"""
+    current = real_session(tmp_path)
+    current.files[MANIFEST] = json.dumps(manifest(current.files, text={"font_size": 64}), ensure_ascii=False)
+    current.files[CODE] = current.files[CODE].replace("<div style={{ color:", "<div style={{ " + style + ", color:")
+    before = dict(current.files)
+    saved = asyncio.run(current.execute("effect.save", {}, available()))
+    assert any(note.startswith("[text_weight] Line 1 ") for note in saved["notes"]) is risk, saved["notes"]
+    assert saved["review"]["frames"] and current.files == before
+
+
+@needs_browser
+@pytest.mark.parametrize(("style", "risk"), [
+    ('WebkitTextStroke: "0.046em currentColor"', True),
+    ('WebkitTextStroke: "0.03em currentColor"', False),
+    ('WebkitTextStroke: "0.08em #123456"', False),
+    ('WebkitTextFillColor: "#123456", WebkitTextStroke: "0.08em currentColor"', False),
+])
+def test_real_text_weight_after_regular_font_change(tmp_path, style, risk):
+    """关闭模拟粗体后，400 字重仍可能被粗同色描边糊住。细描边与真实填色不同的轮廓不提示。"""
+    current = real_session(tmp_path)
+    text = {"font_size": 68, "fonts": [{"family": LIBRARY[0], "weight": 400}]}
+    current.files[MANIFEST] = json.dumps(manifest(current.files, text=text), ensure_ascii=False)
+    current.files[CODE] = current.files[CODE].replace(
+        "<div style={{ color:", '<div style={{ fontSynthesisWeight: "none", ' + style + ', color:',
+    )
+    saved = asyncio.run(current.execute("effect.save", {}, available()))
+    warnings = [note for note in saved["notes"] if note.startswith("[text_weight]")]
+    assert len(warnings) == int(risk), saved["notes"]
+    assert saved["review"]["frames"]
+    if risk:
+        assert "400" in warnings[0] and "WebkitTextStroke" in warnings[0]
+        repeated = asyncio.run(current.execute("effect.save", {}, available()))
+        assert not any(note.startswith("[text_weight]") for note in repeated["notes"])
+
+
+@needs_browser
+@pytest.mark.parametrize("separate_root", [False, True])
+def test_real_text_weight_ignores_backing_outline_behind_a_second_copy(tmp_path, separate_root):
+    """单独绘制的同色粗描边底层有异色文字覆盖，不能按正文重复加粗提示。"""
+    current = real_session(tmp_path)
+    backing = ('<span style={{ color: "#123456", WebkitTextStroke: "0.08em currentColor" }}>'
+               '<LineText content={content} line={line} /></span>')
+    if separate_root:
+        root = '<TextRoot content={content} style={{ position: "absolute" }}>{(line) => ' + backing + '}</TextRoot>'
+        current.files[CODE] = current.files[CODE].replace("</TextRoot>", "</TextRoot></>").replace("<TextRoot", "<>" + root + "<TextRoot")
+    else:
+        current.files[CODE] = current.files[CODE].replace("<LineText", '<span style={{ position: "absolute" }}>' + backing + '</span><LineText')
+    checked = asyncio.run(current.execute("validate.check", {}, available()))
+    assert checked["passed"] and not any(note.startswith("[text_weight]") for note in checked["notes"]), checked
 
 
 @needs_browser

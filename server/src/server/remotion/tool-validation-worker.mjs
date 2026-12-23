@@ -1154,6 +1154,38 @@ function wiringFrames(total) {
   return [...new Set([0.5, 0.1, 0.9, 0.03, 0.97, 0.25, 0.75].map((share) => Math.round(last * share)))];
 }
 
+/** In the browser, look for extra ink on a single copy of plain body text. This cannot prove glyphs touch. */
+function textWeightRisk(lines) {
+  const layer = document.querySelector("[data-imv-host-layer]")?.firstElementChild;
+  const compact = (value) => value.replace(/\s+/g, "");
+  for (const [index, line] of lines.entries()) {
+    // A backing outline may repeat the text in one tier or draw it in a separate TextRoot.
+    const tiers = layer?.querySelectorAll(`[data-imv-tier="${index}"]`);
+    if (!line || tiers?.length !== 1 || compact(tiers[0].textContent) !== compact(line)) continue;
+    const tier = tiers[0];
+    const lineWeight = Number(getComputedStyle(tier).fontWeight);
+    const walker = document.createTreeWalker(tier, NodeFilter.SHOW_TEXT);
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const element = node.parentElement;
+      if (!node.nodeValue.trim() || !(element instanceof HTMLElement) || element.closest('svg, [aria-hidden="true"], [data-imv-keyword]')) continue;
+      const style = getComputedStyle(element);
+      const width = parseFloat(style.webkitTextStrokeWidth);
+      const weight = Number(style.fontWeight);
+      // Even a regular face can have dense strokes. Only lower the threshold when the effect also forces bold.
+      const threshold = weight >= 700 && weight > lineWeight ? 0.025 : 0.04;
+      if (!(width > 1 && width >= threshold * parseFloat(style.fontSize))) continue;
+      const fill = style.webkitTextFillColor;
+      if (!fill?.startsWith("rgb(") || fill !== style.webkitTextStrokeColor || style.backgroundClip === "text") continue;
+      if (element.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false) continue;
+      return "[text_weight] Line " + (index + 1) + " uses weight " + weight + " and a " + width.toFixed(1)
+        + "px WebkitTextStroke matching the fill. This thickens the glyphs even with synthetic bold off. "
+        + "On a font change, remove this matching text stroke and inherit the line weight unless extra thickness was requested. "
+        + "Keep intentional outlines, borders and icons. Make at most one correction, save and review. Do not retry to clear this note.";
+    }
+  }
+  return null;
+}
+
 /**
  * Contract probes of a free-form effect (`Effect.tsx`, `request.effect_contract`), on the behaviour the bus, templates
  * and composition rely on. For a text effect: text injected instead of the sample must be what it shows; a keyword hit
@@ -1162,7 +1194,7 @@ function wiringFrames(total) {
  * and lowering `fontSize` must shrink the text,
  * which the host's fit relies on. Style parameter sampling (`wiring`, two extreme values) is advisory: identical ends
  * cannot prove a control unused (for example, 0 and 360 degrees). Runtime errors still fail. Returns a failed check
- * listing contract problems, or a passed check whose optional message is a sampling note for the user-review workflow.
+ * listing contract problems, or a passed check with optional weight and parameter-sampling notes for review.
  */
 async function effectContractCheck(page) {
   const spec = request.effect_contract;
@@ -1171,6 +1203,7 @@ async function effectContractCheck(page) {
   const middle = Math.floor(total / 2);
   const problems = [];
   const unobserved = [];
+  let weightNote = null;
   // Historical cue wrappers may remove an earlier line when a later one appears. Keep the old layout-only
   // cue-off patch for content measurements; wiring below uses actual enabled effects and staggered starts.
   const layout = { ...spec.layout, ...(spec.starts ? { lineStartFrames: spec.starts } : {}) };
@@ -1230,6 +1263,8 @@ async function effectContractCheck(page) {
           break;
         }
       }
+      // Reuse the middle frame before changing font size, with keyword styling off.
+      if (!problems.length) weightNote = await page.evaluate(textWeightRisk, spec.lines);
       if (!failure && spec.font_size && spec.font_size.min < spec.font_size.max) {
         const area = async (size) => {
           await mount({ ...spec.sample, keywords: [], fontSize: size, ...layout }, middle);
@@ -1289,12 +1324,13 @@ async function effectContractCheck(page) {
     await page.evaluate((values) => window.__imvTool.setParameters(values), request.parameters ?? {});
     await page.evaluate(() => window.__imvTool.setFrame(0));
   }
-  return problems.length
-    ? { name: "effect_contract", status: "failed", message: problems.join("\n").slice(0, 6000) }
-    : { name: "effect_contract", status: "passed", ...(unobserved.length ? { message: (
-      `Parameter sampling found no visible difference between the endpoints of: ${unobserved.join(", ")}. `
-      + "This is advisory: identical endpoints or limited samples do not prove a control unused. The effect can be saved for user review; do not remove controls or retry solely because of this note."
-    ).slice(0, 6000) } : {}) };
+  if (problems.length) return { name: "effect_contract", status: "failed", message: problems.join("\n").slice(0, 6000) };
+  const notes = weightNote ? [weightNote] : [];
+  if (unobserved.length) notes.push(
+    `Parameter sampling found no visible difference between the endpoints of: ${unobserved.join(", ")}. `
+    + "This is advisory: identical endpoints or limited samples do not prove a control unused. The effect can be saved for user review; do not remove controls or retry solely because of this note."
+  );
+  return { name: "effect_contract", status: "passed", ...(notes.length ? { message: notes.join("\n").slice(0, 6000) } : {}) };
 }
 
 /** The smallest `keywordSize` a placement may set (0 follows the text size, which is not scaled). */

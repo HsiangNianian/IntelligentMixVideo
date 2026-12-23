@@ -2,8 +2,8 @@
 
 数据流：工作区只在任务会话里（`files`：`Effect.tsx` 与 `effect.json`），检查、预览与保存都从当前文件重新 `assemble`。检查
 与保存走同一套门禁：组件的 TypeScript 与源码策略、分类必备参数，再在隔离浏览器里检查透明度、不同时长、排版与契约探针；
-参数采样未见变化只记 notes，不阻止用户查看效果后继续修改。
-保存通过后记下候选 Sprite（宿主最终发布最新的一个）与它的验收联系表。预览、保存与看图得到的图片是「观察图」，附在之后的
+参数采样未见变化、正文叠同色粗描边只记 notes，后者每次执行最多提醒一次。
+同一执行重复保存完全相同的文件和组装结果时可复用上次通过的验收与截帧，每次仍需回看新候选。预览、保存与看图得到的图片是「观察图」，附在之后的
 Executor 轮次里，有新的观察图时替换旧的；`agent.py` 据此确认汇报前看过最新候选的联系表。预览直接调用校验器，不把它的
 报告缓存成发布用的验收结果。
 """
@@ -14,12 +14,14 @@ import hashlib
 import json
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import NamedTuple
 from uuid import uuid4
 
-from PIL import Image
+from PIL import Image, ImageChops
 
 from ..categories import FONT_PARAMETERS, category_problems
 from ..fonts import DEFAULT_FAMILY, FontStore, open_font_schema
+from ..reference_layout import Panel, measure_panel
 from .contracts import (
     ComponentDefinition, EffectCheckInput, EffectCheckOutput, EffectProblem, EffectSaveInput, EffectSaveOutput, ImageInspectInput,
     ImageInspectOutput, PreviewRenderInput, PreviewRenderOutput, RenderValidationInput, ReviewFrame, SpriteDraft, SpriteRecord,
@@ -66,6 +68,16 @@ def _long_text(values: dict) -> dict:
     return {"text": filled[0], "textEn": filled[1]}
 
 
+class _SavedReview(NamedTuple):
+    """One successful save in this execution, including the draft before opening its published font schema."""
+
+    draft: SpriteDraft
+    sprite: SpriteDraft
+    shot: tuple[Path, int, str]
+    motion: list[str]
+    notes: list[str]
+
+
 class EffectTools:
     """Workspace, preview, check, save and image tools of a free-form effect; mixed into `ToolSession`.
 
@@ -92,6 +104,9 @@ class EffectTools:
     # Workspace digests at the latest save and the latest passing check.
     saved_hash: str | None
     checked_hash: str | None
+    _saved_review: _SavedReview | None = None
+    _weight_advised: bool = False
+    reference_panel: Panel | None = None
     renders_left: int
 
     def _workspace(self) -> dict[str, str]:
@@ -122,6 +137,8 @@ class EffectTools:
         from .session import _line_changes
 
         removed, added = _line_changes(files[path], content)
+        if files[path] != content:
+            self._saved_review = None
         files[path] = content
         return WorkspaceWriteOutput(path=path, lines=line_count(content), lines_removed=removed, lines_added=added)
 
@@ -164,7 +181,7 @@ class EffectTools:
                                        requested_lines=self.requested_lines)
 
     async def _gate(self, draft: SpriteDraft, notes: list[str], capture=None) -> tuple[list[EffectProblem], SpriteDraft | None]:
-        """Return blocking problems or the stored Sprite; append advisory parameter-sampling messages to ``notes``."""
+        """Return blocking problems or the stored Sprite and collect the worker's advisory notes."""
         from ..tool_validation import render_lengths
 
         component = draft.instances[0].preset
@@ -206,8 +223,28 @@ class EffectTools:
         problems += [EffectProblem(check=item.name, message=item.message or f"{item.name} failed") for item in report.checks if item.status != "passed" and item.name != "code_contract"]
         return problems or [EffectProblem(check="render", message="The effect did not pass the render checks.")], None
 
+    def _review_notes(self, notes: list[str], *, passed: bool = True) -> list[str]:
+        """Deliver the tagged first line once per execution, preserving sampling notes even on cached saves."""
+        result = []
+        for note in notes:
+            if note.startswith("[text_weight] "):
+                weight, _, note = note.partition("\n")
+                if passed and not self._weight_advised:
+                    result.append(weight)
+                    self._weight_advised = True
+            if note:
+                result.append(note)
+        return result
+
+    def _invalidate_validation(self) -> None:
+        """Withdraw completion evidence before a new gate can fail or raise, even when the files are identical."""
+        self._saved_review = None
+        self.saved_hash = self.checked_hash = None
+
     async def check_effect(self, request: EffectCheckInput) -> EffectCheckOutput:
         """Run the save gate on the workspace as it stands, without saving; a manifest problem is a problem, not a tool error."""
+        saved_hash = self.saved_hash
+        self._invalidate_validation()
         try:
             draft, notes = await self._assemble()
         except ToolFault as exc:
@@ -219,7 +256,9 @@ class EffectTools:
         problems, _sprite = await self._gate(draft, notes)
         if not problems:
             self.checked_hash = self.workspace_hash()
-        return EffectCheckOutput(passed=not problems, problems=problems, notes=notes)
+            # A passing check can confirm a valid save, but cannot reinstate a save rejected by an earlier check.
+            self.saved_hash = saved_hash
+        return EffectCheckOutput(passed=not problems, problems=problems, notes=self._review_notes(notes, passed=not problems))
 
     def _frames_out(self, shots: list[tuple[Path, int, str]], prefix: str) -> list[ReviewFrame]:
         """Make captured frames the current observation images and number them within that message.
@@ -241,7 +280,19 @@ class EffectTools:
         """The bus hold frame (duration // 2), for what cannot be measured: colours, fills and ghosted text."""
         frame = sprite.composition.duration_frames // 2
         path = capture.directory / f"frame-{frame}.png"
-        return [(path, frame, "middle, where the bus freezes short subtitles")] if path.is_file() else []
+        if not path.is_file():
+            return []
+        label = "middle, where the bus freezes short subtitles"
+        # The capture includes a variable margin for motion. Measure only pixels distinguishable from the review background.
+        if self.images and sprite.kind == "text":
+            with Image.open(path) as image:
+                bounds = ImageChops.difference(image.convert("RGB"), Image.new("RGB", image.size, "#808080")).getbbox()
+                if bounds:
+                    left, top, right, bottom = bounds
+                    label += f", visible bounds in this preview: {right - left}x{bottom - top} px excluding neutral gray"
+                if self.reference_panel and (actual := measure_panel(image)):
+                    label += self.reference_panel.compare(actual)
+        return [(path, frame, label)]
 
     def _motion(self, capture, sprite: SpriteDraft) -> list[str]:
         """The motion facts of a capture's measurements, or none when the worker wrote none."""
@@ -263,19 +314,29 @@ class EffectTools:
         """Check the workspace and save it as this task's latest candidate, returning its acceptance sheet."""
         draft, notes = await self._assemble()
         keywords = preview_keywords(draft)
-        capture = self._capture(draft, [draft.composition.duration_frames // 2], keywords, trace=trial_frames(draft))
-        problems, sprite = await self._gate(draft, notes, capture)
-        if sprite is None:
-            listed = "\n".join(f"- [{item.check}] {item.message}" + (f" (line {item.line}: {item.excerpt})" if item.line and item.excerpt else "") for item in problems)
-            raise ToolFault("CODE_VALIDATION_FAILED", f"The effect was not saved; fix these and save again:\n{listed}"[:6000],
-                            details={"problems": [item.model_dump(mode="json", exclude_none=True) for item in problems]})
+        # A plan may ask for a separate save step after the design step already saved the exact same files.
+        review = self._saved_review
+        if not (review and self.saved_hash == self.workspace_hash() and review.draft == draft and review.shot[0].is_file()):
+            self._invalidate_validation()
+            capture = self._capture(draft, [draft.composition.duration_frames // 2], keywords, trace=trial_frames(draft))
+            problems, sprite = await self._gate(draft, notes, capture)
+            if sprite is None:
+                listed = "\n".join(f"- [{item.check}] {item.message}" + (f" (line {item.line}: {item.excerpt})" if item.line and item.excerpt else "") for item in problems)
+                raise ToolFault("CODE_VALIDATION_FAILED", f"The effect was not saved; fix these and save again:\n{listed}"[:6000],
+                                details={"problems": [item.model_dump(mode="json", exclude_none=True) for item in problems]})
+            shots = await asyncio.to_thread(self._middle_shot, capture, sprite)
+            if not shots:
+                raise ToolFault("VALIDATION_UNAVAILABLE", "The validator did not return the required middle frame.")
+            review = self._saved_review = _SavedReview(draft, sprite, shots[0], self._motion(capture, sprite), notes)
+        sprite = review.sprite
         record = SpriteRecord(sprite_id=uuid4().hex, created_at=datetime.now(UTC).isoformat(), **sprite.model_dump(mode="json", exclude_unset=True))
         self.saved_sprites[record.sprite_id] = record
         self.latest_sprite_id = record.sprite_id
         self.saved_hash = self.checked_hash = self.workspace_hash()
-        frames = self._frames_out(self._middle_shot(capture, sprite), "saved candidate")
+        frames = self._frames_out([review.shot], "saved candidate")
         self.pending_sheet = record.sprite_id
-        return EffectSaveOutput(sprite_id=record.sprite_id, created_at=record.created_at, composition=record.composition, motion=self._motion(capture, sprite), notes=notes,
+        return EffectSaveOutput(sprite_id=record.sprite_id, created_at=record.created_at, composition=record.composition, motion=review.motion,
+                                notes=self._review_notes(review.notes),
                                 review=SpriteReview(frames=frames, rounds_left=self.renders_left, **({"keywords": keywords} if keywords else {})))
 
     async def render_preview(self, request: PreviewRenderInput) -> PreviewRenderOutput:
