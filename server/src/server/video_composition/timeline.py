@@ -199,9 +199,10 @@ def build_timeline(
         durations = TypeAdapter(list[PositiveSeconds]).validate_python(material_durations)
         if len(durations) > len(request.materials):
             raise ValueError("素材时长与请求数量不一致")
+        # 分段、端侧分镜按明确切点排片，累加时去掉小数秒的浮点尾差。
+        timed = grouped or request.process_rules.shot_durations is not None
         for material, seconds in zip(request.materials, durations):
-            # 分段组内切镜保留微秒，组尾自然落在配音的整毫秒边界。
-            end = min(duration, round(cursor + seconds, 6) if grouped else cursor + seconds)
+            end = min(duration, round(cursor + seconds, 6) if timed else cursor + seconds)
             if abs(end - duration) < 1e-8:
                 end = duration
             clips.append(video(material.file_url, material.type, cursor, end, 0))

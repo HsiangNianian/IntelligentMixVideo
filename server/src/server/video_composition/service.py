@@ -767,6 +767,7 @@ class Job:
             durations = await self.runtime.step(self.record, "material_probe", lambda: media.material_durations(
                 request.materials, data["duration_ms"] / 1000, self.settings.composition_http_timeout_seconds,
                 extend_last_image=request.composition_mode == "materials_voice" or request.overlay_url is not None,
+                shot_durations=request.process_rules.shot_durations,
             ), {"materials": data["request"]["materials"], "duration_ms": data["duration_ms"]})
             await self.save("assembling", material_durations=durations)
             data = self.record["data"]

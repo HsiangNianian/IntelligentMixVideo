@@ -10,6 +10,7 @@ import {
   useRemotionEnvironment,
   useVideoConfig,
 } from "remotion";
+import type { SubtitleCue } from "./shotArrange";
 
 export interface CloudTemplateSummary {
   templateId: string;
@@ -82,6 +83,7 @@ export interface LoadedCloudTrack {
   hostRaw: string;
   patchedBundleJs: string;
   fonts: InlinedFontAsset[];
+  subtitleCues?: SubtitleCue[];
 }
 
 export interface LoadedCloudTemplate {
@@ -102,6 +104,7 @@ export interface CloudTemplateStageProps extends Record<string, unknown> {
 export interface RequestedTextOverrides {
   title?: string;
   subtitle?: string;
+  subtitleCues?: SubtitleCue[];
 }
 
 export interface ActiveRemotionTrackPlan {
@@ -243,12 +246,17 @@ function setNestedPath(target: Record<string, unknown>, path: string, value: unk
   return true;
 }
 
-/** 将请求中的标题或字幕替换到对应 textTarget 的 Sprite 参数副本中，并清理已过期的模板示例关键词。 */
+/** 将请求中的标题、静态字幕或分镜字幕时间轴注入对应 textTarget 的 Sprite 副本，并清理模板示例关键词。 */
 export function applyRequestedText(
   track: LoadedCloudTrack,
   overrides: RequestedTextOverrides,
 ): LoadedCloudTrack {
   const target = track.textTarget;
+  if (target === "subtitle" && overrides.subtitleCues) {
+    if (!overrides.subtitleCues.length) return { ...track, subtitleCues: [] };
+    const first = applyRequestedText({ ...track, subtitleCues: undefined }, { subtitle: overrides.subtitleCues[0].text });
+    return { ...first, subtitleCues: overrides.subtitleCues };
+  }
   const replacement =
     target === "title"
       ? overrides.title?.trim()
@@ -334,6 +342,60 @@ export function resolveTrackFrame(params: {
     : Math.min(targetInnerFrames - 1, elapsedSpriteFrame);
 
   return { visible, localFrame, targetInnerFrames };
+}
+
+/** 结合分镜字幕时间轴计算当前帧的可见性、局部帧号与命中字幕；未提供时间轴时沿用整轨时序，显式空数组隐藏字幕。 */
+export function resolveTrackCueFrame(params: {
+  frame: number;
+  compositionFps: number;
+  compositionDurationInFrames: number;
+  track: Pick<
+    LoadedCloudTrack,
+    "textTarget" | "startSeconds" | "startPercent" | "durationSeconds" | "fps" | "nativeDurationInFrames" | "subtitleCues"
+  >;
+  loopToFill: boolean;
+}): {
+  visible: boolean;
+  localFrame: number;
+  targetInnerFrames: number;
+  activeText: string | null;
+} {
+  const cues = params.track.textTarget === "subtitle" ? params.track.subtitleCues : undefined;
+  if (!cues) {
+    return { ...resolveTrackFrame(params), activeText: null };
+  }
+  const compFps = Math.max(1, params.compositionFps);
+  const spriteFps = Math.max(1, params.track.fps);
+  const nativeFrames = Math.max(1, params.track.nativeDurationInFrames);
+  const compTime = params.frame / compFps;
+  const compDuration = params.compositionDurationInFrames / compFps;
+  const trackStart =
+    typeof params.track.startPercent === "number" && Number.isFinite(params.track.startPercent)
+      ? Math.max(0, (compDuration * params.track.startPercent) / 100)
+      : Math.max(0, params.track.startSeconds);
+  const trackEnd =
+    params.track.durationSeconds !== null && params.track.durationSeconds > 0
+      ? Math.min(compDuration, trackStart + params.track.durationSeconds)
+      : compDuration;
+
+  const cue = cues.find((item) => {
+    const start = Math.max(trackStart, item.startSeconds);
+    const end = Math.min(trackEnd, item.endSeconds);
+    return end > start && compTime >= start - 1e-6 && compTime < end - 1e-6;
+  });
+  if (!cue) {
+    return { visible: false, localFrame: 0, targetInnerFrames: nativeFrames, activeText: null };
+  }
+
+  const cueStart = Math.max(trackStart, cue.startSeconds);
+  const cueEnd = Math.min(trackEnd, cue.endSeconds);
+  const cueSpriteFrames = Math.max(1, Math.round(Math.max(0, cueEnd - cueStart) * spriteFps));
+  const targetInnerFrames = params.loopToFill ? nativeFrames : Math.max(nativeFrames, cueSpriteFrames);
+  const elapsedSpriteFrame = Math.max(0, Math.round(Math.max(0, compTime - cueStart) * spriteFps));
+  const localFrame = params.loopToFill
+    ? elapsedSpriteFrame % nativeFrames
+    : Math.min(targetInnerFrames - 1, elapsedSpriteFrame);
+  return { visible: true, localFrame, targetInnerFrames, activeText: cue.text };
 }
 
 /** 将二进制字体字节编码为 data: URL，便于在 connect-src 'none' 沙箱与 SVG foreignObject 中离线绘制。 */
@@ -498,18 +560,24 @@ export function buildTrackSandboxHtml(
     "  const channel = cfg.channel;",
     "  let playerHandle = null;",
     "  let mountedFrames = cfg.loopToFill ? cfg.nativeDurationInFrames : Math.max(cfg.nativeDurationInFrames, cfg.durationInFrames);",
+    "  let currentValues = cfg.values;",
+    "  let currentValuesKey = JSON.stringify(cfg.values);",
     "  let root = null;",
     "  let runtime = null;",
     '  const scratchCanvas = document.createElement("canvas");',
     "  scratchCanvas.width = cfg.width; scratchCanvas.height = cfg.height;",
     '  const scratchCtx = scratchCanvas.getContext("2d");',
     "  function post(payload, transfer) { window.parent.postMessage({ ...payload, channel }, '*', transfer || []); }",
-    "  function renderPlayer(targetFrames, initialFrame) {",
+    "  function renderPlayer(targetFrames, initialFrame, nextValues) {",
     "    mountedFrames = targetFrames;",
+    "    if (nextValues !== undefined) {",
+    "      currentValues = nextValues;",
+    "      currentValuesKey = JSON.stringify(nextValues);",
+    "    }",
     "    root.render(runtime.jsx(runtime.Player, {",
     "      ref: (instance) => { playerHandle = instance; if (instance) { instance.pause(); instance.seekTo(initialFrame); } },",
     "      component: runtime.Comp,",
-    '      inputProps: { values: cfg.values, transform: cfg.transform, background: "", requestId: 1 },',
+    '      inputProps: { values: currentValues, transform: cfg.transform, background: "", requestId: 1 },',
     "      compositionWidth: cfg.width,",
     "      compositionHeight: cfg.height,",
     "      durationInFrames: targetFrames,",
@@ -560,11 +628,13 @@ export function buildTrackSandboxHtml(
     '  window.addEventListener("message", (event) => {',
     "    if (event.source !== window.parent || !event.data || event.data.channel !== channel) return;",
     '    if (event.data.type !== "imv-sandbox-render-frame") return;',
-    "    const { requestId, frame, targetFrames } = event.data;",
+    "    const { requestId, frame, targetFrames, values } = event.data;",
     "    chain = chain.then(async () => {",
     "      try {",
-    "        if (typeof targetFrames === 'number' && targetFrames > 0 && targetFrames !== mountedFrames) {",
-    "          renderPlayer(targetFrames, frame);",
+    "        const nextValuesKey = values !== undefined ? JSON.stringify(values) : currentValuesKey;",
+    "        const nextFrames = typeof targetFrames === 'number' && targetFrames > 0 ? targetFrames : mountedFrames;",
+    "        if (nextFrames !== mountedFrames || nextValuesKey !== currentValuesKey) {",
+    "          renderPlayer(nextFrames, frame, values !== undefined ? values : currentValues);",
     "        } else if (playerHandle) {",
     "          playerHandle.pause();",
     "          playerHandle.seekTo(frame);",
@@ -679,7 +749,7 @@ function CloudSpriteLayer({ track, loopToFill }: { track: LoadedCloudTrack; loop
     new Map<number, { resolve: (bitmap: ImageBitmap) => void; reject: (err: Error) => void }>(),
   );
 
-  const { visible, localFrame, targetInnerFrames } = resolveTrackFrame({
+  const { visible, localFrame, targetInnerFrames, activeText } = resolveTrackCueFrame({
     frame,
     compositionFps: fps,
     compositionDurationInFrames: durationInFrames,
@@ -687,10 +757,18 @@ function CloudSpriteLayer({ track, loopToFill }: { track: LoadedCloudTrack; loop
     loopToFill,
   });
 
-  const channel = useMemo(() => crypto.randomUUID(), [track, loopToFill, targetInnerFrames]);
+  // 同一分镜字幕轨跨镜切词时保持沙箱 iframe 常驻，不因单镜文案切换重建整个 iframe。
+  const channel = useMemo(() => crypto.randomUUID(), [track, loopToFill]);
   const sandboxHtml = useMemo(
-    () => buildTrackSandboxHtml(track, channel, targetInnerFrames, loopToFill),
-    [track, channel, targetInnerFrames, loopToFill],
+    () => buildTrackSandboxHtml(track, channel, durationInFrames, loopToFill),
+    [track, channel, durationInFrames, loopToFill],
+  );
+  const activeValues = useMemo(
+    () =>
+      activeText !== null
+        ? applyRequestedText({ ...track, subtitleCues: undefined }, { subtitle: activeText }).values
+        : undefined,
+    [track, activeText],
   );
 
   // 严格校验消息来源为当前沙箱 iframe 且匹配随机通道 ID。
@@ -796,6 +874,7 @@ function CloudSpriteLayer({ track, loopToFill }: { track: LoadedCloudTrack; loop
               requestId,
               frame: localFrame,
               targetFrames: targetInnerFrames,
+              ...(activeValues !== undefined ? { values: activeValues } : {}),
             },
             "*",
           );
@@ -842,6 +921,7 @@ function CloudSpriteLayer({ track, loopToFill }: { track: LoadedCloudTrack; loop
     track.id,
     track.width,
     track.height,
+    activeValues,
     delayRender,
     continueRender,
     cancelRender,

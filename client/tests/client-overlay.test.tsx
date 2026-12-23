@@ -1,6 +1,7 @@
 /** 端侧透明叠加配置与提交行为测试：验证 3 Mbps VP9 默认码率、arraybuffer 内存输出及 overlayUrl 合成契约；执行 bun run test client-overlay.test.tsx。 */
-import { expect, test } from "bun:test";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { expect, spyOn, test } from "bun:test";
+import * as webRenderer from "@remotion/web-renderer";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import {
   BITRATE_PRESETS,
   DEFAULT_OVERLAY_BITRATE,
@@ -15,13 +16,17 @@ import {
   loadCloudTemplateBundle,
   mergeValues,
   parsePreviewBundle,
+  resolveTrackCueFrame,
   resolveTrackFrame,
   selectActiveRemotionTracks,
   type LoadedCloudTrack,
 } from "@/features/client_overlay/cloudSpriteLoader";
 import { loadOverlayState, saveOverlayState } from "@/features/client_overlay/overlayState";
+import { MAX_SHARED_PLANS, buildSubtitleCues, parseAssetUrls, planShots } from "@/features/client_overlay/shotArrange";
+import { randomPlan, samePlan } from "@/features/client_overlay/shotPlans";
+import { resolveBatchScope } from "@/features/client_overlay/useOverlayBatch";
 import { ClientOverlayWorkspace, mergeTaskStatus } from "@/features/client_overlay/ClientOverlayWorkspace";
-import { createComposition } from "@/features/video_composition/api";
+import { createComposition, uploadClientOverlay } from "@/features/video_composition/api";
 import { isClientOverlayEnabled } from "@/components/studio/Rail";
 import HomePage from "@/pages/HomePage";
 import { fetchMock } from "./setup";
@@ -316,7 +321,7 @@ test("幂等重试复用 requestId 且首次状态查询失败不丢失 taskId",
     if (href.endsWith("/api/v1/video-compositions") && init?.method === "POST") {
       postCount += 1;
       postBodies.push(JSON.parse(String(init.body)));
-      if (postCount === 1) throw new Error("网络超时");
+      if (postCount <= 2) throw new Error(`网络超时 ${postCount}`);
       return Response.json({ code: 200, message: "操作成功", data: "22222222-2222-4222-8222-222222222222" });
     }
     if (href.endsWith("/api/v1/video-compositions/22222222-2222-4222-8222-222222222222")) {
@@ -347,14 +352,21 @@ test("幂等重试复用 requestId 且首次状态查询失败不丢失 taskId",
     target: { value: "https://oss.joyfile.net/a/bg.mp4" },
   });
 
+  fireEvent.change(screen.getByLabelText(/可选配音 HTTPS 直链/), { target: { value: "https://oss.example.com/a.wav" } });
+  fireEvent.change(screen.getByLabelText(/字幕文案/), { target: { value: "配音原稿" } });
   // 第一次提交网络失败，重试第二次必须复用同一个 requestId。
   fireEvent.click(screen.getByRole("button", { name: "提交云端 IMS 叠加" }));
-  await waitFor(() => expect(screen.getByText("网络超时")).toBeTruthy());
+  await waitFor(() => expect(screen.getByText("网络超时 1")).toBeTruthy());
   fireEvent.click(screen.getByRole("button", { name: "提交云端 IMS 叠加" }));
 
-  // 第二次 POST 成功但首次 GET 失败，taskId 仍立即显示在界面上。
+  // 仅配音文案改变也须分配新键，受理后即使首次 GET 失败也保留 taskId。
+  await screen.findByText("网络超时 2");
+  fireEvent.change(screen.getByLabelText(/字幕文案/), { target: { value: "修订稿" } });
+  fireEvent.click(screen.getByRole("button", { name: "提交云端 IMS 叠加" }));
   await waitFor(() => expect(screen.getByText(/任务 22222222-2222-4222-8222-222222222222/)).toBeTruthy());
-  expect(postBodies).toHaveLength(2);
+  expect(postBodies).toHaveLength(3);
+  expect(postBodies[2].copy).toBe("修订稿");
+  expect(postBodies[2].requestId).not.toBe(postBodies[1].requestId);
   expect(postBodies[0].requestId).toBe(postBodies[1].requestId);
   expect(typeof postBodies[0].requestId).toBe("string");
 
@@ -474,4 +486,644 @@ test("overlayState 按服务地址持久化并恢复幂等键与活跃任务", (
     pendingSignature: null,
     activeTask: null,
   });
+});
+
+// 场景：解析公网直链自动区分视频/图片，分镜时长支持 0.1 秒精度并校验越界输入。
+test("parseAssetUrls 与 buildSubtitleCues 解析公网素材与自由分镜时长", () => {
+  const assets = parseAssetUrls(
+    "https://oss.example.com/clips/intro.mp4\n不是链接\nhttps://oss.example.com/pics/cover.jpg?x=1\n",
+  );
+  expect(assets).toHaveLength(2);
+  expect(assets[0]).toMatchObject({ label: "intro.mp4", type: "video" });
+  expect(assets[1]).toMatchObject({ label: "cover.jpg", type: "image" });
+
+  const built = buildSubtitleCues([
+    { text: "第一镜开场", seconds: "1.5" },
+    { text: "   ", seconds: "0.5" },
+    { text: "第三镜收尾", seconds: "2.3" },
+  ]);
+  expect(built.shotDurations).toEqual([1.5, 0.5, 2.3]);
+  expect(built.totalSeconds).toBe(4.3);
+  expect(built.fullCopy).toBe("第一镜开场\n第三镜收尾");
+  expect(built.cues).toEqual([
+    { text: "第一镜开场", startSeconds: 0, endSeconds: 1.5 },
+    { text: "第三镜收尾", startSeconds: 2, endSeconds: 4.3 },
+  ]);
+
+  expect(() => buildSubtitleCues([{ text: "异常精度", seconds: "1.25" }])).toThrow(/十分之一秒/);
+  expect(() => buildSubtitleCues([{ text: "超长", seconds: "600.1" }])).toThrow(/600 秒/);
+});
+
+// 场景：planShots 支持均衡轮换、四镜及以上连续三镜去重、共享组不重复、单镜锁定，randomPlan 避开已选方案。
+test("planShots 与 randomPlan 正确执行均衡轮换、三镜去重与低重合抽样", () => {
+  const groups = [
+    { name: "组A", items: ["a1", "a2", "a3"] },
+    { name: "组B", items: ["b1", "b2", "b3"] },
+    { name: "组C", items: ["c1", "c2", "c3"] },
+    { name: "组D", items: ["d1", "d2", "d3"] },
+  ];
+
+  // 均衡模式按最大组长度轮换。
+  const balanced = planShots(groups, [{ group: 0 }, { group: 1 }, { group: 2 }], "balanced");
+  expect(balanced.total).toBe(3n);
+  expect(balanced.at(0n)).toEqual(["a1", "b1", "c1"]);
+  expect(balanced.at(2n)).toEqual(["a3", "b3", "c3"]);
+
+  // 4 镜全组合触发 uniqueTriples：每个连续三镜窗口在全部方案中绝不重复。
+  const all = planShots(groups, [{ group: 0 }, { group: 1 }, { group: 2 }, { group: 3 }], "all");
+  expect(all.total).toBe(27n);
+  const win0 = new Set<string>();
+  const win1 = new Set<string>();
+  for (let i = 0n; i < all.total; i += 1n) {
+    const plan = all.at(i);
+    win0.add(plan.slice(0, 3).join("|"));
+    win1.add(plan.slice(1, 4).join("|"));
+  }
+  expect(win0.size).toBe(27);
+  expect(win1.size).toBe(27);
+
+  // 共享同一素材组时同一方案内不出现重复素材，且支持单镜锁定。
+  const shared = planShots(
+    [{ name: "共享组", items: ["s1", "s2", "s3", "s4", "s5"] }],
+    [{ group: 0, fixed: 0 }, { group: 0 }, { group: 0 }, { group: 0 }],
+    "all",
+  );
+  expect(shared.total > 0n).toBe(true);
+  for (let i = 0n; i < shared.total; i += 1n) {
+    const row = shared.at(i);
+    expect(row[0]).toBe("s1");
+    expect(new Set(row).size).toBe(4);
+  }
+
+  // randomPlan 优先避开当前与已选方案。
+  const first = balanced.at(0n);
+  const second = balanced.at(1n);
+  const pickedIdx = randomPlan(balanced, first, [second], (x) => x);
+  expect(pickedIdx).not.toBeNull();
+  const picked = balanced.at(pickedIdx!);
+  expect(samePlan(picked, first, (x) => x)).toBe(false);
+  expect(samePlan(picked, second, (x) => x)).toBe(false);
+  expect(picked).toEqual(["a3", "b3", "c3"]);
+  expect(randomPlan(balanced, first, [second, picked], (x) => x)).toBe(0n);
+  expect(randomPlan(balanced, first, [first, second, picked], (x) => x)).toBeNull();
+});
+
+// 场景：resolveTrackCueFrame 在分镜字幕时间轴跨镜切换文案并归零局部帧，空白间隔隐藏字幕。
+test("resolveTrackCueFrame 跨镜切换分镜字幕并按每镜起点重置动画帧", () => {
+  const baseTrack: LoadedCloudTrack = {
+    id: "t-sub",
+    spriteId: "sp-sub",
+    textTarget: "subtitle",
+    language: "zh",
+    textProp: "text",
+    keywordsProp: "keywords",
+    startSeconds: 0,
+    durationSeconds: null,
+    width: 1080,
+    height: 1920,
+    fps: 30,
+    nativeDurationInFrames: 90,
+    values: { text: "旧模板示例", keywords: ["旧"] },
+    transform: {},
+    hostRaw: "{}",
+    patchedBundleJs: "{}",
+    fonts: [],
+  };
+  const cues = [
+    { text: "第一镜口播", startSeconds: 0, endSeconds: 1.5 },
+    { text: "第二镜口播", startSeconds: 2.0, endSeconds: 3.5 },
+    { text: "第三镜口播", startSeconds: 3.5, endSeconds: 5.0 },
+  ];
+  const track = applyRequestedText(baseTrack, { subtitleCues: cues });
+  expect(track.values.text).toBe("第一镜口播");
+  expect(track.values.keywords).toEqual([]);
+  expect(track.subtitleCues).toEqual(cues);
+
+  // 0.5s -> 第一镜第 15 帧。
+  const shot1 = resolveTrackCueFrame({ frame: 15, compositionFps: 30, compositionDurationInFrames: 150, track, loopToFill: false });
+  expect(shot1).toMatchObject({ visible: true, activeText: "第一镜口播", localFrame: 15 });
+
+  // 1.7s -> 处于第一镜与第二镜之间的空档，隐藏字幕。
+  const gap = resolveTrackCueFrame({ frame: 51, compositionFps: 30, compositionDurationInFrames: 150, track, loopToFill: false });
+  expect(gap.visible).toBe(false);
+  expect(gap.activeText).toBeNull();
+
+  // 2.0s -> 第二镜起点，localFrame 归零为 0。
+  const shot2Start = resolveTrackCueFrame({ frame: 60, compositionFps: 30, compositionDurationInFrames: 150, track, loopToFill: false });
+  expect(shot2Start).toMatchObject({ visible: true, activeText: "第二镜口播", localFrame: 0 });
+
+  // 4.0s -> 第三镜已过 0.5s，localFrame 为 15。
+  const shot3Mid = resolveTrackCueFrame({ frame: 120, compositionFps: 30, compositionDurationInFrames: 150, track, loopToFill: false });
+  expect(shot3Mid).toMatchObject({ visible: true, activeText: "第三镜口播", localFrame: 15 });
+});
+
+// 场景：buildOverlayCompositionPayload 支持多镜头素材与可选 HTTPS audioUrl（有配音走 materials_voice，无配音走 materials_silent）。
+test("buildOverlayCompositionPayload 支持多镜头素材数组与可选 HTTPS audioUrl", () => {
+  const materials = [
+    { fileUrl: "https://oss.example.com/a1.mp4", type: "video" as const },
+    { fileUrl: "https://oss.example.com/b1.mp4", type: "video" as const },
+  ];
+  const voiced = buildOverlayCompositionPayload({
+    styleId: "tpl-1",
+    overlayUrl: "https://oss.example.com/overlay.webm",
+    materials,
+    audioUrl: "https://oss.example.com/voice.wav",
+    copy: "第一镜\n第二镜",
+    durationSeconds: 5,
+    title: "标题",
+  });
+  expect(voiced).toEqual({
+    styleId: "tpl-1",
+    overlayUrl: "https://oss.example.com/overlay.webm",
+    audioUrl: "https://oss.example.com/voice.wav",
+    copy: "第一镜\n第二镜",
+    title: "标题",
+    materials,
+    packRules: { backgroundMusic: { audioSwitch: false } },
+  });
+
+  const silent = buildOverlayCompositionPayload({
+    styleId: "tpl-1",
+    overlayUrl: "https://oss.example.com/overlay.webm",
+    materials,
+    shotDurations: [2, 2.5],
+    durationSeconds: 4.5,
+  });
+  expect(silent).toEqual({
+    styleId: "tpl-1",
+    overlayUrl: "https://oss.example.com/overlay.webm",
+    materials,
+    processRules: { videoDuration: 4.5, shotDurations: [2, 2.5] },
+    packRules: { backgroundMusic: { audioSwitch: false } },
+  });
+
+  expect(() =>
+    buildOverlayCompositionPayload({
+      styleId: "tpl-1",
+      overlayUrl: "https://oss.example.com/overlay.webm",
+      materials,
+      audioUrl: "http://insecure.example.com/voice.wav",
+      durationSeconds: 5,
+    }),
+  ).toThrow(/HTTPS/);
+});
+
+// 场景：uploadClientOverlay 以 multipart/form-data 上传透明 WebM 至服务端并返回 ZOS overlayUrl。
+test("uploadClientOverlay 上传透明 WebM 并解析服务端返回的 overlayUrl", async () => {
+  let capturedUrl = "";
+  let capturedBody: BodyInit | null | undefined;
+  fetchMock.mockImplementation((async (url, init) => {
+    capturedUrl = String(url);
+    capturedBody = init?.body;
+    return Response.json(
+      {
+        overlayUrl: "https://oss.joyfile.net/imv/video_composition/overlays/u1/overlay.webm",
+        duration: 5.0,
+        width: 1080,
+        height: 1920,
+        fps: 30,
+        frames: 150,
+        bytes: 4096,
+      },
+      { status: 201 },
+    );
+  }) as typeof fetch);
+
+  const blob = new Blob([new Uint8Array([0x1a, 0x45, 0xdf, 0xa3])], { type: "video/webm" });
+  const uploaded = await uploadClientOverlay(blob, "overlay.webm", "https://api.example.com");
+  expect(capturedUrl).toBe("https://api.example.com/api/v1/video-compositions/overlays");
+  expect(capturedBody instanceof FormData).toBe(true);
+  expect((capturedBody as FormData).get("file")).toBeTruthy();
+  expect(uploaded.overlayUrl).toBe("https://oss.joyfile.net/imv/video_composition/overlays/u1/overlay.webm");
+  expect(uploaded.frames).toBe(150);
+});
+
+// 场景：只去重同组完整直链，无法用重复粘贴的同一素材填满共享组的两镜。
+test("同组去重保留第一次出现的位置与签名差异", () => {
+  const url = "https://cdn.example.com/a.jpg";
+  const items = parseAssetUrls(`${url}\n ${url}  \n${url}?v=2`);
+  expect(items.map((item) => item.url)).toEqual([url, `${url}?v=2`]);
+  const one = parseAssetUrls(`${url}\n${url}`);
+  expect(() => planShots([{ name: "共享组", items: one }], [{ group: 0 }, { group: 0 }], "balanced")).toThrow(/素材不足/);
+});
+
+/** 复用包含示例字幕的模板，交由各测试单独控制上传、合成和查询响应。 */
+function mockStoryboard(handle: (href: string, init?: RequestInit) => Promise<Response>) {
+  fetchMock.mockImplementation((async (url, init) => {
+    const href = String(url);
+    if (href.endsWith("/template")) return jsonListResponse([savedTemplate()]);
+    if (href.includes(`/template/${savedTemplate().template_id}`)) {
+      return Response.json({
+        template: {
+          name: savedTemplate().name,
+          tracks: {
+            tracks: [
+              { id: "sub-zh", target: "subtitle", language: "zh", enabled: true },
+              { id: "t1", target: "remotion", spriteId: "sp-1", textTarget: "subtitle", language: "zh", start: 0 },
+            ],
+          },
+        },
+      });
+    }
+    if (href.endsWith("/api/sprites/sp-1/preview")) {
+      return new Response(
+        '<!doctype html><html><body><div id="root"></div><script type="application/json" id="imv-preview-host">{"config":{"text":"示例"}}</script><script>/* imv-preview-protocol 3 */ (()=>{var init={composition:{width:1080,height:1920,fps:30,duration_in_frames:90}};function App(){return (0,j.jsx)(P,{ref:r,component:C,inputProps:{}});}function m(){(0,d.createRoot)(document.getElementById("root")).render((0,j.jsx)(App,{}));}m();})();</script></body></html>',
+        { status: 200, headers: { "content-type": "text/html" } },
+      );
+    }
+    return handle(href, init);
+  }) as typeof fetch);
+}
+
+// 场景：重选模板可以取消旧上传，新渲染不显示单段旧字幕，旧上传迟到也不能覆盖新地址。
+test("分镜空字幕、切换模板和过期叠加地址按最新配置生效", async () => {
+  spyOn(webRenderer, "canRenderMediaOnWeb").mockResolvedValue({ canRender: true } as webRenderer.CanRenderMediaOnWebResult);
+  const encode = spyOn(webRenderer, "renderMediaOnWeb").mockResolvedValue({
+    getBlob: async () => new Blob(["透明视频"], { type: "video/webm" }),
+  } as Awaited<ReturnType<typeof webRenderer.renderMediaOnWeb>>);
+  let release!: (response: Response) => void;
+  const firstUpload = new Promise<Response>((resolve) => { release = resolve; });
+  const signals: AbortSignal[] = [];
+  const url = "https://cdn.example.com/new.webm";
+  mockStoryboard(async (href, init) => {
+    if (href.endsWith("/overlays")) {
+      signals.push(init!.signal!);
+      return signals.length === 1 ? firstUpload : Response.json({ overlayUrl: url });
+    }
+    return Response.json({});
+  });
+  render(<ClientOverlayWorkspace />);
+  const template = await screen.findByRole("button", { name: savedTemplate().name });
+  fireEvent.click(template);
+  await screen.findByText(/已加载「/);
+  fireEvent.change(screen.getByLabelText(/字幕文案/), { target: { value: "旧单段字幕" } });
+  fireEvent.click(screen.getByRole("button", { name: "开启分镜排序模式" }));
+  const renderButton = screen.getByRole("button", { name: /开始端侧渲染 WEBM/ });
+  fireEvent.click(renderButton);
+  await waitFor(() => expect(signals).toHaveLength(1));
+  const { tracks } = encode.mock.calls[0][0].inputProps as { tracks: LoadedCloudTrack[] };
+  expect(resolveTrackCueFrame({
+    frame: 12, compositionFps: 30, compositionDurationInFrames: 150, track: tracks[0], loopToFill: false,
+  }).visible).toBe(false);
+
+  fireEvent.click(template);
+  expect(signals[0].aborted).toBe(true);
+  await screen.findByText(/已加载「/);
+  fireEvent.click(renderButton);
+  const overlay = screen.getByLabelText(/透明叠加视频公网直链/) as HTMLInputElement;
+  await waitFor(() => expect(overlay.value).toBe(url));
+  await act(async () => release(Response.json({ overlayUrl: "https://cdn.example.com/old.webm" })));
+  expect(overlay.value).toBe(url);
+
+  // 分镜校验独立于自动上传的指纹，改回有效配置后可手填新的地址。
+  fireEvent.change(screen.getByLabelText("素材组 1 链接"), { target: { value: "https://cdn.example.com/a.jpg" } });
+  fireEvent.change(screen.getByLabelText("素材组 2 链接"), { target: { value: "https://cdn.example.com/b.jpg" } });
+  fireEvent.click(screen.getByRole("checkbox"));
+  const submit = screen.getByRole("button", { name: /批量提交已选 1 套/ }) as HTMLButtonElement;
+  expect(submit.disabled).toBe(false);
+  fireEvent.change(screen.getByLabelText("第 1 镜时长"), { target: { value: "0" } });
+  expect(submit.disabled).toBe(true);
+  fireEvent.change(screen.getByLabelText("第 1 镜时长"), { target: { value: "4" } });
+  expect(submit.disabled).toBe(true);
+  fireEvent.change(overlay, { target: { value: "https://cdn.example.com/manual.webm" } });
+  expect(submit.disabled).toBe(false);
+});
+
+// 场景：分镜排序模式下勾选多套方案并批量提交 IMS，全部复用同一 overlayUrl 但按方案携带不同顺序的 materials 与独立 requestId。
+test("分镜排序模式批量提交复用同一 overlayUrl 并按方案提交不同镜头序列", async () => {
+  const submittedPayloads: Record<string, unknown>[] = [];
+  let seq = 0;
+
+  const timers = spyOn(window, "setInterval");
+  let gets = 0;
+  mockStoryboard(async (href, init) => {
+    if (href.endsWith("/api/v1/video-compositions") && init?.method === "POST") {
+      seq += 1;
+      submittedPayloads.push(JSON.parse(String(init.body)));
+      if (seq === 2) throw new Error("批次响应丢失");
+      return Response.json({ code: 200, message: "操作成功", data: `33333333-3333-4333-8333-33333333333${seq}` });
+    }
+    if (href.includes("/api/v1/video-compositions/")) {
+      if (++gets <= 2) throw new Error("整轮网络中断");
+      return Response.json({ taskId: href.split("/").pop(), status: "succeeded", stage: "completed" });
+    }
+    return Response.json({});
+  });
+
+  const view = render(<ClientOverlayWorkspace />);
+  fireEvent.click(screen.getByRole("button", { name: "开启分镜排序模式" }));
+  fireEvent.click(await screen.findByRole("button", { name: savedTemplate().name }));
+  await waitFor(() => expect(screen.getByText(/已加载「/)).toBeTruthy());
+
+  // 填写两镜口播与秒数（1.5 + 2.5 = 4.0s）。
+  fireEvent.change(screen.getByLabelText("第 1 镜口播"), { target: { value: "开场第一镜" } });
+  fireEvent.change(screen.getByLabelText("第 1 镜时长"), { target: { value: "1.5" } });
+  fireEvent.change(screen.getByLabelText("第 2 镜口播"), { target: { value: "第二镜特写" } });
+  fireEvent.change(screen.getByLabelText("第 2 镜时长"), { target: { value: "2.5" } });
+
+  // 粘贴两组公网视频直链，本地自动生成 2 套均衡方案。
+  fireEvent.change(screen.getByLabelText("素材组 1 链接"), {
+    target: { value: "https://oss.example.com/g1_a.mp4\nhttps://oss.example.com/g1_b.mp4" },
+  });
+  fireEvent.change(screen.getByLabelText("素材组 2 链接"), {
+    target: { value: "https://oss.example.com/g2_a.mp4\nhttps://oss.example.com/g2_b.mp4" },
+  });
+
+  // 勾选两套排序方案，填入同一 overlayUrl 与可选 HTTPS audioUrl。
+  const checkboxes = screen.getAllByRole("checkbox");
+  expect(checkboxes).toHaveLength(2);
+  fireEvent.click(checkboxes[0]);
+  fireEvent.click(checkboxes[1]);
+
+  fireEvent.change(screen.getByLabelText(/透明叠加视频公网直链/), {
+    target: { value: "https://oss.joyfile.net/imv/video_composition/overlays/shared/overlay.webm" },
+  });
+  fireEvent.change(screen.getByLabelText(/可选配音 HTTPS 直链/), {
+    target: { value: "https://oss.joyfile.net/imv/voice/demo.wav" },
+  });
+
+  fireEvent.click(screen.getByRole("button", { name: /批量提交已选 2 套方案至 IMS/ }));
+  await waitFor(() => expect(submittedPayloads).toHaveLength(2));
+
+  expect(submittedPayloads[0].overlayUrl).toBe("https://oss.joyfile.net/imv/video_composition/overlays/shared/overlay.webm");
+  expect(submittedPayloads[1].overlayUrl).toBe("https://oss.joyfile.net/imv/video_composition/overlays/shared/overlay.webm");
+  expect(submittedPayloads[0].audioUrl).toBe("https://oss.joyfile.net/imv/voice/demo.wav");
+  expect(submittedPayloads[0].processRules).toEqual({ shotDurations: [1.5, 2.5] });
+  expect(submittedPayloads[0].copy).toBe("开场第一镜\n第二镜特写");
+  expect(submittedPayloads[0].requestId).not.toBe(submittedPayloads[1].requestId);
+  const materialSets = submittedPayloads.map((p) => (p.materials as { fileUrl: string }[]).map((m) => m.fileUrl));
+  expect(materialSets).toContainEqual(["https://oss.example.com/g1_a.mp4", "https://oss.example.com/g2_a.mp4"]);
+  expect(materialSets).toContainEqual(["https://oss.example.com/g1_b.mp4", "https://oss.example.com/g2_b.mp4"]);
+
+  // 重载不自动重提。只重试丢失响应的第二套并保留已受理的第一套。
+  await screen.findByText("批次响应丢失");
+  view.unmount();
+  render(<ClientOverlayWorkspace />);
+  const retry = await screen.findByRole("button", { name: /按原请求重试/ });
+  expect(submittedPayloads).toHaveLength(2);
+  fireEvent.click(retry);
+  await waitFor(() => expect(screen.getAllByText(/queued \/ queued/)).toHaveLength(2));
+  expect(submittedPayloads).toHaveLength(3);
+  expect(submittedPayloads[2]).toEqual(submittedPayloads[1]);
+
+  // 触发同一个周期回调两次，整轮查询断线也能在下一轮恢复。
+  const poll = timers.mock.calls.filter(([, ms]) => ms === 5000).pop()?.[0];
+  if (typeof poll !== "function") throw new Error("未安排批量查询");
+  await act(async () => { poll(); });
+  expect(gets).toBe(2);
+  await act(async () => { poll(); });
+  await waitFor(() => expect(screen.getAllByText(/succeeded \/ completed/)).toHaveLength(2));
+  expect(gets).toBe(4);
+});
+
+// 场景：超大共用素材组在分配前即拦截，避免同步构造数百万方案导致 UI 线程 OOM；编辑素材链接列表时保留原锁定直链。
+test("超大共用素材组去重全组合提前报错，且增删链接保留锁定素材对应直链", async () => {
+  const hugePool = Array.from({ length: 200 }, (_, i) => `clip-${i}`);
+  expect(() =>
+    planShots(
+      [{ name: "大素材组", items: hugePool }],
+      [{ group: 0 }, { group: 0 }, { group: 0 }, { group: 0 }],
+      "all",
+    ),
+  ).toThrow(new RegExp(String(MAX_SHARED_PLANS)));
+
+  fetchMock.mockImplementation((async (url) => {
+    if (String(url).endsWith("/template")) return jsonListResponse([savedTemplate()]);
+    return Response.json({});
+  }) as typeof fetch);
+
+  render(<ClientOverlayWorkspace />);
+  fireEvent.click(screen.getByRole("button", { name: "开启分镜排序模式" }));
+  const group1Textarea = screen.getByLabelText("素材组 1 链接");
+  fireEvent.change(group1Textarea, {
+    target: {
+      value: [
+        "https://oss.example.com/a.mp4",
+        "https://oss.example.com/b.mp4",
+        "https://oss.example.com/c.mp4",
+      ].join("\n"),
+    },
+  });
+  // 第 1 镜锁定 b.mp4（当前下标 1）。
+  const lockSelect = screen.getByLabelText("第 1 镜锁定素材") as HTMLSelectElement;
+  fireEvent.change(lockSelect, { target: { value: "1" } });
+  expect(lockSelect.value).toBe("1");
+
+  // 删除首条 a.mp4 后，锁定必须重映射到新下标 0（仍指向 b.mp4，而不是漂移到 c.mp4）。
+  fireEvent.change(group1Textarea, {
+    target: { value: "https://oss.example.com/b.mp4\nhttps://oss.example.com/c.mp4" },
+  });
+  expect(lockSelect.value).toBe("0");
+
+  // 删除 b.mp4 后，锁定自动清空为不锁定（option value 为 "-1"）。
+  fireEvent.change(group1Textarea, {
+    target: { value: "https://oss.example.com/c.mp4" },
+  });
+  expect(lockSelect.value).toBe("-1");
+});
+
+// 场景：另一标签页新增批次 B 后，当前标签页轮询旧批次 A 不得覆盖或删除 B；桌面内置后端映射到固定 embedded 键。
+test("多标签页轮询按 requestId 合并保存不覆盖他页批次，且解析稳定作用域键", async () => {
+  const scope = await resolveBatchScope("http://api.test:8000/");
+  expect(scope).toEqual({ key: "imv.client_overlay.batch.v1:http://api.test:8000", tauri: false });
+
+  const storageKey = scope.key;
+  const jobA = {
+    label: "方案 #1",
+    payload: { styleId: "tpl-1", overlayUrl: "https://oss.example.com/ov.webm", materials: [{ fileUrl: "https://oss.example.com/a.mp4", type: "video" }] },
+    requestId: "11111111-1111-4111-8111-111111111111",
+    taskId: "task-a",
+    status: "queued",
+    stage: "queued",
+    videoUrl: null,
+    error: null,
+  };
+  const jobB = {
+    label: "方案 #2",
+    payload: { styleId: "tpl-1", overlayUrl: "https://oss.example.com/ov.webm", materials: [{ fileUrl: "https://oss.example.com/b.mp4", type: "video" }] },
+    requestId: "22222222-2222-4222-8222-222222222222",
+    taskId: "task-b",
+    status: "queued",
+    stage: "queued",
+    videoUrl: null,
+    error: null,
+  };
+  window.localStorage.setItem(storageKey, JSON.stringify([jobA]));
+
+  fetchMock.mockImplementation((async (url) => {
+    const href = String(url);
+    if (href.endsWith("/template")) return jsonListResponse([savedTemplate()]);
+    if (href.endsWith("/api/v1/video-compositions/task-a")) {
+      return Response.json({
+        taskId: "task-a",
+        status: "succeeded",
+        stage: "completed",
+        result: { videoUrl: "https://oss.example.com/out-a.mp4" },
+      });
+    }
+    return Response.json({});
+  }) as typeof fetch);
+
+  render(<ClientOverlayWorkspace />);
+  fireEvent.click(screen.getByRole("button", { name: "开启分镜排序模式" }));
+  await screen.findByText(/方案 #1/);
+
+  // 模拟另一标签页在 localStorage 中写入新批次 jobB。
+  window.localStorage.setItem(storageKey, JSON.stringify([jobA, jobB]));
+
+  // 当前标签页刷新 jobA 状态后，localStorage 中必须同时保留 jobA（succeeded）和 jobB。
+  fireEvent.click(screen.getByRole("button", { name: "刷新全部进度" }));
+  await waitFor(() => {
+    const stored = JSON.parse(window.localStorage.getItem(storageKey) ?? "[]") as { requestId: string; status: string }[];
+    expect(stored.find((row) => row.requestId === jobA.requestId)?.status).toBe("succeeded");
+    expect(stored.find((row) => row.requestId === jobB.requestId)?.status).toBe("queued");
+  });
+});
+
+// 场景：重启恢复磁盘上遗留的 submitting 行后，显式重试沿用原 requestId；若已被其他标签页清除则跳过且不新造 UUID；迟到轮询也不复活已清理行。
+test("崩溃恢复的 submitting 行可按原 requestId 显式重试，且不复活或重复提交已清理记录", async () => {
+  const storageKey = "imv.client_overlay.batch.v1:http://api.test:8000";
+  const crashedJob = {
+    label: "方案 #1",
+    payload: { styleId: "tpl-1", overlayUrl: "https://oss.example.com/ov.webm", materials: [{ fileUrl: "https://oss.example.com/a.mp4", type: "video" }] },
+    requestId: "33333333-3333-4333-8333-333333333333",
+    taskId: null,
+    status: "submitting",
+    stage: "submitting",
+    videoUrl: null,
+    error: null,
+  };
+  const activeJob = {
+    label: "方案 #2",
+    payload: { styleId: "tpl-1", overlayUrl: "https://oss.example.com/ov.webm", materials: [{ fileUrl: "https://oss.example.com/b.mp4", type: "video" }] },
+    requestId: "44444444-4444-4444-8444-444444444444",
+    taskId: "task-late",
+    status: "queued",
+    stage: "queued",
+    videoUrl: null,
+    error: null,
+  };
+  window.localStorage.setItem(storageKey, JSON.stringify([crashedJob, activeJob]));
+
+  const postedRequestIds: string[] = [];
+  let releaseLatePoll!: (res: Response) => void;
+  const latePollPromise = new Promise<Response>((resolve) => {
+    releaseLatePoll = resolve;
+  });
+
+  fetchMock.mockImplementation((async (url, init) => {
+    const href = String(url);
+    if (href.endsWith("/template")) return jsonListResponse([savedTemplate()]);
+    if (href.endsWith("/api/v1/video-compositions") && init?.method === "POST") {
+      const body = JSON.parse(String(init.body ?? "{}")) as { requestId: string };
+      postedRequestIds.push(body.requestId);
+      return Response.json({ data: "task-replayed-1" });
+    }
+    if (href.endsWith("/api/v1/video-compositions/task-late")) {
+      return latePollPromise;
+    }
+    return Response.json({});
+  }) as typeof fetch);
+
+  render(<ClientOverlayWorkspace />);
+  fireEvent.click(screen.getByRole("button", { name: "开启分镜排序模式" }));
+  await screen.findByText(/方案 #1/);
+
+  // 1) 发起对 activeJob 的轮询，在响应返回前模拟另一标签页已将其从 localStorage 清除。
+  fireEvent.click(screen.getByRole("button", { name: "刷新全部进度" }));
+  window.localStorage.setItem(storageKey, JSON.stringify([crashedJob]));
+  await act(async () => {
+    releaseLatePoll(
+      Response.json({
+        taskId: "task-late",
+        status: "succeeded",
+        stage: "completed",
+        result: { videoUrl: "https://oss.example.com/late.mp4" },
+      }),
+    );
+  });
+  await waitFor(() => {
+    const stored = JSON.parse(window.localStorage.getItem(storageKey) ?? "[]") as { requestId: string }[];
+    expect(stored.map((r) => r.requestId)).toEqual([crashedJob.requestId]);
+  });
+
+  // 2) 崩溃遗留的 submitting 行仍可点击“按原请求重试未确认的方案”，并原样复用 crashedJob.requestId。
+  fireEvent.click(screen.getByRole("button", { name: "按原请求重试未确认的方案" }));
+  await waitFor(() => expect(postedRequestIds).toEqual([crashedJob.requestId]));
+  await waitFor(() => {
+    const stored = JSON.parse(window.localStorage.getItem(storageKey) ?? "[]") as { requestId: string; taskId: string | null }[];
+    expect(stored[0]?.taskId).toBe("task-replayed-1");
+  });
+
+  // 3) 若磁盘上某未确认行已被其他标签页清除，旧页显式重试必须跳过而不新造 UUID。
+  const staleUnconfirmed = { ...crashedJob, requestId: "55555555-5555-4555-8555-555555555555", taskId: null, status: "error", stage: "待确认" };
+  window.localStorage.setItem(storageKey, JSON.stringify([staleUnconfirmed]));
+  cleanup();
+  render(<ClientOverlayWorkspace />);
+  fireEvent.click(screen.getByRole("button", { name: "开启分镜排序模式" }));
+  await screen.findByRole("button", { name: "按原请求重试未确认的方案" });
+  window.localStorage.setItem(storageKey, JSON.stringify([]));
+  fireEvent.click(screen.getByRole("button", { name: "按原请求重试未确认的方案" }));
+  await screen.findByText(/未确认记录已由其他标签页更新或清除/);
+  expect(postedRequestIds).toEqual([crashedJob.requestId]);
+});
+
+// 场景：422 等确定性校验拒绝记为可清理的 failed/已拒绝（重载后不退回待确认、不参与未确认重试），且浏览器禁用 localStorage 不崩溃工作区。
+test("422 确定性拒绝可清理且重载保持状态，禁用 localStorage 时工作区正常渲染", async () => {
+  const storageKey = "imv.client_overlay.batch.v1:http://api.test:8000";
+  const pendingRow = {
+    label: "方案 #1",
+    payload: { styleId: "tpl-1", overlayUrl: "https://oss.example.com/ov.webm", materials: [{ fileUrl: "https://oss.example.com/a.mp4#preview", type: "video" }] },
+    requestId: "66666666-6666-4666-8666-666666666666",
+    taskId: null,
+    status: "error",
+    stage: "待确认",
+    videoUrl: null,
+    error: null,
+  };
+  window.localStorage.setItem(storageKey, JSON.stringify([pendingRow]));
+
+  fetchMock.mockImplementation((async (url, init) => {
+    const href = String(url);
+    if (href.endsWith("/template")) return jsonListResponse([savedTemplate()]);
+    if (href.endsWith("/api/v1/video-compositions") && init?.method === "POST") {
+      return Response.json({ detail: "素材地址不能包含片段标识" }, { status: 422 });
+    }
+    return Response.json({});
+  }) as typeof fetch);
+
+  render(<ClientOverlayWorkspace />);
+  fireEvent.click(screen.getByRole("button", { name: "开启分镜排序模式" }));
+  fireEvent.click(await screen.findByRole("button", { name: "按原请求重试未确认的方案" }));
+
+  // 422 后状态变为 failed / 已拒绝，不再出现重试按钮，但出现“清除已结束的任务”按钮。
+  await screen.findByText(/failed \/ 已拒绝/);
+  expect(screen.queryByRole("button", { name: "按原请求重试未确认的方案" })).toBeNull();
+  expect(screen.getByRole("button", { name: "清除已结束的任务" })).toBeTruthy();
+
+  // 重新挂载（模拟页面刷新）：依然保持 failed / 已拒绝，不退回待确认，并可被一键清除。
+  cleanup();
+  render(<ClientOverlayWorkspace />);
+  fireEvent.click(screen.getByRole("button", { name: "开启分镜排序模式" }));
+  await screen.findByText(/failed \/ 已拒绝/);
+  expect(screen.queryByRole("button", { name: "按原请求重试未确认的方案" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "清除已结束的任务" }));
+  await waitFor(() => expect(JSON.parse(window.localStorage.getItem(storageKey) ?? "[]")).toEqual([]));
+
+  // 模拟浏览器禁止访问 localStorage：工作区正常挂载不抛错，并展示存储权限提示。
+  cleanup();
+  const originalStorage = Object.getOwnPropertyDescriptor(window, "localStorage");
+  Object.defineProperty(window, "localStorage", {
+    configurable: true,
+    get() {
+      throw new DOMException("SecurityError");
+    },
+  });
+  try {
+    render(<ClientOverlayWorkspace />);
+    await screen.findByText("端侧透明叠加与云端协同合成");
+    await screen.findByText(/无法读取本地批量任务记录/);
+  } finally {
+    if (originalStorage) Object.defineProperty(window, "localStorage", originalStorage);
+  }
 });

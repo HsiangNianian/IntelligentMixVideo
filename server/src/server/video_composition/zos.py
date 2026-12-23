@@ -10,6 +10,7 @@ from tempfile import TemporaryDirectory
 import boto3
 from boto3.s3.transfer import TransferConfig
 from botocore.config import Config
+from botocore.exceptions import ClientError
 import httpx
 
 from .settings import ZosSettings
@@ -79,6 +80,52 @@ def upload_public(files: list[tuple[Path, str, str]], settings: ZosSettings, tim
                     log("step_finished", {"step": "zos_publish", "output": {"object_key": object_key, "url": url,
                         "bytes": path.stat().st_size, "size_verified": True, "anonymous_http_status": response.status_code}})
     return urls
+
+
+def _is_not_found(exc: ClientError) -> bool:
+    """判断 S3/ZOS `head_object` 异常是否为对象不存在（含无 ListBucket 权限时返回的 403）。"""
+    status = exc.response.get("ResponseMetadata", {}).get("HTTPStatusCode")
+    code = str(exc.response.get("Error", {}).get("Code", ""))
+    return status in (403, 404) or code in {"403", "404", "NoSuchKey", "NotFound", "AccessDenied"}
+
+
+def upload_public_if_absent(
+    path: Path,
+    object_key: str,
+    content_type: str,
+    settings: ZosSettings,
+    timeout: float,
+    *,
+    log=None,
+) -> tuple[str, bool]:
+    """按内容寻址 key 先以 `head_object` 判重并核验大小与匿名可读，命中则跳过上传并返回 `(url, True)`。"""
+    url = f"{settings.zos_web_url.rstrip('/')}/{object_key}"
+    expected_size = path.stat().st_size
+    storage = storage_client(settings, timeout)
+    reusable = False
+    with closing(storage):
+        try:
+            head = storage.head_object(Bucket=settings.zos_bucket, Key=object_key)
+        except ClientError as exc:
+            if not _is_not_found(exc):
+                raise
+            head = None
+        if head is not None and head.get("ContentLength") == expected_size:
+            with httpx.Client(timeout=timeout, follow_redirects=False) as client:
+                try:
+                    with client.stream("GET", url, headers={"Range": "bytes=0-0"}) as response:
+                        if response.status_code in (200, 206) and next(response.iter_bytes(chunk_size=1), b""):
+                            reusable = True
+                except httpx.HTTPError:
+                    reusable = False
+    if reusable:
+        if log:
+            log("step_finished", {"step": "zos_publish", "output": {
+                "object_key": object_key, "url": url, "bytes": expected_size, "reused": True,
+            }})
+        return url, True
+    uploaded_url = upload_public([(path, object_key, content_type)], settings, timeout, log=log)[0]
+    return uploaded_url, False
 
 
 def object_prefix(data: dict) -> str:

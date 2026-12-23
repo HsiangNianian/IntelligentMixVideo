@@ -115,8 +115,23 @@ async def video_duration(url: str, timeout: float, *, segmented: bool = False) -
 
 async def material_durations(
     materials: list[Material], duration: float, timeout: float, *, extend_last_image: bool = False,
+    shot_durations: list[float] | None = None,
 ) -> list[float]:
-    """按序准备素材时长，够长即停止；允许时仅延长末尾图片补足目标，其余时长保留供裁切。"""
+    """分镜逐镜核验并保留指定切点；普通素材按序铺满即停，允许时延长末图。"""
+    if shot_durations is not None:
+        # 口播按 0.1 秒输入，半个刻度内的实测尾差仅由末镜吸收，其他镜头不挪动。
+        delta_ms = round(duration * 1000) - sum(round(seconds * 1000) for seconds in shot_durations)
+        if abs(delta_ms) > 50:
+            raise CompositionError("storyboard_duration_mismatch", "分镜总时长与配音时长相差超过 50 毫秒", "assembling")
+        shots = shot_durations.copy()
+        shots[-1] = round(shots[-1] + delta_ms / 1000, 3)
+        for index, (item, seconds) in enumerate(zip(materials, shots, strict=True), 1):
+            if item.type == "video" and await video_duration(item.file_url, timeout) + 1e-8 < seconds:
+                raise CompositionError(
+                    "materials_duration_insufficient", f"第 {index} 镜视频不足指定时长 {seconds:g} 秒", "assembling",
+                )
+        return shots
+
     durations = []
     total = 0.0
     for material in materials:
