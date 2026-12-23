@@ -22,8 +22,9 @@ import {
   type LoadedCloudTrack,
 } from "@/features/client_overlay/cloudSpriteLoader";
 import { loadOverlayState, saveOverlayState } from "@/features/client_overlay/overlayState";
-import { buildSubtitleCues, parseAssetUrls, planShots } from "@/features/client_overlay/shotArrange";
+import { MAX_SHARED_PLANS, buildSubtitleCues, parseAssetUrls, planShots } from "@/features/client_overlay/shotArrange";
 import { randomPlan, samePlan } from "@/features/client_overlay/shotPlans";
+import { resolveBatchScope } from "@/features/client_overlay/useOverlayBatch";
 import { ClientOverlayWorkspace, mergeTaskStatus } from "@/features/client_overlay/ClientOverlayWorkspace";
 import { createComposition, uploadClientOverlay } from "@/features/video_composition/api";
 import { isClientOverlayEnabled } from "@/components/studio/Rail";
@@ -873,4 +874,108 @@ test("分镜排序模式批量提交复用同一 overlayUrl 并按方案提交�
   await act(async () => { poll(); });
   await waitFor(() => expect(screen.getAllByText(/succeeded \/ completed/)).toHaveLength(2));
   expect(gets).toBe(4);
+});
+
+// 场景：超大共用素材组在分配前即拦截，避免同步构造数百万方案导致 UI 线程 OOM；编辑素材链接列表时保留原锁定直链。
+test("超大共用素材组去重全组合提前报错，且增删链接保留锁定素材对应直链", async () => {
+  const hugePool = Array.from({ length: 200 }, (_, i) => `clip-${i}`);
+  expect(() =>
+    planShots(
+      [{ name: "大素材组", items: hugePool }],
+      [{ group: 0 }, { group: 0 }, { group: 0 }, { group: 0 }],
+      "all",
+    ),
+  ).toThrow(new RegExp(String(MAX_SHARED_PLANS)));
+
+  fetchMock.mockImplementation((async (url) => {
+    if (String(url).endsWith("/template")) return jsonListResponse([savedTemplate()]);
+    return Response.json({});
+  }) as typeof fetch);
+
+  render(<ClientOverlayWorkspace />);
+  fireEvent.click(screen.getByRole("button", { name: "开启分镜排序模式" }));
+  const group1Textarea = screen.getByLabelText("素材组 1 链接");
+  fireEvent.change(group1Textarea, {
+    target: {
+      value: [
+        "https://oss.example.com/a.mp4",
+        "https://oss.example.com/b.mp4",
+        "https://oss.example.com/c.mp4",
+      ].join("\n"),
+    },
+  });
+  // 第 1 镜锁定 b.mp4（当前下标 1）。
+  const lockSelect = screen.getByLabelText("第 1 镜锁定素材") as HTMLSelectElement;
+  fireEvent.change(lockSelect, { target: { value: "1" } });
+  expect(lockSelect.value).toBe("1");
+
+  // 删除首条 a.mp4 后，锁定必须重映射到新下标 0（仍指向 b.mp4，而不是漂移到 c.mp4）。
+  fireEvent.change(group1Textarea, {
+    target: { value: "https://oss.example.com/b.mp4\nhttps://oss.example.com/c.mp4" },
+  });
+  expect(lockSelect.value).toBe("0");
+
+  // 删除 b.mp4 后，锁定自动清空为不锁定（option value 为 "-1"）。
+  fireEvent.change(group1Textarea, {
+    target: { value: "https://oss.example.com/c.mp4" },
+  });
+  expect(lockSelect.value).toBe("-1");
+});
+
+// 场景：另一标签页新增批次 B 后，当前标签页轮询旧批次 A 不得覆盖或删除 B；桌面内置后端映射到固定 embedded 键。
+test("多标签页轮询按 requestId 合并保存不覆盖他页批次，且解析稳定作用域键", async () => {
+  const scope = await resolveBatchScope("http://api.test:8000/");
+  expect(scope).toEqual({ key: "imv.client_overlay.batch.v1:http://api.test:8000", tauri: false });
+
+  const storageKey = scope.key;
+  const jobA = {
+    label: "方案 #1",
+    payload: { styleId: "tpl-1", overlayUrl: "https://oss.example.com/ov.webm", materials: [{ fileUrl: "https://oss.example.com/a.mp4", type: "video" }] },
+    requestId: "11111111-1111-4111-8111-111111111111",
+    taskId: "task-a",
+    status: "queued",
+    stage: "queued",
+    videoUrl: null,
+    error: null,
+  };
+  const jobB = {
+    label: "方案 #2",
+    payload: { styleId: "tpl-1", overlayUrl: "https://oss.example.com/ov.webm", materials: [{ fileUrl: "https://oss.example.com/b.mp4", type: "video" }] },
+    requestId: "22222222-2222-4222-8222-222222222222",
+    taskId: "task-b",
+    status: "queued",
+    stage: "queued",
+    videoUrl: null,
+    error: null,
+  };
+  window.localStorage.setItem(storageKey, JSON.stringify([jobA]));
+
+  fetchMock.mockImplementation((async (url) => {
+    const href = String(url);
+    if (href.endsWith("/template")) return jsonListResponse([savedTemplate()]);
+    if (href.endsWith("/api/v1/video-compositions/task-a")) {
+      return Response.json({
+        taskId: "task-a",
+        status: "succeeded",
+        stage: "completed",
+        result: { videoUrl: "https://oss.example.com/out-a.mp4" },
+      });
+    }
+    return Response.json({});
+  }) as typeof fetch);
+
+  render(<ClientOverlayWorkspace />);
+  fireEvent.click(screen.getByRole("button", { name: "开启分镜排序模式" }));
+  await screen.findByText(/方案 #1/);
+
+  // 模拟另一标签页在 localStorage 中写入新批次 jobB。
+  window.localStorage.setItem(storageKey, JSON.stringify([jobA, jobB]));
+
+  // 当前标签页刷新 jobA 状态后，localStorage 中必须同时保留 jobA（succeeded）和 jobB。
+  fireEvent.click(screen.getByRole("button", { name: "刷新全部进度" }));
+  await waitFor(() => {
+    const stored = JSON.parse(window.localStorage.getItem(storageKey) ?? "[]") as { requestId: string; status: string }[];
+    expect(stored.find((row) => row.requestId === jobA.requestId)?.status).toBe("succeeded");
+    expect(stored.find((row) => row.requestId === jobB.requestId)?.status).toBe("queued");
+  });
 });

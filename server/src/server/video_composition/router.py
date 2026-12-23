@@ -3,7 +3,8 @@
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, File, Header, HTTPException, Query, Request, Response, UploadFile
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
+from starlette.datastructures import UploadFile as StarletteUploadFile
 
 from ..client_config import parse_config
 from .settings import ClientSettings
@@ -12,6 +13,46 @@ from .schema import AcceptedResponse, CompositionRequest, MatchCallback, Overlay
 from .segmented import SegmentedRequest
 
 router = APIRouter(prefix="/api/v1/video-compositions", tags=["video-composition"])
+
+# multipart 头部与边界字段的额外预算，用于在 Starlette 落盘解析前提前截断超大请求体。
+MAX_MULTIPART_OVERHEAD_BYTES = 2 * 1024 * 1024
+
+
+class _MultipartTooLarge(Exception):
+    """流式接收 multipart 请求体超过上限时中止解析。"""
+
+
+async def read_bounded_multipart(request: Request, *, max_file_bytes: int, limit_detail: str):
+    """在 multipart 解析落盘前同时校验 Content-Length 与流式接收总字节，阻止超大上传撑爆临时目录。"""
+    max_body_bytes = max_file_bytes + MAX_MULTIPART_OVERHEAD_BYTES
+    raw_length = request.headers.get("content-length")
+    if raw_length is not None:
+        try:
+            declared = int(raw_length)
+        except ValueError:
+            declared = -1
+        if declared > max_body_bytes:
+            raise HTTPException(413, limit_detail)
+
+    received = 0
+    raw_receive = request._receive
+
+    async def bounded_receive():
+        nonlocal received
+        message = await raw_receive()
+        if message.get("type") == "http.request":
+            received += len(message.get("body") or b"")
+            if received > max_body_bytes:
+                raise _MultipartTooLarge()
+        return message
+
+    request._receive = bounded_receive
+    try:
+        return await request.form()
+    except _MultipartTooLarge as exc:
+        raise HTTPException(413, limit_detail) from exc
+    finally:
+        request._receive = raw_receive
 
 
 def client_config(value: Annotated[str | None, Header(alias="X-IMS-Config")] = None) -> ClientSettings | None:
@@ -48,10 +89,40 @@ async def create_playground(payload: PlaygroundRequest, request: Request, respon
     return AcceptedResponse(data=record["task_id"])
 
 
-@router.post("/overlays", status_code=201, response_model=OverlayUploadResponse)
-async def upload_overlay(file: Annotated[UploadFile, File()]) -> OverlayUploadResponse:
-    """接收端侧渲染的透明 WebM，核验并无损重封装后上传 ZOS，供单次或批量合成复用 overlayUrl。"""
-    return OverlayUploadResponse.model_validate(await client_overlay.upload_overlay(file))
+@router.post(
+    "/overlays",
+    status_code=201,
+    response_model=OverlayUploadResponse,
+    openapi_extra={
+        "requestBody": {
+            "required": True,
+            "content": {
+                "multipart/form-data": {
+                    "schema": {
+                        "type": "object",
+                        "required": ["file"],
+                        "properties": {"file": {"type": "string", "format": "binary"}},
+                    }
+                }
+            },
+        }
+    },
+)
+async def upload_overlay(request: Request) -> OverlayUploadResponse:
+    """接收端侧渲染的透明 WebM，先在入站阶段限制请求体体积，再核验并无损重封装上传 ZOS 供复用。"""
+    max_bytes = client_overlay.MAX_OVERLAY_BYTES
+    form = await read_bounded_multipart(
+        request,
+        max_file_bytes=max_bytes,
+        limit_detail=f"透明叠加视频超过大小限制（最大 {max_bytes // (1024 * 1024)} MiB）",
+    )
+    try:
+        file = form.get("file")
+        if not isinstance(file, StarletteUploadFile):
+            raise HTTPException(422, "缺少上传文件字段 file")
+        return OverlayUploadResponse.model_validate(await client_overlay.upload_overlay(file))
+    finally:
+        await form.close()
 
 
 @router.post("/{task_id}/segment-match-callback")

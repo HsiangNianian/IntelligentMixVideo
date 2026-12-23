@@ -11,6 +11,7 @@ import {
   planShots,
   type ShotAsset,
   type ShotGroup,
+  type ShotMatch,
   type StoryboardShot,
 } from "./shotArrange";
 import { randomPlan, samePlan } from "./shotPlans";
@@ -58,18 +59,18 @@ export function StoryboardPanel({
     [rawGroups],
   );
 
+  // 仅依赖分组和镜头绑定，编辑口播文案或秒数时不重算排序方案。
+  const matchSignature = JSON.stringify(shots.map((s) => s.match));
+  const matches = useMemo<ShotMatch[]>(() => JSON.parse(matchSignature), [matchSignature]);
+
   const planState = useMemo(() => {
     try {
-      const planner = planShots(
-        groups,
-        shots.map((s) => s.match),
-        mode,
-      );
+      const planner = planShots(groups, matches, mode);
       return { planner, error: "" };
     } catch (error) {
       return { planner: null, error: error instanceof Error ? error.message : String(error) };
     }
-  }, [groups, shots, mode]);
+  }, [groups, matches, mode]);
 
   const planner = planState.planner;
   const effectiveStart = planner && pageStart < planner.total ? pageStart : 0n;
@@ -281,9 +282,24 @@ export function StoryboardPanel({
               value={raw.urlsText}
               disabled={disabled}
               onChange={(e) => {
+                const nextText = e.target.value;
+                const oldItems = groups[gIdx]?.items ?? [];
+                const newItems = parseAssetUrls(nextText);
                 const next = rawGroups.slice();
-                next[gIdx] = { ...raw, urlsText: e.target.value };
+                next[gIdx] = { ...raw, urlsText: nextText };
                 onChangeRawGroups(next);
+                // 列表增删时按原锁定直链重新映射下标，避免锁定素材静默漂移到下一条。
+                let changedShots = false;
+                const nextShots = shots.map((shot) => {
+                  if (shot.match.group !== gIdx || shot.match.fixed === undefined) return shot;
+                  const pinnedUrl = oldItems[shot.match.fixed]?.url;
+                  const remapped = pinnedUrl ? newItems.findIndex((item) => item.url === pinnedUrl) : -1;
+                  const nextFixed = remapped >= 0 ? remapped : undefined;
+                  if (nextFixed === shot.match.fixed) return shot;
+                  changedShots = true;
+                  return { ...shot, match: { group: gIdx, fixed: nextFixed } };
+                });
+                if (changedShots) onChangeShots(nextShots);
                 if (selectedPlans.length > 0) onChangeSelectedPlans([]);
               }}
             />

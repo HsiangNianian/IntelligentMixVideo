@@ -542,15 +542,80 @@ def test_upload_overlay_endpoint_valid_opaque_oversize_and_unavailable(tmp_path,
     empty = client.post("/api/v1/video-compositions/overlays", files={"file": ("empty.webm", b"", "video/webm")})
     assert empty.status_code == 422
 
-    # 3. 超过大小限制 -> 413。
-    monkeypatch.setattr(client_overlay, "MAX_OVERLAY_BYTES", 10)
-    huge = client.post("/api/v1/video-compositions/overlays", files={"file": ("huge.webm", b"x" * 20, "video/webm")})
+    # 3. 超过大小限制 -> 413（校验 Content-Length 与无 Content-Length 流式传输均在落盘解析前提前拒绝）。
+    from server.video_composition import router as router_mod
+
+    monkeypatch.setattr(client_overlay, "MAX_OVERLAY_BYTES", 64)
+    monkeypatch.setattr(router_mod, "MAX_MULTIPART_OVERHEAD_BYTES", 64)
+    huge = client.post("/api/v1/video-compositions/overlays", files={"file": ("huge.webm", b"x" * 200, "video/webm")})
     assert huge.status_code == 413
+
+    called_handler = False
+    orig_upload = client_overlay.upload_overlay
+
+    async def spy_upload(file):
+        nonlocal called_handler
+        called_handler = True
+        return await orig_upload(file)
+
+    monkeypatch.setattr(client_overlay, "upload_overlay", spy_upload)
+
+    def streamed_multipart():
+        yield b"--bound\r\nContent-Disposition: form-data; name=\"file\"; filename=\"stream.webm\"\r\nContent-Type: video/webm\r\n\r\n"
+        yield b"x" * 200
+        yield b"\r\n--bound--\r\n"
+
+    streamed = client.post(
+        "/api/v1/video-compositions/overlays",
+        content=streamed_multipart(),
+        headers={"Content-Type": "multipart/form-data; boundary=bound"},
+    )
+    assert streamed.status_code == 413
+    assert called_handler is False
+    monkeypatch.setattr(client_overlay, "upload_overlay", orig_upload)
+    monkeypatch.setattr(client_overlay, "MAX_OVERLAY_BYTES", 512 * 1024 * 1024)
+    monkeypatch.setattr(router_mod, "MAX_MULTIPART_OVERHEAD_BYTES", 2 * 1024 * 1024)
 
     # 4. 缺少 libvpx/ZOS 环境 -> 503。
     monkeypatch.setattr(client_overlay, "require_libvpx_decoders", lambda: (_ for _ in ()).throw(RuntimeError("missing libvpx")))
     unavail = client.post("/api/v1/video-compositions/overlays", files={"file": ("a.webm", b"x", "video/webm")})
     assert unavail.status_code == 503
+
+
+def test_timed_overlay_jobs_use_ovlt_status_prefix_isolated_from_legacy_ovl_workers(composition_case):
+    """带 processRules.shotDurations 的叠加任务使用 ovlt_ 状态前缀与仅认领 ovl_ 的旧工作进程隔离，同时保持对外公共状态。"""
+    from sqlalchemy import select
+    from server.database import get_engine
+    from server.video_composition import store
+
+    store.initialize_schema()
+    plain = store.create(
+        {"overlayUrl": "https://cdn.example.com/a.webm", "styleId": "00000000-0000-0000-0000-000000000001"},
+        {"width": 1080, "height": 1920},
+    )
+    timed = store.create(
+        {
+            "overlayUrl": "https://cdn.example.com/b.webm",
+            "styleId": "00000000-0000-0000-0000-000000000001",
+            "processRules": {"shotDurations": [1.5, 2.0]},
+        },
+        {"width": 1080, "height": 1920},
+    )
+    assert plain["status"] == "queued"
+    assert timed["status"] == "queued"
+
+    with get_engine().connect() as conn:
+        plain_raw = conn.execute(select(store.tasks.c.status).where(store.tasks.c.task_id == plain["task_id"])).scalar_one()
+        timed_raw = conn.execute(select(store.tasks.c.status).where(store.tasks.c.task_id == timed["task_id"])).scalar_one()
+    assert plain_raw == "ovl_queued"
+    assert timed_raw == "ovlt_queued"
+
+    advanced = store.advance(timed, "assembling", status="processing")
+    assert advanced is not None and advanced["status"] == "processing"
+    with get_engine().connect() as conn:
+        timed_proc = conn.execute(select(store.tasks.c.status).where(store.tasks.c.task_id == timed["task_id"])).scalar_one()
+    assert timed_proc == "ovlt_processing"
+    assert store.get(timed["task_id"])["status"] == "processing"
 
 
 def test_zos_upload_public_if_absent_head_object_dedup_and_repair(tmp_path, monkeypatch):

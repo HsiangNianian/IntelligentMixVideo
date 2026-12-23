@@ -37,6 +37,7 @@ export interface ShotPlanResult<T> {
 }
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp)(?:[?#].*)?$/i;
+export const MAX_SHARED_PLANS = 2000;
 
 /** 从多行公网直链文本解析镜头候选素材；按扩展名自动推断图片或视频类型。 */
 export function parseAssetUrls(raw: string): ShotAsset[] {
@@ -208,6 +209,11 @@ function uniqueTriples<T>(choices: T[][]): ShotPlanResult<T> {
   let build: (i: number) => T[];
   let count = limit;
   if (new Set(free).size !== free.length) {
+    if (limit > MAX_SHARED_PLANS) {
+      throw new Error(
+        `共用素材组去重全组合规模过大（${limit.toLocaleString()} 套，上限 ${MAX_SHARED_PLANS} 套），请拆分为独立分组、锁定镜头或切换「均衡轮换」模式。`,
+      );
+    }
     const plans = sharedPlans(choices, limit);
     count = plans.length;
     build = (i) => plans[i];
