@@ -3,6 +3,18 @@
 本项目的版本变更由发布工作流根据 Conventional Commits 自动生成。
 推送正式版本 tag 后，成功发布的版本记录会自动写入此文件。
 
+## [v0.9.29] - 2026-12-25
+### New Features
+- [`a44bdd7`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/a44bdd7a13fe2060a1b95be4ba031cda378d080b) - **templates**: schedule circular masks and style avatar overlays *(PR [#376](https://github.com/HsiangNianian/IntelligentMixVideo/pull/376) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+
+### Documentation Changes
+- [`343d1e1`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/343d1e1aa4a0c6a258de923f3983a6182a93ab47) - update CHANGELOG.md for v0.9.28 [skip ci] *(commit by [@github-actions[bot]](https://github.com/apps/github-actions))*
+
+### Chores
+- [`e8f71d6`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/e8f71d61c5c66f2cb1e00b3d06587f00ba92eb9e) - **release**: sync main into dev before v0.9.29 *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`3c0b130`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/3c0b130ca842f229bc925aa547cc4b61deda34de) - **release**: prepare v0.9.29 *(commit by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+- [`4537ad0`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/4537ad0963d94aa32c6da28920901077dbce61a7) - **release**: promote dev to main for v0.9.29 *(PR [#377](https://github.com/HsiangNianian/IntelligentMixVideo/pull/377) by [@YUZHEthefool](https://github.com/YUZHEthefool))*
+
 ## [v0.9.28] - 2026-12-23
 ### BREAKING CHANGES
 - due to [`6135e05`](https://github.com/HsiangNianian/IntelligentMixVideo/commit/6135e05489a763ab1a79ecba994b31d800949579) - skip asset matching for empty materials *(PR [#370](https://github.com/HsiangNianian/IntelligentMixVideo/pull/370) by [@YUZHEthefool](https://github.com/YUZHEthefool))*:
@@ -2217,3 +2229,5 @@ feat(client): 在模板工作区页头添加时钟 *(commit by [@HsiangNianian](
 [v0.9.27]: https://github.com/HsiangNianian/IntelligentMixVideo/compare/v0.9.26...v0.9.27
 
 [v0.9.28]: https://github.com/HsiangNianian/IntelligentMixVideo/compare/v0.9.27...v0.9.28
+
+[v0.9.29]: https://github.com/HsiangNianian/IntelligentMixVideo/compare/v0.9.28...v0.9.29
