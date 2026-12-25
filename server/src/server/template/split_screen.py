@@ -36,6 +36,16 @@ class ScreenWindow(ScreenPoint):
         return self
 
 
+class CircleAvatar(BaseModel):
+    """成片时间与圆形内描边。省略时长持续到片尾，位置和大小复用数字人窗口。"""
+
+    model_config = ConfigDict(extra="forbid", alias_generator=to_camel, populate_by_name=True)
+    start: float = Field(default=0, ge=0, allow_inf_nan=False)
+    duration: float | None = Field(default=None, ge=0.1, allow_inf_nan=False, exclude_if=lambda value: value is None)
+    border_width: float = Field(default=0, ge=0, allow_inf_nan=False)
+    border_color: str = Field(default="#FFFFFF", pattern=r"^#[0-9a-fA-F]{6}$")
+
+
 class SplitScreen(BaseModel):
     """独立的同屏布局；关闭保留参数，缺省旧模板不启用。"""
 
@@ -45,8 +55,16 @@ class SplitScreen(BaseModel):
     background_color: str = Field(default="#000000", pattern=r"^#[0-9a-fA-F]{6}$")
     material: ScreenWindow = Field(default_factory=lambda: ScreenWindow(x=8, y=12, width=84, height=48))
     avatar: ScreenWindow = Field(default_factory=lambda: ScreenWindow(x=35, y=68, width=30, height=21, radius=30, border_width=6))
+    circle_avatar: CircleAvatar | None = Field(default=None, exclude_if=lambda value: value is None)
     subtitle: ScreenPoint = Field(default_factory=ScreenPoint)
     subtitle_en: ScreenPoint = Field(default_factory=lambda: ScreenPoint(y=65.5))
+
+    @model_validator(mode="after")
+    def within_circle(self) -> "SplitScreen":
+        """仅启用圆形布局时按实际直径限制描边，不影响切回分区后独立调整窗口。"""
+        if self.layout == "circle" and self.circle_avatar and self.circle_avatar.border_width > min(self.avatar.width * 10.8, self.avatar.height * 19.2) / 2:
+            raise ValueError("头像描边不能超过圆形半径")
+        return self
 
 
 def screen_rect(window: ScreenWindow, source: list[float], width: int, height: int) -> dict:

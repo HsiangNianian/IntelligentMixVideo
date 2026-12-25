@@ -12,7 +12,7 @@ from ..remotion_templates.categories import bilingual as is_bilingual
 from ..template.schema import CATEGORY_PARAMETERS, EffectTemplateEditor, EffectTrack, Template, active_tracks
 from ..template.timing import ClipContext, TimelineContext, resolve_template, resolve_track
 from ..template.transitions import select_transitions
-from .playback import material_intervals
+from .playback import mask_bounds, material_intervals, visible_split_intervals
 from .schema import CompositionRequest, MatchedSegment, PositiveSeconds, Segment
 from .split_screen import window_clip, border_clip
 
@@ -105,7 +105,7 @@ def build_timeline(
     matched = TypeAdapter(list[MatchedSegment]).validate_python(matches) if standard else []
     layout = template.split_screen if standard and template.split_screen and template.split_screen.enabled else None
     opening = avatar_opening if standard and template.avatar_effects and template.avatar_effects.opening_enabled else None
-    opening_end = opening["duration"] if opening else 0
+    opening_start, opening_end = mask_bounds(opening)
     circle = avatar_opening if layout and layout.layout == "circle" else None
     circle_missing = bool(layout and layout.layout == "circle" and not circle)
     cutout = bool(layout and layout.layout != "circle" and template.avatar_effects and template.avatar_effects.remove_background)
@@ -157,6 +157,7 @@ def build_timeline(
     # 纯素材按源时长顺序铺满；标准模式按素材播放区间切开画面（可覆盖后续未命中片段），其余使用数字人。
     clips, cursor = [], 0
     intervals = material_intervals([item.model_dump() for item in matched], duration) if standard else {}
+    split_spans = visible_split_intervals(intervals.values(), opening, layout=layout, duration=duration, fps=fps) if layout and not circle_missing else []
     if standard:
         for match in matched:
             if (span := intervals.get(match.segment_id)) is None:
@@ -165,7 +166,7 @@ def build_timeline(
             if cursor < start:
                 clips.append(video(request.video_url, "video", cursor, start, cursor))
             material = video(match.matched_candidate_url, match.matched_candidate_type, start, end, 0)
-            if layout and not circle_missing:
+            if layout and (layout.layout != "circle" or split_spans):
                 if split_assets is None:
                     raise ValueError("同屏布局图片尚未准备")
                 if layout.layout == "split":
@@ -173,20 +174,6 @@ def build_timeline(
                     material_clips.append(material)
                     if border := split_assets["material_borders"].get(match.matched_candidate_url):
                         material_borders.append(border_clip(material, border))
-                # 数字人窗口跟随素材播放区间，覆盖期间同屏显示。
-                avatar_start = max(start, opening_end)
-                if avatar_start < end and avatar_clips and avatar_clips[-1]["TimelineOut"] == avatar_start:
-                    avatar_clips[-1].update(TimelineOut=end, Out=end)
-                    if avatar_borders:
-                        avatar_borders[-1].update(TimelineOut=end, Duration=end - avatar_borders[-1]["TimelineIn"])
-                elif avatar_start < end:
-                    avatar = window_clip(video(request.video_url, "video", avatar_start, end, avatar_start),
-                                         layout.avatar if layout.layout == "split" else layout.avatar.model_copy(update={"radius": 0, "fit": "Contain"}),
-                                         split_assets["media"][request.video_url], width, height, remove_background=cutout,
-                                         circle=circle, feather=template.avatar_effects.feather if template.avatar_effects else 0.02)
-                    avatar_clips.append(avatar)
-                    if layout.layout == "split" and not cutout and (border := split_assets.get("avatar_border")):
-                        avatar_borders.append(border_clip(avatar, border))
                 # 分区用底色占位，叠加布局直接保留完整素材及模糊填充；业务时间不变。
                 if layout.layout == "split":
                     material = {"Type": "Image", "MediaURL": split_assets["background"], "Duration": end - start,
@@ -195,6 +182,16 @@ def build_timeline(
             cursor = end
         if cursor < duration:
             clips.append(video(request.video_url, "video", cursor, duration, cursor))
+        # 只在蒙版前后可见的同屏区间绘制人像、抠像和边框，保持数字人绝对源时间。
+        for start, end in split_spans:
+            avatar = window_clip(video(request.video_url, "video", start, end, start),
+                                 layout.avatar if layout.layout == "split" else layout.avatar.model_copy(update={"radius": 0, "fit": "Contain"}),
+                                 split_assets["media"][request.video_url], width, height, remove_background=cutout,
+                                 circle=circle, feather=template.avatar_effects.feather if template.avatar_effects else 0.02)
+            avatar_clips.append(avatar)
+            bordered = layout.layout == "split" and not cutout or (circle and layout.circle_avatar and layout.circle_avatar.border_width)
+            if bordered and (border := split_assets.get("avatar_border")):
+                avatar_borders.append(border_clip(avatar, border))
     else:
         durations = TypeAdapter(list[PositiveSeconds]).validate_python(material_durations)
         if len(durations) > len(request.materials):
@@ -280,19 +277,19 @@ def build_timeline(
     timeline = {"VideoTracks": [{"VideoTrackClips": clips}], "AudioTracks": audio_tracks,
                 "SubtitleTracks": subtitle_tracks}
     overlay_tracks = [{"VideoTrackClips": items} for items in (material_clips, material_borders, avatar_clips, avatar_borders) if items]
-    if opening:
+    if opening and opening_end > opening_start:
         # 覆盖原业务轨，不拆素材、不改变转场数量；原素材在遮挡期间仍按原进度播放。
         w, h = min(width, height * opening["aspect"]), min(height, width / opening["aspect"])
         diameter = opening["radius"] * 2
         overlay_tracks.extend([
-            {"VideoTrackClips": [{"Type": "Image", "MediaURL": opening["background"], "Duration": opening_end,
-                "TimelineIn": 0, "TimelineOut": opening_end, "Width": width, "Height": height, "AdaptMode": "Fill"}]},
-            {"VideoTrackClips": [{**video(request.video_url, "video", 0, opening_end, 0),
+            {"VideoTrackClips": [{"Type": "Image", "MediaURL": opening["background"], "Duration": opening["duration"],
+                "TimelineIn": opening_start, "TimelineOut": opening_end, "Width": width, "Height": height, "AdaptMode": "Fill"}]},
+            {"VideoTrackClips": [{**video(request.video_url, "video", opening_start, opening_end, opening_start),
                 "X": round((width - w) / 2), "Y": round((height - h) / 2), "Width": round(w), "Height": round(h), "AdaptMode": "Cover",
                 "Effects": [{"Type": "Volume", "Gain": 0}, {"Type": "VFX", "SubType": "mask_circle", "ExtParams":
                     f'x={opening["x"]:.8f},y={opening["y"]:.8f},width={diameter:.8f},height={diameter * opening["aspect"]:.8f},antialias={template.avatar_effects.feather:.6f}'}]}]},
         ])
-    # 仅修正同屏和开场创建的轨道；IMS 出点包含该时刻，减去接口最小精度表达 [start,end)。
+    # 仅修正同屏和圆形蒙版创建的轨道；IMS 出点包含该时刻，减去接口最小精度表达 [start,end)。
     # 只改显示终点，源 In/Out、业务边界与总时长不变，避免切换帧出现大小两个人像。
     for row in overlay_tracks:
         for clip in row["VideoTrackClips"]:
@@ -302,7 +299,7 @@ def build_timeline(
     if template.frame_mask and any(bar.enabled and floor(height * bar.height / 100 + 0.5) > 0 for bar in (template.frame_mask.top, template.frame_mask.bottom)):
         if not frame_mask_url:
             raise ValueError("上下蒙版图片尚未准备完成")
-        # 蒙版覆盖同屏、数字人开场等视频层；全局效果、Remotion 与文字仍在其上。
+        # 上下蒙版覆盖同屏、圆形蒙版等视频层；全局效果、Remotion 与文字仍在其上。
         timeline["VideoTracks"].append({"VideoTrackClips": [{
             "Type": "Image", "MediaURL": frame_mask_url, "TimelineIn": 0, "TimelineOut": duration,
             "Duration": duration, "X": 0, "Y": 0, "Width": width, "Height": height, "AdaptMode": "Fill",
@@ -396,19 +393,15 @@ def build_timeline(
                     clip = text(track.target, content, segment.start, end, segment.editor, track_parameters)
                     if track.language == "en":
                         clip.update(AdaptMode="AutoScale", TextWidth=0.9)
-                    # 同屏字幕在布局切换处切开：素材播放区间可在字幕中途开始或结束，开场结束同理。
+                    # 同屏字幕只在实际布局切换处切开，圆形蒙版内恢复普通坐标。
                     split = layout and not circle_missing and track.target == "subtitle"
-                    def in_material(t: float) -> bool:
-                        return any(a <= t < b for a, b in intervals.values())
                     def shown(t: float) -> bool:
-                        return t >= opening_end and in_material(t)
+                        """半开区间内用同屏字幕位置。"""
+                        return any(a <= t < b for a, b in split_spans)
                     cuts = [segment.start, end]
                     if split:
-                        points = sorted({opening_end, *(t for span in intervals.values() for t in span)})
                         # 离字幕两端不足 0.1ms 的切点只是浮点误差，切出的碎片在 [start,end) 收尾后会失去时长。
-                        cuts = [segment.start, *(t for t in points if segment.start + 0.0001 < t < end - 0.0001), end]
-                        # 只保留布局真正变化的切点，相邻素材之间不切，避免丢掉入出场动画。
-                        cuts = [t for i, t in enumerate(cuts) if i in (0, len(cuts) - 1) or shown(t) != shown(cuts[i - 1])]
+                        cuts = [segment.start, *(t for span in split_spans for t in span if segment.start + 0.0001 < t < end - 0.0001), end]
                     # 与素材区间相交的字幕按 [start,end) 收尾，避免切换帧同时出现两个位置。
                     touches = split and any(a < end and b > segment.start for a, b in intervals.values())
                     for left, right in zip(cuts, cuts[1:]):

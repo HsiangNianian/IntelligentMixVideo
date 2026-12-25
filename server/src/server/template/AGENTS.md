@@ -23,6 +23,8 @@
 - 成功响应默认经 `MessageToDict` 转成 JSON；只有请求带单一 `Accept: application/x-protobuf` 才返回二进制，成功响应都带 `Vary: Accept`；删除返回 204 空响应。客户端按 `Content-Type` 解析，JSON 用 `ignoreUnknownFields: true` 容忍新增字段。
 - 列表逐条校验：无效记录带 `validation_error`，其详情返回 409，不影响同库的有效模板。列表消息与转场字段要求客户端、服务端一起升级。
 - `split_screen`、`avatar_effects`、`frame_mask`、`avatar_preview` 等后加的配置缺省为关闭；旧客户端省略这些字段重存时保留已有配置。
+- 圆形蒙版的 `avatar_effects.opening_start`（JSON `openingStart`）为非负有限秒数，旧模板默认 0。更新时省略起点保留原值，显式 0 移回片头。持续时间沿用 `opening_duration`，只在预览和合成时按片长裁剪。
+- 仅同屏 `layout=circle` 使用 `split_screen.circleAvatar`。按成片秒数保存 `start` 与可选 `duration`，省略时长持续到片尾。`borderWidth` 为 1080 × 1920 基准内描边宽度，0 关闭，`borderColor` 为 #RRGGBB。位置和尺寸复用 `avatar`，不读取分区窗口的边框。旧模板省略此消息时全时段无描边，旧客户端重存时保留整个消息。
 - 同屏 `subtitle` / `subtitleEn` 坐标按画布百分比保存：IMS 沿用横向中心、纵向顶部；Remotion 沿用普通字效的内容框中心，预览与合成都不能加半框高。框中心不等于实际文字边界；旧模板保留坐标数值，重新预览与合成采用此规则。
 - 省略配置必须保留旧客户端的已有蒙版，因此删除不能沿用省略语义。保存请求中空的 `frame_mask` 消息表示明确移除，路由转换为显式 `None`；只有省略字段才保留已有配置，缺少单栏的非空配置仍按非法输入拒绝。详情省略被移除的配置。
 - 模板级 `frame_mask` 保存上下蒙版：`top`/`bottom` 各有 `enabled`、`height`（画布高度百分比 0～50）与 `color`（`#RRGGBB`）。可选 `gradient` 含必填的 enabled、endColor（`#RRGGBB`）、direction（up/down）与 range（整数 1～100），color 作为起始色；缺省为纯色，旧客户端按栏省略渐变时保留已有值，显式 false 关闭但保留参数。它不是 `tracks` 里的对象，使用它需要客户端与服务端一起升级。

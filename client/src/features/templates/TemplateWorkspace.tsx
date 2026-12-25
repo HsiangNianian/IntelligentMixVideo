@@ -328,6 +328,10 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
 
   /** 资产和已添加对象共用选中状态，文字资产沿用最近选择的文字对象。 */
   function selectTarget(next: string) {
+    if (next === "circle-avatar") {
+      setInspectorPage("layout");
+      return;
+    }
     setInspectorPage("objects");
     setTarget(next);
     const clip = draft?.clips.find((item) => item.id === next);
@@ -672,7 +676,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                   setMediaChanged(true); setMedia(next); setMediaError("");
                   if (draft.avatar_preview) editTrack(() => ({ ...draft, avatar_preview: { ...avatarPreview, x: 50, y: 50 } }));
                 }} onBubbleTiming={(id, start, end) => editTrack(() => setBubbleInterval(draft, id, start, end, previewLength))}
-                videoInputKey={current?.template_id ?? draft.name} onCatalog={setCatalog} selectedId={effectiveTarget} selectionTargets={previewSelection?.targets} onSelect={(id) => { selectTarget(previewSelection?.targets.get(id) ?? id); }} sprites={spriteClips} onSpriteMove={(id, x, y) => editTrack(() => setClipTransform(draft, previewSelection?.targets.get(id) ?? id, { x, y }))}
+                videoInputKey={current?.template_id ?? draft.name} onCatalog={setCatalog} selectedId={inspectorPage === "layout" && circleAvatar ? "circle-avatar" : effectiveTarget} selectionTargets={previewSelection?.targets} onSelect={(id) => { selectTarget(previewSelection?.targets.get(id) ?? id); }} sprites={spriteClips} onSpriteMove={(id, x, y) => editTrack(() => setClipTransform(draft, previewSelection?.targets.get(id) ?? id, { x, y }))}
                 />
               </main>}
               inspector={<aside className="template-workspace-inspector relative h-full min-w-0 overflow-y-auto">

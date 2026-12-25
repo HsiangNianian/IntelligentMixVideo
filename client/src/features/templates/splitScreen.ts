@@ -10,12 +10,24 @@ export interface ScreenWindow extends ScreenPoint {
   borderWidth: number;
   borderColor: string;
 }
+/** 时间以成片秒数为准，省略持续时间表示显示到片尾。 */
+export interface CircleAvatar {
+  start: number;
+  duration?: number;
+  borderWidth: number;
+  borderColor: string;
+}
+
+/** 旧模板没有独立头像设置，沿用全部素材时段且不绘制描边。 */
+export const defaultCircleAvatar: CircleAvatar = { start: 0, borderWidth: 0, borderColor: "#FFFFFF" };
+
 export interface SplitScreen {
   enabled: boolean;
   layout: "split" | "overlay" | "circle";
   backgroundColor: string;
   material: ScreenWindow;
   avatar: ScreenWindow;
+  circleAvatar?: CircleAvatar;
   subtitle: ScreenPoint;
   subtitleEn: ScreenPoint;
 }
@@ -35,6 +47,14 @@ export function validateSplitScreen(value: SplitScreen): void {
   const color = (text: string) => /^#[0-9a-f]{6}$/i.test(text);
   if (typeof value.enabled !== "boolean" || !color(value.backgroundColor)) throw new Error("同屏开关或背景色无效");
   if (!["split", "overlay", "circle"].includes(value.layout)) throw new Error("同屏布局类型无效");
+  const circle = value.circleAvatar;
+  if (circle) {
+    if (!Number.isFinite(circle.start) || circle.start < 0 || (circle.duration !== undefined && (!Number.isFinite(circle.duration) || circle.duration < 0.1)))
+      throw new Error("头像开始时间须为非负秒数，持续时间至少为 0.1 秒或留空到片尾");
+    const limit = Math.min(value.avatar.width * 10.8, value.avatar.height * 19.2) / 2;
+    if (!Number.isFinite(circle.borderWidth) || circle.borderWidth < 0 || (value.layout === "circle" && circle.borderWidth > limit) || !color(circle.borderColor))
+      throw new Error("头像描边宽度须在零和圆形半径之间，颜色须为六位十六进制色值");
+  }
   for (const point of [value.subtitle, value.subtitleEn, value.material, value.avatar])
     if (![point.x, point.y].every((n) => Number.isFinite(n) && n >= 0 && n <= 100)) throw new Error("同屏坐标必须在 0～100% 之间");
   for (const window of [value.material, value.avatar]) {
@@ -48,13 +68,15 @@ export function validateSplitScreen(value: SplitScreen): void {
 
 /** SDK 和基础播放器共用摆放几何；圆形取景另由 avatarPreview 计算，成片由服务端定位头部。 */
 export function previewRect(layout: SplitScreen, role: "material" | "avatar", source: { width: number; height: number }) {
-  if (role === "material" && layout.layout !== "split") return { x: 0, y: 0, width: 1080, height: 1920, radius: 0, border: 0 };
+  const borderColor = layout[role].borderColor;
+  if (role === "material" && layout.layout !== "split") return { x: 0, y: 0, width: 1080, height: 1920, radius: 0, border: 0, borderColor };
   if (role === "avatar" && layout.layout === "circle") {
     const rect = screenRect({ ...layout.avatar, fit: "Contain" }, { width: 1, height: 1 });
-    return { ...rect, radius: rect.width / 2, border: 0 };
+    const circle = layout.circleAvatar ?? defaultCircleAvatar;
+    return { ...rect, radius: rect.width / 2, border: Math.min(rect.width / 2, circle.borderWidth), borderColor: circle.borderColor };
   }
   const rect = screenRect(layout.layout === "overlay" ? { ...layout[role], fit: "Contain" } : layout[role], source);
-  return layout.layout === "overlay" ? { ...rect, radius: 0, border: 0 } : rect;
+  return layout.layout === "overlay" ? { ...rect, radius: 0, border: 0, borderColor } : { ...rect, borderColor };
 }
 
 /** 完整显示按源比例居中缩进窗口；圆角和内边框围住实际可见画面，留白属于画布背景。 */

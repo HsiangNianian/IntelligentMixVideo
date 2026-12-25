@@ -20,7 +20,7 @@ import { previewFont } from "./fonts";
 import { FRAME_MASK_OBJECT_ID, frameMaskImage, frameMaskRects } from "./frameMask";
 import { previewRect, borderSvg, previewMaterial, previewMaskUrl, type ScreenPoint } from "./splitScreen";
 import { defaultAvatarEffects, validateAvatarEffects } from "./avatarEffects";
-import { previewHeadCircle, previewOpeningDuration, previewCircleMaskUrl } from "./avatarPreview";
+import { inSplitScreen, previewHeadCircle, previewCircleMaskUrl } from "./avatarPreview";
 
 /** 预览轨道保留源素材范围，缩略图采样使用源时间，游标使用预览时间。 */
 export interface PreviewClip extends TimelineAction {
@@ -61,11 +61,15 @@ export function buildPreviewRows(timeline: ReturnType<typeof buildTimeline>): (O
     label: "上下蒙版", effectName: frameMaskRects(timeline.frameMask, timeline.FECanvas.Height).length ? "上下蒙版" : "上下蒙版（未显示）",
     url: "", sourceIn: 0, sourceOut: 0,
   }] });
-  if (timeline.openingDuration > 0) rows.push({ id: "avatar-mask", actions: [{
+  if (timeline.avatarMask) rows.push({ id: "avatar-mask", actions: [{
     id: "avatar-mask", targetId: "avatar-mask", effectId: "avatar-mask",
-    start: 0, end: timeline.openingDuration, movable: false, flexible: false,
-    label: "圆形蒙版", effectName: "圆形开场", url: "", sourceIn: 0, sourceOut: 0,
+    ...timeline.avatarMask, movable: false, flexible: false,
+    label: "圆形蒙版", effectName: "圆形蒙版", url: "", sourceIn: 0, sourceOut: 0,
   }] });
+  if (timeline.circleSpans?.length) rows.push({ id: "circle-avatar", actions: timeline.circleSpans.map((span, index) => ({
+    id: `circle-avatar-${index}`, targetId: "circle-avatar", effectId: "circle-avatar", ...span,
+    movable: false, flexible: false, label: "圆形头像", url: "", sourceIn: 0, sourceOut: 0,
+  })) });
   return groupTransitionRows(rows);
 }
 
@@ -100,17 +104,17 @@ export interface SpriteClip {
   values?: Record<string, unknown>;
   /** 宿主变换，未设置的字段取默认值。 */
   transform?: ClipTransform;
-  /** 同屏字幕在圆形开场内沿用普通摆放；只用于预览，不写入模板。 */
-  opening?: { end: number; transform?: ClipTransform };
+  /** 同屏区间以外恢复字幕原位置，不重新播放字效。 */
+  split?: { spans: NonNullable<ResolvedTimeline["splitSpans"]>; normal?: ClipTransform };
   /** 资产画布与内容区域，用于在预览上拖动位置；movable 为 false 的分类只能调整强度。 */
   canvas?: { width: number; height: number; box: ContentBox; movable: boolean };
   /** 双语字效（双语字幕）：它同时显示中英两种语言，所作用对象的英文文字也不交给 IMS。 */
   bilingual?: boolean;
 }
 
-/** 同屏字幕在开场内沿用原位置，转换为气泡时取与播放器当前帧一致的摆放。 */
+/** 同屏时段外的字幕沿用原位置，转换为气泡时取与播放器当前帧一致的摆放。 */
 export function spriteTransformAt(clip: SpriteClip, time: number): ClipTransform {
-  return (clip.opening && time < clip.opening.end ? clip.opening.transform : clip.transform) ?? {};
+  return (clip.split && !inSplitScreen(clip.split.spans, time) ? clip.split.normal : clip.transform) ?? {};
 }
 
 /**
@@ -276,6 +280,19 @@ function buildTrackContent(config: Editor, catalog: EffectAsset[], target: Effec
   };
 }
 
+/** 短示例循环播放。数字人跟随成片时间，素材从对应镜头的原始起点计时，切换蒙版不重播。 */
+function videoSlices(start: number, end: number, duration: number, origin = 0) {
+  const slices = [];
+  for (let at = start; at < end - 1e-8;) {
+    let offset = (at - origin) % duration;
+    if (duration - offset < 1e-7) offset = 0;
+    const next = Math.min(end, at + (duration - offset));
+    slices.push({ In: offset, Out: offset + (next - at), TimelineIn: at, TimelineOut: next });
+    at = next;
+  }
+  return slices;
+}
+
 /** 母版、文字和全画面效果从同一份实例数据生成，SDK 自动转换后端 Timeline 格式。 */
 export function buildTimeline(draft: Draft, catalog: EffectAsset[], media: PreviewMedia, resolvedTimeline: ResolvedTimeline, order = [0, 1, 2], avatarSource = 0, previewCenter?: ScreenPoint, bilingual?: ReadonlySet<string>) {
   const previewRows: (Omit<TimelineRow, "actions"> & { actions: PreviewClip[] })[] = [];
@@ -287,7 +304,7 @@ export function buildTimeline(draft: Draft, catalog: EffectAsset[], media: Previ
   const sources = previewVideos(media);
   const avatarEffects = draft.avatar_effects ?? defaultAvatarEffects();
   validateAvatarEffects(avatarEffects);
-  const openingDuration = previewOpeningDuration(avatarEffects, resolvedTimeline.duration);
+  const { avatarMask, splitSpans = [] } = resolvedTimeline;
   const ranges = resolvedTimeline.clips.map((range, index) => ({ ...range, source: order[index], video: sources[order[index]] }));
   const timeline = {
     VideoTracks: [{ VideoTrackClips: ranges.map(({ source, video, start, end }) => ({
@@ -319,32 +336,32 @@ export function buildTimeline(draft: Draft, catalog: EffectAsset[], media: Previ
         if (circle) effects.push({ Type: "Crop", X: (circle.x - circle.radius) / video.width, Y: (circle.y - circle.radius) / video.height,
           Width: circle.radius * 2 / video.width, Height: circle.radius * 2 / video.height });
         if (matting) effects.push({ Type: "AI_RealMatting" });
-        // 短示例在预览内循环；正式合成的数字人始终使用口播绝对源时间。
-        let at = Math.max(range.start, openingDuration);
-        while (at < range.end - 1e-8) {
-          let offset = role === "avatar" ? at % video.duration : (at - range.start) % video.duration;
-          if (video.duration - offset < 1e-7) offset = 0;
-          const end = Math.min(range.end, at + video.duration - offset);
-          clips.push({ ...(circle ? { MaskVideoURL: previewCircleMaskUrl(video, circle, avatarEffects.feather) } : rect.radius ? { MaskVideoURL: previewMaskUrl(rect, video) } : {}), Type: "Video", MediaURL: video.url, In: offset, Out: offset + end - at, TimelineIn: at, TimelineOut: end, ...geometry, Effects: effects });
-          at = end;
+        // 圆形头像显隐时素材继续播放，描边与对应视频共用起止时间。
+        const spans = role === "material" && layout.layout === "circle" ? [range] : splitSpans;
+        for (const span of spans) {
+          const start = Math.max(range.start, span.start), end = Math.min(range.end, span.end);
+          if (end <= start) continue;
+          for (const slice of videoSlices(start, end, video.duration, role === "avatar" ? 0 : range.start)) {
+            clips.push({ ...(circle ? { MaskVideoURL: previewCircleMaskUrl(video, circle, avatarEffects.feather) } : rect.radius ? { MaskVideoURL: previewMaskUrl(rect, video) } : {}), Type: "Video", MediaURL: video.url, ...slice, ...geometry, Effects: effects });
+          }
+          if (rect.border) borders.push({ Type: "Image", MediaURL: borderSvg(rect, rect.borderColor), Duration: end - start, TimelineIn: start, TimelineOut: end, ...geometry, Effects: [] });
         }
-        if (rect.border) borders.push({ Type: "Image", MediaURL: borderSvg(rect, layout[role].borderColor), Duration: range.end - range.start, TimelineIn: range.start, TimelineOut: range.end, ...geometry, Effects: [] });
       }
-      splitTracks.push({ VideoTrackClips: clips });
+      if (clips.length) splitTracks.push({ VideoTrackClips: clips });
       if (borders.length) splitTracks.push({ VideoTrackClips: borders });
     }
   }
-  // 开场叠在业务视频和转场之上，结束后直接显露原进度；不改变总时长。
+  // 圆形蒙版只在指定时段覆盖业务视频和转场，不改变总时长。
   const openingTracks: { VideoTrackClips: PreviewVideo[] }[] = [];
-  if (openingDuration > 0) {
+  if (avatarMask) {
+    const { start, end } = avatarMask;
     const video = sources[avatarSource], circle = previewHeadCircle(video, avatarEffects.circleScale, previewCenter);
     const black = `data:image/svg+xml;charset=utf-8,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="1080" height="1920"><path fill="black" d="M0 0h1080v1920H0z"/></svg>')}`;
-    openingTracks.push({ VideoTrackClips: [{ Type: "Image", MediaURL: black, Duration: openingDuration, TimelineIn: 0, TimelineOut: openingDuration, Width: 1, Height: 1, AdaptMode: "Fill", Effects: [] }] });
+    openingTracks.push({ VideoTrackClips: [{ Type: "Image", MediaURL: black, Duration: end - start, TimelineIn: start, TimelineOut: end, Width: 1, Height: 1, AdaptMode: "Fill", Effects: [] }] });
     const clips: PreviewVideo[] = [];
-    for (let at = 0; at < openingDuration - 1e-8; at += video.duration) {
-      const length = Math.min(video.duration, openingDuration - at);
+    for (const slice of videoSlices(start, end, video.duration)) {
       clips.push({ Type: "Video", MediaURL: video.url, MaskVideoURL: previewCircleMaskUrl(video, circle, avatarEffects.feather),
-        In: 0, Out: length, TimelineIn: at, TimelineOut: at + length, Width: 0.9999, Height: 0.9999, AdaptMode: "Contain", Effects: [{ Type: "Volume", Gain: 0 }] });
+        ...slice, Width: 0.9999, Height: 0.9999, AdaptMode: "Contain", Effects: [{ Type: "Volume", Gain: 0 }] });
     }
     openingTracks.push({ VideoTrackClips: clips });
   }
@@ -365,15 +382,16 @@ export function buildTimeline(draft: Draft, catalog: EffectAsset[], media: Previ
       const text = resolved.text && point ? { ...resolved.text, X: Math.min(point.x / 100, 0.9999), Y: Math.min(point.y / 100, 0.9999) } : resolved.text;
       if (!text?.Content.trim()) throw new Error("文字轨道内容不能为空");
       if (!replaced.has(textKey(track.target, track.language))) {
-        const intervals = point && openingDuration > track.start ? [
-          { ...resolved.text!, TimelineIn: track.start, TimelineOut: Math.min(track.end, openingDuration) },
-          ...(track.end > openingDuration ? [{ ...text, TimelineIn: openingDuration, TimelineOut: track.end }] : []),
-        ] : [{ ...text, TimelineIn: track.start, TimelineOut: track.end }];
-        // 摆放位置切换不是新的字幕，内部边界不重播入出场动画。
-        if (intervals.length === 2) {
-          Reflect.deleteProperty(intervals[0], "AaiMotionOutEffect");
-          Reflect.deleteProperty(intervals[1], "AaiMotionInEffect");
-        }
+        const cuts = point ? splitSpans.flatMap(({ start, end }) => [start, end]).filter((t) => t > track.start && t < track.end) : [];
+        const intervals = [track.start, ...cuts].map((start, index) => {
+          const end = cuts[index] ?? track.end;
+          const split = point && inSplitScreen(splitSpans, start);
+          const clip = { ...(split ? text : resolved.text!), TimelineIn: start, TimelineOut: end };
+          // 只在整条字幕的首尾播放入出场，内部切换位置时保留循环样式。
+          if (start > track.start) Reflect.deleteProperty(clip, "AaiMotionInEffect");
+          if (end < track.end) Reflect.deleteProperty(clip, "AaiMotionOutEffect");
+          return clip;
+        });
         timeline.SubtitleTracks.push({ SubtitleTrackClips: intervals });
       }
     } else if (track.target === "transition") {
@@ -394,13 +412,14 @@ export function buildTimeline(draft: Draft, catalog: EffectAsset[], media: Previ
       label: trackLabel(track, draft.tracks), effectName, url: "", sourceIn: 0, sourceOut: 0,
     }] });
   }
-  return { ...timeline, VideoTracks: layout ? splitTracks : timeline.VideoTracks as { VideoTrackClips: PreviewVideo[] }[], openingTracks, previewVideoTracks, EffectTracks, previewRows, notices, transitions, openingDuration, frameMask: draft.frame_mask, duration: resolvedTimeline.duration };
+  return { ...timeline, VideoTracks: layout ? splitTracks : timeline.VideoTracks as { VideoTrackClips: PreviewVideo[] }[], openingTracks, previewVideoTracks, EffectTracks, previewRows, notices, transitions, avatarMask,
+    circleSpans: layout?.layout === "circle" ? splitSpans : undefined, frameMask: draft.frame_mask, duration: resolvedTimeline.duration };
 }
 
 /** SDK 将专用轨道追加到视频之后；统一传入从下到上的图层，保证文字位于滤镜和 VFX 上方。 */
 export function playerTimeline(timeline: ReturnType<typeof buildTimeline>, transitionFrames: ReadonlyMap<string, string> = new Map(), maskImages?: ReadonlyMap<string, HTMLImageElement>) {
   const mask = frameMaskImage(timeline.frameMask, timeline.FECanvas.Width, timeline.FECanvas.Height, maskImages);
-  const videos = timeline.VideoTracks[0].VideoTrackClips;
+  const videos = timeline.VideoTracks[0]?.VideoTrackClips ?? [];
   const transitionTracks = timeline.transitions.map(({ boundary, start, end, effect }) => ({
     VideoTrackClips: [videos[boundary - 1], videos[boundary]].map((video, index) => {
       const key = transitionFrameKey(boundary, index);
@@ -427,7 +446,7 @@ export function playerTimeline(timeline: ReturnType<typeof buildTimeline>, trans
       ...[...timeline.EffectTracks].reverse().map((row) => ({ Type: "Effect", VideoTrackClips: row.EffectTrackItems })),
       ...[...timeline.SubtitleTracks].reverse().map((row) => ({ Type: "Subtitle", VideoTrackClips: row.SubtitleTrackClips.map((clip) => {
         // SDK 5.2.2 的自适应排版会忽略居中对齐文字的 X；仅对 X 非 50% 的文字补 ASS 定位，保留自动换行和样式。
-        // 必须在开场/同屏坐标确定之后适配，且不将预览专用标记写回业务时间线或保存内容。
+        // 必须在蒙版和同屏坐标确定之后适配，且不将预览专用标记写回业务时间线或保存内容。
         return clip.AdaptMode && clip.X !== 0.5 ? {
           ...clip, Content: `{\\pos(${Math.round(clip.X * timeline.FECanvas.Width)},${Math.round(clip.Y * timeline.FECanvas.Height)})}${clip.Content}`,
         } : clip;

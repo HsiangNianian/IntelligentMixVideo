@@ -264,8 +264,16 @@ def save_template(data: TemplateSave, cover_source: str | None = None) -> Templa
                 for field in ("frame_mask", "split_screen", "avatar_effects", "avatar_preview"):
                     if field not in data.model_fields_set and field in previous_config:
                         configuration[field] = previous_config[field]
-                if data.split_screen is not None and "layout" not in data.split_screen.model_fields_set:
-                    configuration["split_screen"]["layout"] = previous_config.get("split_screen", {}).get("layout", "split")
+                if data.split_screen is not None:
+                    previous = previous_config.get("split_screen", {})
+                    if "layout" not in data.split_screen.model_fields_set:
+                        configuration["split_screen"]["layout"] = previous.get("layout", "split")
+                    # 旧版仍会提交窗口位置，但不认识圆形头像时段及描边。
+                    if "circle_avatar" not in data.split_screen.model_fields_set and "circleAvatar" in previous:
+                        configuration["split_screen"]["circleAvatar"] = previous["circleAvatar"]
+                # 旧客户端会重发留量和时长，但不知道圆形蒙版的起点。显式传 0 才移回片头。
+                if data.avatar_effects is not None and "opening_start" not in data.avatar_effects.model_fields_set:
+                    configuration["avatar_effects"]["openingStart"] = previous_config.get("avatar_effects", {}).get("openingStart", 0)
                 # 纯色版客户端仍会发送上下栏，但不认识 gradient；仅显式开关覆盖已有渐变。
                 if data.frame_mask is not None:
                     for edge in ("top", "bottom"):

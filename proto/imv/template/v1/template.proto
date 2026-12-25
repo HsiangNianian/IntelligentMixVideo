@@ -226,6 +226,14 @@ message ScreenWindow {
   optional string border_color = 8;
 }
 
+// 圆形头像按成片秒数限制显示范围，省略时长表示持续到片尾。描边独立于分区窗口。
+message CircleAvatar {
+  optional double start = 1;
+  optional double duration = 2;
+  optional double border_width = 3;
+  optional string border_color = 4;
+}
+
 // 模板同屏设置；数字人源由合成请求提供，不保存本机预览视频角色。
 message SplitScreen {
   optional bool enabled = 1;
@@ -236,15 +244,19 @@ message SplitScreen {
   ScreenPoint subtitle_en = 6;
   // split 分区同屏、overlay 全屏素材叠人物、circle 全屏素材叠圆形头像；省略沿用 split。
   optional string layout = 7;
+  // 旧模板省略时随全部命中素材显示，不加描边。
+  CircleAvatar circle_avatar = 8;
 }
 
-// 数字人开场与抠像；具体头部坐标由每次合成自动检测。
+// 数字人圆形蒙版与抠像；具体头部坐标由每次合成自动检测。
 message AvatarEffects {
   optional bool opening_enabled = 1;
   optional double opening_duration = 2;
   optional double circle_scale = 3;
   optional double feather = 4;
   optional bool remove_background = 5;
+  // 圆形蒙版从成片的第几秒开始，旧模板默认从 0 秒开始。
+  optional double opening_start = 6;
 }
 
 // 不透明双色渐变；范围表示沿方向完成颜色过渡所占的栏高百分比。
@@ -302,7 +314,7 @@ message SaveTemplateRequest {
   optional bool transition_enabled = 8;
   // 未携带时保留已存同屏配置，显式 enabled=false 表示关闭。
   SplitScreen split_screen = 9;
-  // 未携带时保留原配置；关闭开场或抠像须显式传入 false。
+  // 未携带时保留原配置；关闭圆形蒙版或抠像须显式传入 false。
   AvatarEffects avatar_effects = 10;
   // 缺省不添加蒙版；更新时省略保留原配置，空消息移除，关闭两栏仅停用。
   FrameMask frame_mask = 11;

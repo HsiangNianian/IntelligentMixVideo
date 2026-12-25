@@ -98,6 +98,11 @@ export function EffectAssets({ editor = defaultEditor, catalog, textTarget, onTe
 export function AppliedEffects({ draft, catalog, sprites, resolved, selected, onSelect }: {
   draft: Draft; catalog: EffectAsset[]; sprites?: SpriteAsset[] | null; resolved?: import("./tracks").ResolvedTimeline; selected: string | null; onSelect: (target: string) => void;
 }) {
+  /** 时间轴和对象摘要都显示本次预览真正可见的区间。 */
+  function interval(timing?: { start: number; end: number }, precision = 1) {
+    if (!resolved) return "等待预览时间";
+    return timing && timing.end > timing.start ? `${Number(timing.start.toFixed(precision))}～${Number(timing.end.toFixed(precision))} 秒` : "当前视频未应用";
+  }
   const objects: { id: string; target: keyof typeof objectIcons; label: string; detail: string }[] = [...draft.tracks]
     .sort((a, b) => trackLayers[a.target] - trackLayers[b.target] || (a.target === "transition" && b.target === "transition" ? a.transition_boundary! - b.transition_boundary! : 0))
     .map((track) => {
@@ -107,12 +112,11 @@ export function AppliedEffects({ draft, catalog, sprites, resolved, selected, on
       const asset = clip && sprites?.find((asset) => asset.id === clip.sprite_id);
       const style = clip ? asset ? `AI 字效 · ${asset.name}` : sprites ? "AI 字效已不可用，请移除" : "正在读取 AI 字效…" : effect;
       const edited = clip && (Object.keys(clip.parameters).length + Object.keys(clip.transform).length > 0);
-      const timing = resolved?.tracks[track.id];
-      const interval = timing ? timing.end > timing.start ? `${Number(timing.start.toFixed(1))}～${Number(timing.end.toFixed(1))} 秒` : "当前视频未应用" : resolved ? "当前视频未应用" : "等待预览时间";
-      return { id: track.id, target: track.target, label: trackLabel(track, draft.tracks), detail: `${style} · ${interval}${edited ? " · 已调整参数" : ""}` };
+      return { id: track.id, target: track.target, label: trackLabel(track, draft.tracks), detail: `${style} · ${interval(resolved?.tracks[track.id])}${edited ? " · 已调整参数" : ""}` };
     });
   if (draft.frame_mask) objects.push({ id: FRAME_MASK_OBJECT_ID, target: "frame-mask", label: "上下蒙版", detail: "上下背景栏 · 贯穿全片" });
-  if (draft.avatar_effects?.openingEnabled) objects.push({ id: "avatar-mask", target: "avatar-mask", label: "圆形蒙版", detail: `开场显示 · ${draft.avatar_effects.openingDuration} 秒` });
+  // 蒙版可以精确到片尾最后一帧，保留毫秒以区分相邻帧。
+  if (draft.avatar_effects?.openingEnabled) objects.push({ id: "avatar-mask", target: "avatar-mask", label: "圆形蒙版", detail: interval(resolved?.avatarMask, 3) });
   return <section aria-label="已添加特效" className="space-y-3 border-b p-4">
     <div className="flex items-center justify-between"><h2 className="text-[13px] font-semibold">画面对象</h2><span className="text-[11px] tabular-nums text-muted-foreground">{objects.length}</span></div>
     <div className="space-y-0.5">{objects.map((object) => <Button key={object.id} type="button" variant="ghost" data-object={object.target} className="template-object-row h-auto w-full min-w-0 justify-start gap-2.5 rounded-md px-2 py-2 text-left" aria-pressed={selected === object.id} aria-label={object.target === "frame-mask" ? "编辑上下蒙版对象" : `编辑${object.label}`} onClick={() => onSelect(object.id)}>

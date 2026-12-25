@@ -19,7 +19,7 @@ import { defaultEditor, draftEffects, type Category, type Draft, type Editor, ty
 import { validateTemplateTracks } from "./tracks";
 import { BOUND_TEXT_PARAMETERS, validateClipSlots } from "./clips";
 import { validateFrameMask, type FrameMask, type FrameMaskCrop } from "./frameMask";
-import { defaultSplitScreen, validateSplitScreen, type SplitScreen } from "./splitScreen";
+import { defaultCircleAvatar, defaultSplitScreen, validateSplitScreen, type SplitScreen } from "./splitScreen";
 import { defaultAvatarEffects, validateAvatarEffects, type AvatarEffects } from "./avatarEffects";
 import { defaultAvatarPreview, validateAvatarPreview } from "./avatarPreview";
 
@@ -49,6 +49,7 @@ function toTemplate(record: TemplateRecord): Template {
       const raw = toJson(SplitScreenSchema, record.splitScreen) as Partial<SplitScreen>;
       const defaults = defaultSplitScreen();
       const layout = { ...defaults, ...raw, material: { ...defaults.material, ...raw.material }, avatar: { ...defaults.avatar, ...raw.avatar },
+        ...(raw.circleAvatar ? { circleAvatar: { ...defaultCircleAvatar, ...raw.circleAvatar } } : {}),
         subtitle: { ...defaults.subtitle, ...raw.subtitle }, subtitleEn: { ...defaults.subtitleEn, ...raw.subtitleEn } };
       validateSplitScreen(layout);
       return layout;

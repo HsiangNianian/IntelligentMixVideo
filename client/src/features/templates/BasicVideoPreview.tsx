@@ -6,7 +6,6 @@ import { useEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } f
 import { SplitScreenPreview, type SplitPreviewHandle } from "./SplitScreenPreview";
 import type { ScreenPoint, SplitScreen } from "./splitScreen";
 import type { AvatarEffects } from "./avatarEffects";
-import { previewOpeningDuration } from "./avatarPreview";
 import { previewVideos } from "./media";
 import type { PreviewMedia } from "./model";
 import type { ResolvedTimeline } from "./tracks";
@@ -40,7 +39,6 @@ export function BasicVideoPreview({ ref, media, resolved, order, layout, avatarS
   onEnd: () => void;
 }) {
   const split = useRef<SplitPreviewHandle>(null);
-  const openingDuration = previewOpeningDuration(avatarEffects, resolved.duration);
   const sources = useMemo(() => previewVideos(media), [media]);
   const videos = useRef<(HTMLVideoElement | null)[]>([]);
   const callbacks = useRef({ onTime, onReady, onError, onPlayingChange, onEnd });
@@ -160,5 +158,5 @@ export function BasicVideoPreview({ ref, media, resolved, order, layout, avatarS
         if (state.current.playing) stop(true);
         callbacks.current.onError();
       }} />;
-  })}{(layout?.enabled || openingDuration > 0) && <SplitScreenPreview ref={split} layout={layout} media={media} source={order[active]} avatar={avatarSource} avatarEffects={avatarEffects} previewCenter={previewCenter} openingDuration={openingDuration} onError={onError} />}</>;
+  })}{(layout?.enabled || resolved.avatarMask) && <SplitScreenPreview ref={split} layout={layout} media={media} source={order[active]} avatar={avatarSource} avatarEffects={avatarEffects} previewCenter={previewCenter} resolved={resolved} onError={onError} />}</>;
 }

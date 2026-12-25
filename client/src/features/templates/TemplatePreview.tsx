@@ -11,7 +11,7 @@ import { useFrameMaskImages } from "./useFrameMaskImages";
 import { Maximize2, Minimize2, Pause, Play, RotateCw, SkipBack } from "lucide-react";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
-import { previewOpeningDuration } from "./avatarPreview";
+import { inSplitScreen } from "./avatarPreview";
 import { Hint } from "@/components/Hint";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
@@ -91,7 +91,6 @@ export function TemplatePreview({ timelineHost, captureRef, playheadRef, onBubbl
   const latestAvatar = useRef(avatarSource);
   latestAvatar.current = avatarSource;
   const duration = resolved?.duration ?? 0;
-  const openingDuration = previewOpeningDuration(draft.avatar_effects, duration);
   const mattingPreview = draft.split_screen?.enabled && draft.split_screen.layout !== "circle" && draft.avatar_effects?.removeBackground;
   // 改由 Remotion 字效显示的文字变化时，SDK 需要重新应用时间线以隐藏或恢复 IMS 文字；双语字效还替换英文文字。
   const boundTexts = remotionTexts(draft, bilingualClips);
@@ -810,7 +809,7 @@ export function TemplatePreview({ timelineHost, captureRef, playheadRef, onBubbl
             if (!isTextTarget(role) || item.enabled === false || boundTexts.has(textKey(role, item.language))) return null;
             const interval = resolved?.tracks[item.id];
             if (!interval || time < interval.start || time >= interval.end) return null;
-            const point = draft.split_screen?.enabled && role === "subtitle" && time >= openingDuration ? draft.split_screen[item.language === "en" ? "subtitleEn" : "subtitle"] : { x: item.editor[`${role}X`], y: item.editor[`${role}Y`] };
+            const point = draft.split_screen?.enabled && role === "subtitle" && inSplitScreen(resolved?.splitSpans, time) ? draft.split_screen[item.language === "en" ? "subtitleEn" : "subtitle"] : { x: item.editor[`${role}X`], y: item.editor[`${role}Y`] };
             // 气泡按半幅宽度从左上角定位，用约 2:1 的点击区覆盖装饰背景；标题、字幕的 X 是文字中心。
             const label = role === "bubble" ? trackLabel(item, draft.tracks) : `${item.language === "en" ? "英文" : "中文"}${role === "title" ? "标题" : "字幕"}`;
             return <button key={item.id} type="button" aria-label={`选择${label}`} aria-pressed={selectedId === item.id}

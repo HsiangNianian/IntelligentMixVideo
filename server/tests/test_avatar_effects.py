@@ -1,4 +1,4 @@
-"""圆形开场、IMS 抠像与模板契约回归；pytest tests/test_avatar_effects.py，隔离外部服务。"""
+"""圆形蒙版、圆形头像时段与描边、IMS 抠像和模板契约回归；pytest tests/test_avatar_effects.py，隔离外部服务。"""
 import asyncio
 from copy import deepcopy
 from io import BytesIO
@@ -28,25 +28,33 @@ def opening(case, seconds=2):
 
 def test_saved_effects_roundtrip_and_old_client_update(client):
     """零羽化、关闭开关和另存保留；旧客户端仍携带同屏配置时也不能清掉新增配置。"""
-    config = AvatarEffects(opening_enabled=True, opening_duration=3, feather=0, remove_background=True).model_dump(mode="json")
+    config = AvatarEffects(opening_enabled=True, opening_start=5.5, opening_duration=3, feather=0, remove_background=True).model_dump(mode="json")
     payload = {"name": "自动数字人", "tracks": [template_track("title"), template_track("subtitle")],
                "split_screen": {"enabled": True}, "avatar_effects": config}
     response = post_template(client, payload)
     assert response.status_code == 201, response.text
     saved = ParseDict(response.json(), pb.SaveTemplateResponse()).template
+    assert saved.avatar_effects.opening_start == 5.5
     assert saved.avatar_effects.HasField("feather") and saved.avatar_effects.feather == 0
     assert ParseDict(client.get(f"/template/{saved.template_id}").json(), pb.GetTemplateResponse()).template == saved
     payload.update(template_id=saved.template_id, name="旧客户端重存")
     del payload["avatar_effects"]
     legacy = ParseDict(post_template(client, payload).json(), pb.SaveTemplateResponse()).template
     assert legacy.avatar_effects == saved.avatar_effects
+    # 旧客户端只认识时长，修改其他参数后仍须保留起点。
+    del config["opening_start"]
     payload["avatar_effects"] = {**config, "opening_enabled": False, "remove_background": False}
     disabled = ParseDict(post_template(client, payload).json(), pb.SaveTemplateResponse()).template.avatar_effects
     assert disabled.HasField("opening_enabled") and not disabled.opening_enabled and not disabled.remove_background
-    assert disabled.opening_duration == 3 and disabled.feather == 0
+    assert disabled.opening_start == 5.5 and disabled.opening_duration == 3 and disabled.feather == 0
+    payload["avatar_effects"].update(opening_enabled=True, opening_start=0)
+    reset = post_template(client, payload)
+    assert reset.status_code == 200
+    assert reset.json()["template"]["avatarEffects"]["openingStart"] == 0
 
 
-@pytest.mark.parametrize("change", [{"opening_duration": 0}, {"opening_duration": 301}, {"circle_scale": 0.5}, {"feather": -1}])
+@pytest.mark.parametrize("change", [{"opening_start": -1}, {"opening_start": "Infinity"}, {"opening_duration": 0},
+                                    {"opening_duration": 301}, {"circle_scale": 0.5}, {"feather": -1}])
 def test_invalid_effects_rejected_without_saving(client, change):
     """无效配置在保存入口返回 422，数据库不产生模板。"""
     response = post_template(client, {"name": "无效开场", "tracks": [template_track("title"), template_track("subtitle")], "avatar_effects": change})
@@ -89,6 +97,31 @@ def test_matting_only_on_visible_avatar_and_keeps_material_decoration(compositio
     assert not any(clip["MediaURL"] == case["split_assets"]["avatar_border"] for clip in all_clips)
     assert any(clip["MediaURL"].endswith("material-frame.png") for clip in all_clips)
     assert any(effect.get("SubType") == "mask_rec" for clip in all_clips for effect in clip.get("Effects", []))
+
+
+def test_middle_mask_preserves_source_progress_and_subtitle_positions(composition_case, monkeypatch):
+    """蒙版在同一素材中间出现并消失，抠像与两种字幕恢复同屏，素材和字效时钟连续。"""
+    case = opening(enable(composition_case), 1)
+    case["template"]["avatar_effects"].update(openingStart=1.5, openingDuration=1)
+    case["avatar_opening"]["start"] = 1.5
+    timeline, _ = build_timeline(**case)
+    black, circle = [row["VideoTrackClips"][0] for row in timeline["VideoTracks"][-2:]]
+    assert (black["TimelineIn"], black["TimelineOut"], black["Duration"]) == (1.5, 2.4999, 1)
+    assert (circle["TimelineIn"], circle["TimelineOut"], circle["In"], circle["Out"]) == (1.5, 2.4999, 1.5, 2.5)
+    cutouts = [clip for row in timeline["VideoTracks"] for clip in row["VideoTrackClips"]
+               if {"Type": "AI_RealMatting"} in clip.get("Effects", [])]
+    assert [(clip["In"], clip["Out"]) for clip in cutouts] == [(1, 1.5), (2.5, 3), (4, 6)]
+    subtitles = timeline["SubtitleTracks"][1]["SubtitleTrackClips"]
+    assert [(clip["TimelineIn"], clip["TimelineOut"], clip["Y"]) for clip in subtitles[:3]] == [
+        (1, 1.4999, 0.62), (1.5, 2.4999, 0.82), (2.5, 2.9999, 0.62)]
+
+    data = remotion_case(case)
+    data.update(template=case["template"], matches=case["matches"], avatar_opening=case["avatar_opening"])
+    monkeypatch.setattr(remotion, "subtitle_events", lambda *args: [("跨蒙版字幕", "", 1, 3)])
+    instances = remotion.plan(data, 120).instances
+    assert [(item["visible_start_frame"], item["visible_end_frame"]) for item in instances] == [(30, 45), (45, 75), (75, 90)]
+    assert instances[0]["host"] == instances[2]["host"] != instances[1]["host"]
+    assert {(item["start_frame"], item["duration_frames"]) for item in instances} == {(30, 60)}
 
 
 @pytest.mark.parametrize("fps", [25, 30])
@@ -199,10 +232,11 @@ def test_locate_combines_frames_and_keeps_circle_inside_source(monkeypatch, scal
 @pytest.mark.parametrize("result, duration_ms, expected", [(None, 8000, 3.0),
     ({"x": 0.5, "y": 0.3, "radius": 0.2, "aspect": 0.5625}, 1000, 1.0)])
 async def test_prepare_saves_explicit_no_face_or_circle(composition_case, monkeypatch, result, duration_ms, expected, opening_enabled):
-    """检测只读取开场并按帧对齐；无脸不上传，成功保存定位和黑底。"""
+    """检测按帧对齐并裁到片尾；仅需同屏头像时从片头采样，无脸或仅头像均不上传。"""
     case = opening(composition_case)
     case["template"]["avatar_effects"]["openingDuration"] = 3.013
     case["template"]["avatar_effects"]["openingEnabled"] = opening_enabled
+    case["template"]["avatar_effects"]["openingStart"] = 0.513
     commands, uploads = [], []
     async def spawn(*command, **kwargs):
         """以有界 JPEG 输出代替真实网络解码。"""
@@ -221,14 +255,51 @@ async def test_prepare_saves_explicit_no_face_or_circle(composition_case, monkey
     monkeypatch.setattr(avatar, "ZosSettings", lambda: None)
     data = {"request": case["request"], "template": case["template"], "duration_ms": duration_ms, "output": {"fps": 30}}
     actual = await avatar.prepare("job", data, 30)
+    start = 0.5 if opening_enabled else 0
+    assert float(commands[0][commands[0].index("-ss") + 1]) == start
+    expected = min(expected, duration_ms / 1000 - start)
     assert float(commands[0][commands[0].index("-t") + 1]) == expected
     if result is None:
         assert actual is None and not uploads
     elif not opening_enabled:
         assert actual == {**result, "duration": 0} and not uploads
     else:
-        assert actual == {**result, "duration": expected, "background": "https://example.test/black.png"}
+        assert actual == {**result, "start": start, "duration": expected, "background": "https://example.test/black.png"}
         assert len(uploads) == 1
+
+
+@pytest.mark.anyio
+async def test_mask_past_end_skips_detection_unless_circle_needed(composition_case, monkeypatch):
+    """起点超过片尾不抽帧；同屏头像仍独立检测，既不上传黑底也不遮挡素材。"""
+    case = opening(enable(composition_case))
+    case["template"]["avatar_effects"]["openingStart"] = 10
+    data = {**case, "output": {"fps": 30}}
+    commands = []
+
+    async def spawn(*command, **kwargs):
+        """记录实际抽帧起点，用本地桩隔离视频读取。"""
+        commands.append(command)
+        async def communicate():
+            return b"jpeg", b""
+        return SimpleNamespace(returncode=0, communicate=communicate)
+
+    monkeypatch.setattr(avatar.asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(avatar, "locate", lambda *args: {"x": 0.5, "y": 0.5, "radius": 0.2, "aspect": 1})
+    monkeypatch.setattr(avatar, "upload_public", lambda *args: pytest.fail("片尾外的蒙版不上传"))
+    assert await avatar.prepare("job", data, 30) is None
+    assert not commands
+    case["template"]["split_screen"]["layout"] = "circle"
+    case["avatar_opening"] = await avatar.prepare("job", data, 30)
+    assert len(commands) == 1 and float(commands[0][commands[0].index("-ss") + 1]) == 0
+    assert case["avatar_opening"]["duration"] == 0
+    assert len(build_timeline(**case)[0]["VideoTracks"]) == 2
+    # 指定头像时段后只采样实际有素材的部分，起点在两段素材之间时从下一段开始。
+    case["template"]["split_screen"]["circleAvatar"] = {"start": 3.5, "duration": 1.5}
+    assert (await avatar.prepare("job", data, 30))["duration"] == 0
+    assert float(commands[-1][commands[-1].index("-ss") + 1]) == 4
+    assert float(commands[-1][commands[-1].index("-t") + 1]) == 1
+    case["template"]["split_screen"]["circleAvatar"] = {"start": 8}
+    assert await avatar.prepare("job", data, 30) is None and len(commands) == 2
 
 
 @pytest.mark.anyio
@@ -332,6 +403,89 @@ def test_invalid_layout_rejected(client):
                                       "split_screen": {"layout": "picture-in-picture"}})
     assert response.status_code == 422
     assert not client.get("/template").json()["templates"]
+
+
+def test_circle_settings_survive_legacy_save_and_explicit_reset(client):
+    """旧客户端重发窗口保留头像设置；新版可清空时长到片尾，显式零宽关闭描边。"""
+    circle = {"start": 1.5, "duration": 3, "borderWidth": 7, "borderColor": "#09AE73"}
+    layout = {"enabled": True, "layout": "circle", "circleAvatar": circle}
+    payload = {"name": "头像独立时段", "tracks": [template_track("title"), template_track("subtitle")], "split_screen": layout}
+    response = post_template(client, payload)
+    assert response.status_code == 201, response.text
+    saved = response.json()["template"]
+    assert saved["splitScreen"]["circleAvatar"] == circle
+    payload["template_id"] = saved["templateId"]
+    del layout["circleAvatar"]
+    assert post_template(client, payload).status_code == 200
+    assert detail_template(client.get(f"/template/{saved['templateId']}"))["split_screen"]["circleAvatar"] == circle
+    layout["circleAvatar"] = {"start": 0, "borderWidth": 0, "borderColor": "#123456"}
+    reset = post_template(client, payload)
+    assert reset.status_code == 200
+    assert reset.json()["template"]["splitScreen"]["circleAvatar"] == layout["circleAvatar"]
+
+
+@pytest.mark.parametrize("change", [{"start": -1}, {"start": "Infinity"}, {"duration": 0}, {"duration": "NaN"},
+                                    {"borderWidth": -1}, {"borderWidth": 200}, {"borderColor": "red"}])
+def test_invalid_circle_settings_rejected(client, change):
+    """起点、时长、描边越界或颜色不合法时拒绝保存。"""
+    response = post_template(client, {"name": "无效头像", "tracks": [template_track("title"), template_track("subtitle")],
+                                      "split_screen": {"enabled": True, "layout": "circle", "circleAvatar": change}})
+    assert response.status_code == 422
+    assert not client.get("/template").json()["templates"]
+
+
+@pytest.mark.anyio
+async def test_timed_circle_border_material_and_subtitles(composition_case, monkeypatch):
+    """头像按成片时间跨两段素材，黑底蒙版优先。检查实际透明描边像素、源进度及两套字幕。"""
+    case = opening(enable(composition_case), 0.5)
+    case["avatar_opening"]["start"] = 2
+    case["template"]["avatar_effects"].update(openingStart=2, openingDuration=0.5)
+    layout = case["template"]["split_screen"]
+    layout.update(layout="circle", circleAvatar={"start": 1.51, "duration": 3, "borderWidth": 8, "borderColor": "#09AE73"})
+    layout["avatar"].update(x=7, y=63, width=28, height=16)
+    data = {**case, "output": {"width": 1080, "height": 1920, "fps": 30}}
+    uploads = []
+
+    async def probe(url, *args):
+        """头像模式只读取数字人尺寸。"""
+        assert url == case["request"]["videoUrl"]
+        return {"streams": [{"width": 720, "height": 1280}]}
+
+    def upload(files, *_):
+        """保存前核对头像圆环，圆心和四角都应透明。"""
+        assert len(files) == 1
+        with Image.open(files[0][0]) as image:
+            assert image.size == (302, 302)
+            assert image.getpixel((151, 4)) == (9, 174, 115, 255)
+            assert image.getpixel((0, 0))[3] == image.getpixel((151, 151))[3] == 0
+        uploads.append(files[0][1])
+        return ["https://example.test/ring.png"]
+
+    monkeypatch.setattr(split_screen, "ffprobe_json", probe)
+    monkeypatch.setattr(split_screen, "upload_public", upload)
+    monkeypatch.setattr(split_screen, "ZosSettings", lambda: None)
+    case["split_assets"] = await split_screen.prepare("job", data, 30)
+    timeline, _ = build_timeline(**case)
+    main, avatars, rings, black, _ = [row["VideoTrackClips"] for row in timeline["VideoTracks"]]
+    assert [(c["TimelineIn"], c["TimelineOut"], c["In"]) for c in main[1::2]] == [(1, 3, 0), (4, 6, 0)]
+    assert [(c["In"], c["Out"]) for c in avatars] == [(1.5, 2), (2.5, 3), (4, 4.5)]
+    assert [(c["TimelineIn"], c["TimelineOut"]) for c in rings] == [(1.5, 1.9999), (2.5, 2.9999), (4, 4.4999)]
+    assert all((c["X"], c["Y"], c["Width"], c["Height"]) == (76, 1212, 302, 302) for c in avatars + rings)
+    assert black[0]["TimelineIn"] == 2 and all(c["MediaURL"].endswith("/ring.png") for c in rings)
+    subs = timeline["SubtitleTracks"][1]["SubtitleTrackClips"]
+    assert [(c["TimelineIn"], c["Y"]) for c in subs] == [(1, 0.82), (1.5, 0.62), (2, 0.82), (2.5, 0.62), (4, 0.62), (4.5, 0.82)]
+    overlay = remotion_case(case)
+    overlay.update(template=case["template"], matches=case["matches"], avatar_opening=case["avatar_opening"])
+    monkeypatch.setattr(remotion, "subtitle_events", lambda *args: [("跨头像字幕", "", 1, 3)])
+    parts = remotion.plan(overlay, 120).instances
+    assert [(c["visible_start_frame"], c["visible_end_frame"]) for c in parts] == [(30, 45), (45, 60), (60, 75), (75, 90)]
+    assert parts[0]["host"] == parts[2]["host"] != parts[1]["host"] == parts[3]["host"]
+    layout["circleAvatar"].update(start=4.5, borderWidth=0)
+    del layout["circleAvatar"]["duration"]
+    assert "avatar_border" not in await split_screen.prepare("job", data, 30)
+    assert len(uploads) == 1 and avatar.circle_intervals(data) == [(4.5, 6)]
+    layout["circleAvatar"].update(start=3, duration=1)
+    assert not avatar.circle_intervals(data) and await split_screen.prepare("job", data, 30) is None
 
 
 @pytest.mark.parametrize("aspect", [720 / 1280, 1920 / 1080])

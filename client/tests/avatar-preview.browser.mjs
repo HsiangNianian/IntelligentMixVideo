@@ -27,6 +27,13 @@ uvicorn.Server(uvicorn.Config(app,log_level='error')).run(sockets=[sock])
 `], { env: { ...process.env, PYTHONPATH: resolve("../server/src") }, stdio: ["ignore", "pipe", "inherit"] });
 let server, browser, page;
 const evidence = { requests: [], errors: [], pixels: {} };
+/** 使用实际进度控件定位，调用方按目标画面的像素等候 SDK 绘制完成。 */
+async function seek(time) {
+  await page.getByLabel("预览进度").evaluate((element, value) => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(element, String(value));
+    element.dispatchEvent(new Event("input", { bubbles: true }));
+  }, time);
+}
 try {
   const port = await new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error("几何资源测试服务未启动")), 15000);
@@ -62,11 +69,10 @@ const draft={...newDraft(),tracks:[],avatar_effects:{...defaultAvatarEffects(),o
 const media=[{url:location.origin+'/node_modules/.cache/avatar-preview-tests/circle.mp4',width:360,height:640,duration:10},
 {url:location.origin+'/node_modules/.cache/avatar-preview-tests/material.mp4',width:360,height:640,duration:10},
 {url:location.origin+'/preview/sample-1.mp4',width:1080,height:1920,duration:10}];
-const resolved=resolveTemplate(draft,previewContext(media));
 const preview={avatarSource:0,previewCenter:{x:50,y:50}};
 window.preview=(patch)=>{Object.assign(preview,patch);window.mount()};
 window.mount=(patch={})=>{Object.assign(draft,patch);root.render(React.createElement('div',{className:'template-workspace'},React.createElement(TemplatePreview,{
-draft:{...draft},...preview,media,resolved,videoInputKey:'avatar',onMediaChange:()=>{},onCatalog:()=>{}
+draft:{...draft},...preview,media,resolved:resolveTemplate(draft,previewContext(media)),videoInputKey:'avatar',onMediaChange:()=>{},onCatalog:()=>{}
 })));};
 window.effects=draft.avatar_effects;
 window.layout={...defaultSplitScreen(),enabled:true,layout:'circle'};
@@ -113,10 +119,7 @@ window.mount();
   evidence.pixels.feather = await page.evaluate(() => window.pixels([[270,960],[420,960],[465,960],[490,960]]));
   await page.screenshot({ path: resolve(cache, "feather.png") });
   // 精确开场边界恢复原素材，不留下额外一帧黑底。
-  await page.getByLabel("预览进度").evaluate((element) => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(element, "2");
-    element.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+  await seek(2);
   await page.waitForFunction(() => window.pixels([[900,960]])[0][1] > 80);
   evidence.pixels.openingEnd = await page.evaluate(() => window.pixels([[100,960],[900,960]]));
   await page.evaluate(() => window.mount({ avatar_effects: { ...window.effects, openingEnabled: false }, split_screen: window.layout }));
@@ -124,20 +127,17 @@ window.mount();
   await page.evaluate(() => window.preview({ previewCenter: { x: 75, y: 50 } }));
   await page.waitForFunction(() => { const p=window.pixels([[540,1500]])[0];return p[1]>80 && p[0]<20; });
   await page.screenshot({ path: resolve(cache, "avatar-circle.png") });
-  // 内置人物示例完全在本地分割；以绿色草地变成红绿下层、脸部仍可见来验证模型真实生效。
+  // 在人物窗口内避开 SDK 左侧水印采样，验证背景透出下层素材且脸部仍可见。
   await page.evaluate(() => window.preview({ avatarSource: 2, previewCenter: { x: 50, y: 50 } }));
   await page.evaluate(() => window.mount({ avatar_effects: { ...window.effects, openingEnabled: false, removeBackground: true }, split_screen: { ...window.layout, layout: 'overlay', avatar: { ...window.layout.avatar, x:25,y:10,width:50,height:80 } } }));
   await page.getByText("预览已就绪，点击播放查看效果", { exact: true }).waitFor();
-  await page.waitForFunction(() => { const p=window.pixels([[300,650],[540,900]]);return p[0][0]>200 && p[1][0]>80; });
+  await page.waitForFunction(() => { const p=window.pixels([[360,730],[540,900]]);return p[0][0]>200 && p[1][0]>80; });
   await page.getByRole("button", { name: "播放", exact: true }).click();
   await page.waitForFunction(() => Number(document.querySelector('input[aria-label="预览进度"]').value) > 0.5);
   await page.getByRole("button", { name: "暂停", exact: true }).click();
-  await page.getByLabel("预览进度").evaluate((element) => {
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(element, "0.5");
-    element.dispatchEvent(new Event("input", { bubbles: true }));
-  });
+  await seek(0.5);
   await page.waitForFunction(() => { const face=window.pixels([[540,900]])[0];return face[0]>80 && face[1]>40 && face[1]<190; });
-  evidence.pixels.matting = await page.evaluate(() => window.pixels([[300,650],[540,900],[780,650]]));
+  evidence.pixels.matting = await page.evaluate(() => window.pixels([[360,730],[540,900],[780,650]]));
   await page.screenshot({ path: resolve(cache, "matting.png") });
   console.log("抠像采样", evidence.pixels.matting);
   assert(evidence.requests.some((request) => request.url.includes("tfmodel")), "SDK 应加载真实分割模型");
@@ -158,7 +158,7 @@ window.mount();
   await page.evaluate(() => window.preview({ avatarSource: 0, previewCenter: { x: 50, y: 50 } }));
   await page.evaluate(() => window.mount({ avatar_effects: { ...window.effects, feather: 0.2 }, split_screen: window.layout }));
   await page.evaluate(() => window.preview({ previewCenter: { x: 25, y: 50 } }));
-  await page.waitForFunction(() => document.querySelector('video[aria-label="圆形开场预览"]').readyState >= 2);
+  await page.waitForFunction(() => document.querySelector('video[aria-label="圆形蒙版预览"]').readyState >= 2);
   await page.getByTestId("circle-opening-preview").screenshot({ path: resolve(cache, "basic-circle.png") });
   const basic = spawnSync(process.env.IMV_TEST_PYTHON || resolve("../server/.venv/bin/python"), ["-c", "import sys,json;from PIL import Image;im=Image.open(sys.argv[1]);w,h=im.size;print(json.dumps([im.getpixel((int(w*x),h//2))[:3] for x in [.25,.431,.9]]))", resolve(cache, "basic-circle.png")], { encoding: "utf8" });
   assert.equal(basic.status, 0, basic.stderr);
@@ -172,6 +172,8 @@ window.mount();
   await page.route(`http://localhost:${port}/**`, (route) => {
     if (/\/template\/preview-(circle-)?mask\?/.test(route.request().url())) return route.continue();
     if (route.request().method() !== "GET") writes.push(route.request().url());
+    // 空资产目录编码为空消息，避免把 JSON 当成 Protobuf 解析。
+    if (route.request().url().endsWith("/api/sprites")) return route.fulfill({ contentType: "application/x-protobuf", body: "" });
     return route.fulfill({ json: { sprites: [], fonts: [] } });
   });
   console.log("工作区：开始六组截图");
@@ -190,7 +192,7 @@ window.mount();
   const card = page.getByRole("button", { name: "添加圆形蒙版" });
   await page.getByRole("tab", { name: "蒙版", exact: true }).click();
   assert.equal(await page.getByLabel("圆形蒙版设置").count(), 0);
-  assert((await card.innerText()).includes("点击添加，开场显示"));
+  assert((await card.innerText()).includes("点击添加，自定义显示时段"));
   assert(!(await card.innerText()).includes("打开设置"));
   await page.screenshot({ path: resolve(cache, "ui-02-mask-entry.png") });
   await card.click();
@@ -209,6 +211,22 @@ window.mount();
   await page.screenshot({ path: resolve(cache, "ui-01-three-columns.png") });
   await page.screenshot({ path: resolve(cache, "ui-03-opening.png") });
   console.log("工作区：开场就绪");
+  // 片中蒙版按指定时间覆盖蓝色素材，精确起点可见，终点恢复原画面。
+  const startInput = inspector.getByLabel("开始时间（秒）", { exact: true });
+  await startInput.fill("5");
+  await inspector.getByText("5～7 秒", { exact: true }).waitFor();
+  await page.waitForFunction(() => window.pixels([[80,900]])[0][2] > 200);
+  for (const time of [5, 7]) {
+    await seek(time);
+    await page.waitForFunction((time) => {
+      const [edge, center] = window.pixels([[80,900],[540,806]]);
+      return time === 5 ? edge[2] < 10 && center[0] > 70 : edge[2] > 200;
+    }, time);
+    evidence.pixels[`maskAt${time}`] = await page.evaluate(() => window.pixels([[80,900],[540,806]]));
+    if (time === 5) await page.screenshot({ path: resolve(cache, "ui-03-timed-mask.png") });
+  }
+  await startInput.fill("0");
+  await page.waitForFunction(() => window.pixels([[828,806]])[0][0] > 70);
   const hardEdge = await page.evaluate(() => window.pixels([[828,806]])[0]);
   await inspector.getByLabel("圆边羽化", { exact: true }).fill("0.2");
   await page.waitForFunction((edge) => { const p=window.pixels([[828,806],[540,806]]);return p[0][0]>10 && p[0][0]<edge[0]*.7 && p[1][0]>70; }, hardEdge);
@@ -218,7 +236,7 @@ window.mount();
   // 超过防抖窗口的空值/越界值应保留有效画面和轨道，不能降级或把缓存草稿保存出去。
   evidence.inputRecovery = [];
   await page.evaluate(() => { window.editingFrame = document.querySelector('iframe[title="模板预览播放器"]'); });
-  for (const [label, invalid, valid] of [["圆边羽化", "", "0"], ["头部圆形留量（倍）", "", "1.8"], ["开场时长（秒）", "", "3"], ["圆边羽化", "0.105", "0.1"], ["圆边羽化", "0.3", "0.2"]]) {
+  for (const [label, invalid, valid] of [["圆边羽化", "", "0"], ["头部圆形留量（倍）", "", "1.8"], ["持续时间（秒）", "", "3"], ["圆边羽化", "0.105", "0.1"], ["圆边羽化", "0.3", "0.2"]]) {
     const input = inspector.getByLabel(label, { exact: true });
     const before = await page.evaluate(() => window.pixels([[540,806],[828,806],[80,900]]));
     const rows = await page.getByLabel("时间轴轨道标签").innerText();
@@ -254,31 +272,32 @@ window.mount();
   }
   await page.screenshot({ path: resolve(cache, "ui-input-recovery.png") });
   await inspector.getByLabel("头部圆形留量（倍）").fill("2.4");
-  await inspector.getByLabel("开场时长（秒）").fill("2");
+  await inspector.getByLabel("持续时间（秒）").fill("2");
   await page.getByText("正在应用效果并加载媒体…", { exact: true }).waitFor();
   await page.getByText("预览已就绪，点击播放查看效果", { exact: true }).waitFor();
   // 无效编辑值留在输入框，换媒体仍以有效配置重建 SDK 与时间轴，不能回到只有转场的空状态。
-  await inspector.getByLabel("开场时长（秒）").fill("");
+  await inspector.getByLabel("持续时间（秒）").fill("");
   await page.getByRole("button", { name: "加载预览视频", exact: true }).click();
   await page.getByLabel("视频 1 URL", { exact: true }).fill("/node_modules/.cache/avatar-preview-tests/material.mp4?review-media=1");
   await page.getByRole("button", { name: "加载", exact: true }).click();
   await page.getByRole("dialog").waitFor({ state: "hidden" });
   await page.getByText("预览已就绪，点击播放查看效果", { exact: true }).waitFor();
   assert(await page.evaluate(() => window.editingFrame !== document.querySelector('iframe[title="模板预览播放器"]')));
-  assert.equal(await inspector.getByLabel("开场时长（秒）").inputValue(), "");
+  assert.equal(await inspector.getByLabel("持续时间（秒）").inputValue(), "");
   assert((await inspector.getByRole("button", { name: "编辑圆形蒙版" }).innerText()).includes("2 秒"));
   assert.equal(await page.getByText("3 个对象", { exact: true }).count(), 1);
-  assert.equal(await page.getByLabel("时间轴轨道标签").locator('[data-object="video"]').count(), 3);
+  assert.equal(await page.getByLabel("时间轴轨道标签").locator('[data-object="video"]').count(), 1);
+  assert.equal(await page.locator(".template-timeline-video-clip").count(), 3);
   assert.equal(await page.getByText(/NaN/).count(), 0);
   await inspector.getByLabel("预览取景 Y（%）").fill("42");
   await page.getByText("正在应用效果并加载媒体…", { exact: true }).waitFor();
   await page.getByText("预览已就绪，点击播放查看效果", { exact: true }).waitFor();
   await page.waitForFunction(() => { const p=window.pixels([[540,806],[80,900]]); return p[0][0]>70 && p[1][0]<10; });
   await page.screenshot({ path: resolve(cache, "ui-invalid-input-new-media.png") });
-  await inspector.getByLabel("开场时长（秒）").fill("2");
+  await inspector.getByLabel("持续时间（秒）").fill("2");
   await page.getByText("正在应用效果并加载媒体…", { exact: true }).waitFor();
   await page.getByText("预览已就绪，点击播放查看效果", { exact: true }).waitFor();
-  evidence.invalidInputMediaChange = { retainedObject: true, videoRows: 3, sdkReady: true };
+  evidence.invalidInputMediaChange = { retainedObject: true, videoRows: 1, videoClips: 3, sdkReady: true };
   console.log("工作区：五组无效输入恢复与换媒体通过，包含真实小数步长校验");
   // 从时间轴重选仍保留参数，移除对象同时移除轨道与设置。
   await page.getByRole("button", { name: "关闭圆形蒙版设置" }).click();
@@ -288,7 +307,7 @@ window.mount();
   await inspector.getByRole("button", { name: "移除当前画面对象" }).click();
   assert.equal(await page.getByRole("button", { name: "编辑圆形蒙版" }).count(), 0);
   assert.equal(await page.getByLabel("圆形蒙版设置").count(), 0);
-  await inspector.getByText("素材与数字人同屏", { exact: true }).click();
+  await inspector.getByRole("tab", { name: "画面布局" }).click();
   await inspector.getByRole("switch", { name: "启用同屏", exact: true }).click();
   await inspector.getByRole("combobox", { name: "同屏布局", exact: true }).click();
   await page.getByRole("option", { name: "圆形头像", exact: true }).click();
@@ -303,11 +322,35 @@ window.mount();
   await inspector.evaluate((el) => { el.scrollTop = 150; });
   await page.screenshot({ path: resolve(cache, "ui-04-avatar-placement.png") });
   console.log("工作区：头像就绪");
+  // 时间轴重选回到布局页，头像与自选色圆环仅在 [1, 2) 出现，边界外保留蓝色素材。
+  await inspector.getByRole("tab", { name: "画面对象" }).click();
+  await page.getByRole("button", { name: "编辑圆形头像" }).click();
+  await inspector.getByLabel("头像开始时间（秒）").fill("1");
+  await inspector.getByLabel("头像持续时间（秒）").fill("1");
+  await inspector.getByLabel("头像描边宽度（px）").fill("10");
+  await inspector.getByLabel("头像描边颜色").fill("#ffd34a");
+  await page.waitForFunction(() => window.pixels([[842,1440]])[0][2] > 200);
+  await page.getByText("预览已就绪，点击播放查看效果", { exact: true }).waitFor();
+  await seek(1);
+  await page.waitForFunction(() => {
+    const [ring, face, background] = window.pixels([[842,1251],[842,1440],[100,900]]);
+    return ring[0] > 220 && ring[1] > 170 && ring[2] < 120 && face[0] > 70 && background[2] > 200;
+  });
+  evidence.pixels.avatarBorder = await page.evaluate(() => window.pixels([[842,1251],[842,1440],[100,900]]));
+  await page.screenshot({ path: resolve(cache, "ui-04-avatar-border.png") });
+  await seek(2);
+  await page.waitForFunction(() => window.pixels([[842,1251],[842,1440]]).every(([r,,b]) => r < 20 && b > 200));
+  await inspector.getByLabel("头像开始时间（秒）").fill("0");
+  await inspector.getByLabel("头像持续时间（秒）").fill("");
+  await inspector.getByLabel("头像描边宽度（px）").fill("0");
+  await page.waitForFunction(() => window.pixels([[842,1440]])[0][0] > 70);
+  console.log("工作区：圆形头像时段、描边颜色和素材恢复通过");
   // 加回开场后再移除，同屏头像依旧显示；对象、轨道和设置一起移除。
   await card.click();
   await page.waitForFunction(() => window.pixels([[100,900]])[0][2]<10 && window.pixels([[540,806]])[0][0]>70);
   await inspector.getByRole("button", { name: "移除当前画面对象" }).click();
   assert.equal(await page.getByRole("button", { name: "编辑圆形蒙版" }).count(), 0);
+  await inspector.getByRole("tab", { name: "画面布局" }).click();
   assert.equal((await inspector.getByRole("combobox", { name: "同屏布局", exact: true }).innerText()).trim(), "圆形头像");
   assert.equal(await inspector.getByLabel("预览取景 Y（%）").inputValue(), "42");
   await inspector.evaluate((el) => { el.scrollTop = 0; });
@@ -320,7 +363,7 @@ window.mount();
   await inspector.getByLabel("数字人Y %", { exact: true }).fill("10");
   await inspector.getByLabel("数字人宽度 %", { exact: true }).fill("50");
   await inspector.getByLabel("数字人高度 %", { exact: true }).fill("80");
-  await page.waitForFunction(() => { const p=window.pixels([[300,650],[540,900]]);return p[0][2]>200 && p[0][0]<20 && p[1][0]>80; });
+  await page.waitForFunction(() => { const p=window.pixels([[360,730],[540,900]]);return p[0][2]>200 && p[0][0]<20 && p[1][0]>80; });
   await page.getByText("预览已就绪，点击播放查看效果", { exact: true }).waitFor();
   await inspector.evaluate((el) => { el.scrollTop = 0; });
   await page.screenshot({ path: resolve(cache, "ui-05-matting.png") });
@@ -337,7 +380,7 @@ window.mount();
   await page.getByRole("button", { name: "播放", exact: true }).click();
   await page.waitForFunction(() => Number(document.querySelector('input[aria-label="预览进度"]').value) > 0.5);
   await page.getByRole("button", { name: "暂停", exact: true }).click();
-  const unaffected = await page.evaluate(() => window.pixels([[300,650],[540,900]]));
+  const unaffected = await page.evaluate(() => window.pixels([[360,730],[540,900]]));
   assert(unaffected[0][2]>200 && unaffected[0][0]<20 && unaffected[1][0]>80, "无关拒绝后 SDK 仍显示抠像人物及下层素材");
   evidence.unrelatedRejections = { errors: evidence.errors.splice(rejectionStart), pixels: unaffected, sdkStillPlaying: true };
   assert.equal(evidence.unrelatedRejections.errors.length, 3);
@@ -349,7 +392,7 @@ window.mount();
   console.log("工作区：失败提示就绪");
   await page.unroute("**/wasm/starry/model/**");
   await page.getByRole("button", { name: "重试 IMS 预览", exact: true }).click();
-  await page.waitForFunction(() => { const p=window.pixels([[300,650],[540,900]]);return p[0][2]>200 && p[0][0]<20 && p[1][0]>80; });
+  await page.waitForFunction(() => { const p=window.pixels([[360,730],[540,900]]);return p[0][2]>200 && p[0][0]<20 && p[1][0]>80; });
   await page.getByText("预览已就绪，点击播放查看效果", { exact: true }).waitFor();
   assert.equal(await page.getByText("SDK 抠像预览不可用，当前保留原视频背景。", { exact: true }).count(), 0);
   await page.screenshot({ path: resolve(cache, "ui-06-retry-success.png") });

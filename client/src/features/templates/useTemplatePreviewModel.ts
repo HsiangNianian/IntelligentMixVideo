@@ -3,7 +3,6 @@ import { useMemo, useState } from "react";
 import type { SpriteAsset } from "@/features/sprites/model";
 import { BILINGUAL_PROP, contentLines, fixedTextValues, transformFields } from "@/features/sprites/parameters";
 import { activeDraft, boundText, singleRowText, type Draft, type PreviewMedia } from "./model";
-import { previewOpeningDuration } from "./avatarPreview";
 import { validateSplitScreen } from "./splitScreen";
 import { previewTransitions } from "./transitions";
 import { previewContext, resolveTemplate } from "./tracks";
@@ -29,6 +28,7 @@ export function useTemplatePreviewModel(draft: Draft | null, media: PreviewMedia
     catch (reason) { return { timeline: undefined, error: reason instanceof Error ? reason.message : "时间规则无法应用到当前视频" }; }
   }, [previewDraft, media]);
   const previewLength = preview.timeline?.duration ?? 0;
+  const splitSpans = preview.timeline?.splitSpans;
   const previewClips = useMemo(() => previewDraft && preview.timeline ? timeClips(previewDraft, preview.timeline).clips : [], [previewDraft, preview.timeline]);
   // 所作用文字在当前预览中不显示时，字效也不显示，避免按原有时间出现在画面上。
   const hiddenClips = useMemo(() => previewDraft && preview.timeline ? hiddenTextClips(previewDraft, preview.timeline) : new Set<string>(), [previewDraft, preview.timeline]);
@@ -67,11 +67,11 @@ export function useTemplatePreviewModel(draft: Draft | null, media: PreviewMedia
           lineStartFrames: Array(asset.lines ?? 2).fill(0) } : {}),
       } : clip.parameters,
       transform,
-      opening: point ? { end: previewOpeningDuration(previewDraft?.avatar_effects, previewLength), transform: clip.transform } : undefined,
+      split: point && splitSpans ? { spans: splitSpans, normal: clip.transform } : undefined,
       bilingual: asset?.bilingual === true,
       canvas: asset ? { width: asset.width, height: asset.height, box: asset.box, movable: !point && transformFields(asset.kind).includes("x") } : undefined,
     };
-  }).filter((clip) => clip.end > clip.start && !hiddenClips.has(clip.id)), [previewClips, hiddenClips, draftTracks, assets, preview.timeline, previewLength, previewDraft?.split_screen, previewDraft?.avatar_effects]);
+  }).filter((clip) => clip.end > clip.start && !hiddenClips.has(clip.id)), [previewClips, hiddenClips, draftTracks, assets, preview.timeline, previewLength, previewDraft?.split_screen, splitSpans]);
   const coverAssetsReady = previewClips.every(clip => assets?.some(asset => asset.id === clip.sprite_id));
   return { hiddenClips, visibleDraft, previewSelection, previewDraft, preview, previewLength, spriteClips, coverAssetsReady, transitionRandom, setTransitionRandom };
 }
