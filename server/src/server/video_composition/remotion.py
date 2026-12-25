@@ -31,7 +31,7 @@ from ..remotion_templates.sprite_router import sprite_runtime
 from ..remotion_templates.render_resources import RenderCapacityTimeout
 from . import execution_log
 from .errors import CompositionError
-from .playback import material_intervals
+from .playback import material_intervals, visible_split_intervals
 from .schema import CompositionRequest, Segment
 from .settings import ZosSettings
 from .text_events import bilingual_blocks, subtitle_blocks, subtitle_events
@@ -170,10 +170,10 @@ def plan(data: dict, max_seconds: float, *, timeline: dict | None = None, transi
     layout = SplitScreen.model_validate(template["split_screen"]) if request.composition_mode == "standard" and (template.get("split_screen") or {}).get("enabled") else None
     intervals = []
     if layout and not (layout.layout == "circle" and not data.get("avatar_opening")):
-        # 与 IMS 时间线一致，同屏区间跟随素材播放区间。
-        for start, end in material_intervals(data.get("matches", []), duration).values():
+        # 与 IMS 共用扣除圆形蒙版后的同屏区间，换算到帧后再合并不足一帧的间隙。
+        materials = material_intervals(data.get("matches", []), duration)
+        for start, end in visible_split_intervals(materials.values(), data.get("avatar_opening"), layout=layout, duration=duration, fps=fps):
             a, b = to_frames(start, fps), to_frames(end, fps)
-            a = max(a, to_frames((data.get("avatar_opening") or {}).get("duration", 0), fps))
             if a >= b:
                 continue
             if intervals and intervals[-1][1] == a:

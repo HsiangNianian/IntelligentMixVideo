@@ -1,7 +1,7 @@
 /**
  * 加载固定版本阿里云预览 SDK、固定其绘制倍数并读取目录；播放器实例的创建与销毁由预览组件负责。
  * 另把 SDK 内部的媒体元素与公开事件流接到调试日志：素材加载失败、卡顿、播放状态与渲染上下文丢失；
- * 渲染授权改为后台请求；抠像使用内置 WebGL 后端并监听模型加载失败，交由预览组件明确降级。
+ * 渲染授权改为后台请求；抠像使用内置 WebGL 后端，通知预览组件模型何时可用或加载失败。
  */
 import motions from "./motions.json";
 import bundledCatalog from "../../../../server/src/server/template/sdk_catalog.json";
@@ -203,12 +203,13 @@ export type CanPlayResult = "canplay" | "timeout" | "cancelled";
 /**
  * 等 SDK 应用时间线后发出 canplay（播放节点建好、首帧画出）。setTimeline 返回时 SDK 还没建好播放节点，内部时长仍是 0，
  * 这时开始播放会在 0 秒立即“播放结束”。订阅在调用 setTimeline 前建立，超时从它完成后再开始，避免应用时间线耗时吞掉等待窗口；
- * 取消或超时不会冒充 canplay。signal 用于卸载新修订，timeline 失败时按取消结束。
+ * 抠像模型未就绪时由 acceptFrame 跳过过早的 canplay，重绘仍受同一次超时和取消约束。
  */
 export function waitForCanPlay(
   player: Pick<Player, "event$">,
   timeline: Promise<unknown>,
   signal?: AbortSignal,
+  acceptFrame: () => boolean = () => true,
 ): Promise<CanPlayResult> {
   return new Promise((resolve) => {
     let settled = false;
@@ -224,7 +225,7 @@ export function waitForCanPlay(
       resolve(result);
     }
     const cancelled = () => finish("cancelled");
-    subscription = player.event$.subscribe(({ type }) => { if (type === "canplay") finish("canplay"); });
+    subscription = player.event$.subscribe(({ type }) => { if (type === "canplay" && acceptFrame()) finish("canplay"); });
     if (settled) subscription.unsubscribe();
     signal?.addEventListener("abort", cancelled, { once: true });
     if (signal?.aborted) cancelled();
@@ -265,10 +266,28 @@ export function deferLicenseRequest(view: Window): () => void {
   };
 }
 
-/** SDK 的跨源 TensorFlow 拒绝不总触发窗口事件；在实际模型请求和脚本入口捕获失败，卸载时恢复 fetch。 */
-export function watchMattingFailures(view: Window, onFailure: (error: unknown) => void): () => void {
+/** 仅观察当前 SDK 文档里的抠像模型。模型就绪取自创建结果，下载成功或视频 canplay 都不能代表抠像可用。 */
+export function watchMattingModel(view: Window, onFailure: (error: unknown) => void, onReady: () => void): () => void {
   const scope = view as Window & typeof globalThis;
   const original = scope.fetch, request = original.bind(scope);
+  let stopped = false;
+  // 5.2.2 在脚本的 onload 里调用一次 createHandler，没有模型就绪事件。在捕获阶段接入，原样返回 SDK 的 Promise。
+  const scriptLoaded = (event: Event) => {
+    const script = event.target as HTMLScriptElement | null;
+    if (script?.tagName !== "SCRIPT" || !script.src.includes("/starry/tensorflow/")) return;
+    const loader = (view as Window & { TensorflowLoader?: { createHandler(models: unknown): Promise<unknown> } }).TensorflowLoader;
+    if (!loader?.createHandler) return onFailure(new Error("抠像模型加载器不可用"));
+    const create = loader.createHandler;
+    loader.createHandler = (models) => {
+      loader.createHandler = create;
+      const pending = create.call(loader, models);
+      // 等 SDK 把返回的处理器装入渲染引擎，防止同一帧仍使用未初始化的分割结果。
+      void pending.then(() => {
+        if (!stopped) view.requestAnimationFrame(() => { if (!stopped) onReady(); });
+      }, (error) => { if (!stopped) onFailure(error); });
+      return pending;
+    };
+  };
   const wrapper = ((input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(typeof input === "object" && "url" in input ? input.url : input);
     if (!url.includes("/wasm/starry/model/")) return request(input, init);
@@ -286,10 +305,13 @@ export function watchMattingFailures(view: Window, onFailure: (error: unknown) =
     if (element?.tagName === "SCRIPT" && element.src.includes("/starry/tensorflow/")) onFailure(new Error("抠像脚本加载失败"));
   };
   scope.fetch = wrapper;
+  view.document.addEventListener("load", scriptLoaded, true);
   view.addEventListener("unhandledrejection", rejected);
   view.addEventListener("error", scriptFailed, true);
   return () => {
+    stopped = true;
     if (scope.fetch === wrapper) scope.fetch = original;
+    view.document.removeEventListener("load", scriptLoaded, true);
     view.removeEventListener("unhandledrejection", rejected);
     view.removeEventListener("error", scriptFailed, true);
   };

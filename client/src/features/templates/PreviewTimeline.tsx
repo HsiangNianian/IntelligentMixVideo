@@ -129,8 +129,8 @@ export function PreviewTimeline({ ref, rows, disabled, time, onSeek, duration = 
             return <button key={row.id} type="button" data-object="transition" onClick={() => onSelect?.("transitions")} className="template-timeline-label flex w-full items-center gap-1.5 text-left"><Icon className="size-3.5 shrink-0" aria-hidden="true" /><span className="text-[11px]">镜头转场</span></button>;
           }
           if (!clip) throw new Error("时间轴轨道缺少片段");
-          if (clip.effectId === "frame-mask" || clip.effectId === "avatar-mask") {
-            const circular = clip.effectId === "avatar-mask";
+          if (clip.effectId === "frame-mask" || clip.effectId === "avatar-mask" || clip.effectId === "circle-avatar") {
+            const circular = clip.effectId !== "frame-mask";
             const Icon = circular ? Circle : Layers;
             return <button key={row.id} type="button" data-object={clip.effectId} aria-label={circular ? `编辑${clip.label}` : "编辑蒙版轨道"} aria-pressed={selectedId === clip.targetId}
               onClick={() => onSelect?.(clip.targetId!)} className="template-timeline-label flex w-full items-center gap-1.5 text-left"><Icon className="size-3.5 shrink-0" aria-hidden="true" /><span className="text-[11px]">{circular ? clip.label : "蒙版"}</span></button>;

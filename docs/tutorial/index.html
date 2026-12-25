@@ -1,11 +1,11 @@
 <!doctype html>
-<!-- Release-maintained prose reviewed against dev b31445f. capture.ts captures the figures and build-tutorial.mjs embeds them and validates pagination. -->
+<!-- Release-maintained prose reviewed against dev a44bdd7. capture.ts captures the figures and build-tutorial.mjs embeds them and validates pagination. -->
 <html lang="zh-CN">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="reviewed-commit" content="b31445f3a5d9d331889310fb03b2f6f02b353b6a">
-<meta name="reviewed-date" content="2026-12-23">
+<meta name="reviewed-commit" content="a44bdd7a13fe2060a1b95be4ba031cda378d080b">
+<meta name="reviewed-date" content="2026-12-25">
 <title>IntelligentMixVideo 使用教程</title>
 <link rel="stylesheet" href="print.css">
 </head>
@@ -15,7 +15,7 @@
 <h1>手把手做出你的<br>第一个混剪模板</h1>
 <p class="lead">模板就是一套「视频包装」：标题用什么字效、字幕放在哪、是否显示中英双语、镜头如何转场。做好一次，之后出片时就可以反复套用。</p>
 <p class="lead">从连接客户端开始，完成模板、保存 AI 资产，再到操练场生成一条成片，检查实际效果。</p>
-<p><strong>适用于 v0.9.28</strong><br>请使用配套版本的客户端与服务端。</p>
+<p><strong>适用于 v0.9.29</strong><br>请使用配套版本的客户端与服务端。</p>
 <div class="cards">
 <a class="card" href="#new-template"><strong>我要做模板</strong>花字、字体、关键词、时间和转场，从第 3 章开始。</a>
 <a class="card" href="#bilingual-title"><strong>我要做海外视频</strong>先看 3.6 中英双语，再看 6.5 双语 AI 字效。</a>
@@ -23,7 +23,7 @@
 <a class="card" href="#faq"><strong>我遇到了问题</strong>连接、保存、预览与合成问题，见第 8 章。</a>
 </div>
 <div class="note">第一次做模板，先用内置视频调好标题和字幕。保存后到操练场选一个样本，检查成片里的字幕、转场和画面布局。</div>
-<p class="source">内容核对　2026-12-23 · dev b31445f<br>文档构建　{{BUILD_COMMIT}}</p>
+<p class="source">内容核对　2026-12-25 · dev a44bdd7<br>文档构建　{{BUILD_COMMIT}}</p>
 </section>
 
 <section class="page" id="contents">
@@ -34,7 +34,7 @@
 <li><a href="#new-template"><span>03　制作第一个模板</span><span>从新建到保存</span></a></li>
 <li><a href="#bilingual-title"><span>　　3.6 中英双语</span><span>标题、字幕与切分</span></a></li>
 <li><a href="#transitions"><span>　　3.9 镜头转场</span><span>顺序与随机</span></a></li>
-<li><a href="#masks"><span>　　3.12 蒙版与数字人</span><span>上下背景、开场和同屏</span></a></li>
+<li><a href="#masks"><span>　　3.12 蒙版与数字人</span><span>上下背景、圆形蒙版和同屏</span></a></li>
 <li><a href="#manage"><span>04　管理模板</span><span>打开、复制 ID、删除</span></a></li>
 <li><a href="#playground"><span>05　用操练场生成完整视频</span><span>固定样本试片</span></a></li>
 <li><a href="#ai-create"><span>06　用 AI 生成字效</span><span>创建、调参、保存</span></a></li>
@@ -273,26 +273,26 @@
 </section>
 
 <section class="page" id="avatar">
-<h2>圆形开场与素材数字人同屏</h2>
-<h3>圆形开场</h3>
+<h2>圆形蒙版与数字人同屏</h2>
+<h3>在指定时段突出人物</h3>
 <ol>
-<li>在「蒙版」页签选择「圆形蒙版」，添加开场效果。</li>
-<li>在右侧调整开场相关参数，并选择用于预览的数字人视频来源、取景中心。</li>
-<li>播放开头检查头像位置，再保存模板。移除该对象会关闭开场效果。</li>
+<li>在「蒙版」里点「圆形蒙版」。圆外会显示黑底，暂时遮住素材和同屏头像。</li>
+<li>在右栏填写「开始时间（秒）」和「持续时间（秒）」。例如填 5 和 2，蒙版在第 5 秒出现，第 7 秒消失。想从片头开始就填 0。</li>
+<li>选择预览视频和取景中心，拖动进度条检查切换前后的画面。蒙版结束后，素材按当前进度继续播放。</li>
 </ol>
-<p>预览中的取景中心用于示意；正式合成会由服务端定位人脸，不能用编辑器示例代替业务视频验证。</p>
 <h3>素材与数字人同屏</h3>
-<p>在编辑器右栏切换到「画面布局」，开启「素材与数字人同屏」，按用途选择布局。</p>
+<p>在右栏切换到「画面布局」，打开「启用同屏」，选择布局。分别调整中英文字幕的位置，避免挡住人脸。</p>
 <table>
 <thead><tr><th>布局</th><th>实际效果</th><th>重点检查</th></tr></thead>
 <tbody>
 <tr><td>分区同屏</td><td>素材与数字人分别占一个窗口</td><td>窗口位置、尺寸、圆角和字幕位置</td></tr>
 <tr><td>人物叠加</td><td>完整素材画面上叠加人物</td><td>人物大小、位置与背景处理</td></tr>
-<tr><td>圆形头像</td><td>素材画面上叠加圆形头像</td><td>人脸取景、头像大小、是否挡住字幕</td></tr>
+<tr><td>圆形头像</td><td>在素材上显示带原背景的圆形头像</td><td>显示时段、位置、大小和描边</td></tr>
 </tbody>
 </table>
-<p>同屏中另有字幕位置设置。中英文字幕应分别检查，避免与人物重叠。人物预览所需抠像资源不可用时，会降级为带背景视频。</p>
-<div class="note">同屏主要用于包含数字人的标准合成，并在命中素材的区间生效；纯素材模式不使用该布局。未命中素材时可能回到全屏数字人。同屏区间及进出同屏时不使用转场，须在操练场看完整结果。</div>
+<p>选择「圆形头像」后，单独设置头像的开始时间和持续时间。时长留空可持续到片尾。用数字人窗口调整位置和大小，选好描边颜色，宽度填 0 可关闭描边。点时间轴上的头像轨道可返回这些设置。</p>
+<p>预览取景只供参考，正式合成会自动定位人脸。如果其他两种布局的抠像预览暂时保留了背景，网络恢复后可点「重试 IMS 预览」。</p>
+<div class="note">标准合成仅在命中素材时同屏，其他时段显示完整数字人。纯素材模式忽略同屏设置。进出同屏时不使用转场，请在操练场检查成片。</div>
 </section>
 
 <section class="page" id="manage">
@@ -501,7 +501,7 @@
 <li><strong>确认保存。</strong>顶栏显示「已保存」，主页能重新找到模板。</li>
 <li><strong>检查实际文案长度。</strong>用接近业务内容的示例，避免只看几个短字就交付。</li>
 <li><strong>检查中英两套文字。</strong>开启对应双语，位置不重叠；双语资产绑定中文用途，英文没有冲突的独立字效。</li>
-<li><strong>检查蒙版和人物。</strong>文字没有被背景条或人物挡住，同屏各区间和开场效果符合预期。</li>
+<li><strong>检查蒙版和人物。</strong>确认文字没有被遮挡，圆形蒙版和同屏头像按设定时段出现、消失。</li>
 <li><strong>生成一条完整试片。</strong>在操练场检查切分、翻译、关键词、转场、字体和视频结尾。</li>
 <li><strong>在手机上看一遍。</strong>字幕清楚，重要文字避开平台按钮和文案覆盖区。</li>
 <li><strong>交付模板 ID。</strong>附上模板名称、用途和试片，告诉使用方应连接哪个服务。</li>

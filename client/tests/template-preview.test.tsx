@@ -98,7 +98,8 @@ function AvatarPreviewEditor({ initial, media = sampleMedia }: { initial: Draft;
 test.each([
   ["圆边羽化", "", "0"],
   ["头部圆形留量（倍）", "", "1.8"],
-  ["开场时长（秒）", "", "3"],
+  ["开始时间（秒）", "-1", "5"],
+  ["持续时间（秒）", "", "3"],
   ["圆边羽化", "0.3", "0.1"],
 ])("%s 从无效值 %s 修正为 %s 自动恢复预览", async (label, invalid, valid) => {
   spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue();
@@ -133,8 +134,14 @@ test.each([
   expect(screen.queryByText(/已切换基础视频预览/)).toBeNull();
 });
 
+test("片尾只剩最后一帧时，圆形蒙版的起止时间仍能区分", () => {
+  const draft = { ...newDraft(), avatar_effects: { ...defaultAvatarEffects(), openingEnabled: true, openingStart: 29.97 } };
+  render(<AppliedEffects draft={draft} catalog={[]} resolved={resolveTemplate(draft, previewContext(sampleMedia))} selected={null} onSelect={() => {}} />);
+  expect(screen.getByText("29.967～30 秒")).toBeTruthy();
+});
+
 // 无效输入不得污染其他草稿消费者；换媒体仍生成完整轨道，真实 SDK 失败后基础预览仍用有效几何。
-test.each([["开场时长（秒）", ""], ["头部圆形留量（倍）", ""], ["圆边羽化", "0.3"]])("%s 输入 %s 后换媒体仍保留对象、轨道及基础蒙版", async (label, invalid) => {
+test.each([["持续时间（秒）", ""], ["头部圆形留量（倍）", ""], ["圆边羽化", "0.3"]])("%s 输入 %s 后换媒体仍保留对象、轨道及基础蒙版", async (label, invalid) => {
   spyOn(HTMLImageElement.prototype, "decode").mockResolvedValue();
   spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue({ drawImage() {} } as unknown as CanvasRenderingContext2D);
   spyOn(HTMLCanvasElement.prototype, "toDataURL").mockReturnValue("data:image/png;base64,cHJldmlldw==");
@@ -144,7 +151,7 @@ test.each([["开场时长（秒）", ""], ["头部圆形留量（倍）", ""], [
   await act(async () => player.emit("canplay"));
   const rows = rowObjects();
   fireEvent.change(screen.getByLabelText(label), { target: { value: invalid } });
-  expect(screen.getByText("开场显示 · 2 秒")).toBeTruthy();
+  expect(screen.getByText("0～2 秒")).toBeTruthy();
   const media: PreviewMedia = [{ ...sampleMedia[0], url: "http://localhost/updated-0.mp4" }, sampleMedia[1], sampleMedia[2]];
   view.rerender(<AvatarPreviewEditor initial={initial} media={media} />);
   await waitFor(() => { expect(FakePlayer.last).not.toBe(player); expect(FakePlayer.last?.setTimeline).toHaveBeenCalledTimes(1); });
@@ -156,7 +163,7 @@ test.each([["开场时长（秒）", ""], ["头部圆形留量（倍）", ""], [
   expect(screen.getByLabelText<HTMLInputElement>(label).value).toBe(invalid);
   expect(JSON.stringify(next.setTimeline.mock.calls[0][0])).toContain("updated-0.mp4");
   await act(async () => next.emit("renderError", { error: "测试渲染失败" }));
-  for (const name of ["圆形开场预览", "数字人同屏预览"]) {
+  for (const name of ["圆形蒙版预览", "数字人同屏预览"]) {
     const mask = screen.getByLabelText<HTMLVideoElement>(name).style.maskImage;
     expect(mask).toContain("radial-gradient");
     expect(mask).not.toContain("NaN");
@@ -411,13 +418,63 @@ test("工作区传入预览圆心和羽化后刷新 SDK 并暂停回零，不改
   expect(JSON.stringify(draft)).toBe(original);
 });
 
-// 开启抠像也不能把字体、埋点或不明网络错误误判成模型故障；后续合法参数仍可更新同一 SDK。
-test("无关 Promise 拒绝不使抠像和 IMS 时间线降级", async () => {
+/** 模拟 SDK 脚本加载后立即创建模型，调用方控制初始化完成时间。 */
+function loadMattingModel(frame: HTMLIFrameElement, pending: Promise<unknown>) {
+  const loader = { createHandler: () => pending };
+  Reflect.set(frame.contentWindow!, "TensorflowLoader", loader);
+  const script = frame.contentDocument!.createElement("script");
+  script.src = "https://g.alicdn.com/sdk/wasm/starry/tensorflow/tensorflowLoader.iife.js";
+  const event = new Event("load");
+  Object.defineProperty(event, "target", { value: script });
+  frame.contentDocument!.dispatchEvent(event);
+  return loader.createHandler();
+}
+
+// 模型比 SDK 首帧晚到时，不能提前交接。恢复后须重绘暂停位置并得到新的 canplay，不能擅自播放。
+test("抠像重试等待新模型完成，在原来的暂停位置重绘后才就绪", async () => {
+  const draft = { ...newDraft(), split_screen: { ...defaultSplitScreen(), enabled: true, layout: "overlay" as const }, avatar_effects: { ...defaultAvatarEffects(), removeBackground: true } };
+  const { player } = await mountWithSdk(draft);
+  fireEvent.change(screen.getByLabelText("预览进度"), { target: { value: "3" } });
+  const frame = screen.getByTitle<HTMLIFrameElement>("模板预览播放器");
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  expect(loadMattingModel(frame, pending)).toBe(pending);
+  await act(async () => player.finishTimeline());
+  await act(async () => player.emit("canplay"));
+  expect(player.currentTime).toBe(0);
+  const canvas = screen.getByLabelText("模板视频预览");
+  expect(canvas.dataset.coverReady).toBe("false");
+  await act(async () => finish());
+  await waitFor(() => expect(player.currentTime).toBe(3));
+  expect(canvas.dataset.coverReady).toBe("false");
+  await act(async () => player.emit("canplay"));
+  await waitFor(() => expect(canvas.dataset.coverReady).toBe("true"));
+  expect(screen.getByLabelText<HTMLInputElement>("预览进度").value).toBe("3");
+  expect(player.play).not.toHaveBeenCalled();
+});
+
+// 用户可以在模型下载期间停用抠像，新时间线无需等旧模型完成或超时。
+test("抠像模型未返回时关闭抠像，普通预览直接就绪", async () => {
   const draft = { ...newDraft(), split_screen: { ...defaultSplitScreen(), enabled: true, layout: "overlay" as const }, avatar_effects: { ...defaultAvatarEffects(), removeBackground: true } };
   const { view, player } = await mountWithSdk(draft);
   await act(async () => player.finishTimeline());
   await act(async () => player.emit("canplay"));
+  view.rerender(<TemplatePreview {...props({ ...draft, avatar_effects: { ...draft.avatar_effects, removeBackground: false } })} />);
+  await waitFor(() => expect(player.setTimeline).toHaveBeenCalledTimes(2));
+  await act(async () => player.finishTimeline());
+  await act(async () => player.emit("canplay"));
+  expect(screen.getByText("预览已就绪，点击播放查看效果")).toBeTruthy();
+  expect(player.destroy).not.toHaveBeenCalled();
+});
+
+// 开启抠像也不能把字体、埋点或不明网络错误误判成模型故障；后续合法参数仍可更新同一 SDK。
+test("无关 Promise 拒绝不使抠像和 IMS 时间线降级", async () => {
+  const draft = { ...newDraft(), split_screen: { ...defaultSplitScreen(), enabled: true, layout: "overlay" as const }, avatar_effects: { ...defaultAvatarEffects(), removeBackground: true } };
+  const { view, player } = await mountWithSdk(draft);
   const frame = screen.getByTitle<HTMLIFrameElement>("模板预览播放器");
+  await loadMattingModel(frame, Promise.resolve());
+  await act(async () => player.finishTimeline());
+  await act(async () => player.emit("canplay"));
   for (const reason of [new TypeError("Failed to fetch https://g.alicdn.com/font/x.woff2"), new Error("analytics request failed"), new TypeError("Failed to fetch")]) {
     await act(async () => frame.contentWindow!.dispatchEvent(Object.assign(new Event("unhandledrejection"), { reason })));
     expect(screen.queryByText(/已切换基础视频预览/)).toBeNull();

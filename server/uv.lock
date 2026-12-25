@@ -1232,7 +1232,7 @@ wheels = [
 
 [[package]]
 name = "imv-server"
-version = "0.9.28"
+version = "0.9.29"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },

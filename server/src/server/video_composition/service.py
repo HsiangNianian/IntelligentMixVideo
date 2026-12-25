@@ -25,7 +25,7 @@ from . import client_overlay, ims, media, playground, public_http, remotion, sto
 from .errors import CompositionError, remaining
 from .execution_log import close_logs, exception_details, log_dispatch_error, recover_logs
 from .matching import Matching, payload, validated_matches
-from .playback import material_intervals
+from .playback import material_intervals, visible_split_intervals
 from .schema import CompositionRequest, MatchCallback, MatchedSegment, PlaygroundRequest, PositiveSeconds, Segment, TaskResponse
 from .segmented import SegmentedRequest, plan_groups, static_template
 from .settings import DEFAULT_COMPOSITION_CONCURRENCY, ClientSettings, Settings, ZosSettings
@@ -788,9 +788,7 @@ class Job:
             inputs["material_fills"] = data.get("material_fills", [])
         layout = data["template"].get("split_screen") or {}
         avatar_effects = data["template"].get("avatar_effects") or {}
-        needs_circle = layout.get("enabled") and layout.get("layout") == "circle" and bool(
-            material_intervals(data.get("matches", []), data["duration_ms"] / 1000))
-        if request.composition_mode == "standard" and (avatar_effects.get("openingEnabled") or needs_circle):
+        if request.composition_mode == "standard" and (avatar_effects.get("openingEnabled") or avatar.circle_intervals(data)):
             if "avatar_opening" not in data:
                 opening = await self.runtime.step(self.record, "avatar_opening", lambda: avatar.prepare(
                     self.record["task_id"], data, self.settings.composition_http_timeout_seconds), {
@@ -801,11 +799,11 @@ class Job:
                 data = self.record["data"]
             inputs["avatar_opening"] = data["avatar_opening"]
         else:
-            await self.runtime.log(self.record, "step_skipped", step="avatar_opening", output={"reason": "当前模式、开场或圆形同屏无需人脸定位"})
+            await self.runtime.log(self.record, "step_skipped", step="avatar_opening", output={"reason": "当前模式、圆形蒙版或圆形同屏无需人脸定位"})
         if request.composition_mode == "standard" and layout.get("enabled"):
-            if layout.get("layout") != "circle" and avatar_effects.get("removeBackground") and any(
-                end > (data.get("avatar_opening") or {}).get("duration", 0)
-                for _, end in material_intervals(data.get("matches", []), data["duration_ms"] / 1000).values()
+            if layout.get("layout") != "circle" and avatar_effects.get("removeBackground") and visible_split_intervals(
+                material_intervals(data.get("matches", []), data["duration_ms"] / 1000).values(), data.get("avatar_opening"),
+                duration=data["duration_ms"] / 1000, fps=data["output"]["fps"],
             ) and data["output"]["region_id"] not in ("cn-beijing", "cn-shanghai", "cn-hangzhou"):
                 raise CompositionError("avatar_matting_region_unsupported", "数字人抠像仅支持 IMS 北京、上海、杭州地域", "assembling")
             if "split_assets" not in data:
