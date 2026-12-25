@@ -7,7 +7,7 @@ import { previewHeadCircle } from "@/features/templates/avatarPreview";
 import { BasicVideoPreview } from "@/features/templates/BasicVideoPreview";
 import { newDraft, type Draft } from "@/features/templates/model";
 import type { PlaybackHandle } from "@/features/templates/previewClock";
-import { defaultSplitScreen } from "@/features/templates/splitScreen";
+import { CIRCLE_AVATAR_OBJECT_ID, defaultSplitScreen } from "@/features/templates/splitScreen";
 import { PreviewTimeline } from "@/features/templates/PreviewTimeline";
 import { buildPreviewRows, buildTimeline } from "@/features/templates/timeline";
 import { previewContext, resolveTemplate } from "@/features/templates/tracks";
@@ -140,8 +140,9 @@ test("头像和自选色描边按帧显隐，回拖、跨素材和黑底蒙版�
   expect(avatars.VideoTrackClips.map((clip) => [clip.TimelineIn, clip.TimelineOut, clip.In])).toEqual([[8.5, 9.5, 8.5], [10.5, 12.5, 0.5]]);
   expect(rings.VideoTrackClips.map((clip) => [clip.TimelineIn, clip.TimelineOut])).toEqual([[8.5, 9.5], [10.5, 12.5]]);
   expect(decodeURIComponent(rings.VideoTrackClips[0].MediaURL)).toContain('fill="#20ad67"');
-  expect(buildPreviewRows(timeline).find((row) => row.id === "circle-avatar")?.actions.map(({ start, end }) => [start, end]))
-    .toEqual([[8.5, 9.5], [10.5, 12.5]]);
+  const actions = buildPreviewRows(timeline).find((row) => row.id === CIRCLE_AVATAR_OBJECT_ID)!.actions;
+  expect(actions.map(({ start, end }) => [start, end])).toEqual([[8.5, 9.5], [10.5, 12.5]]);
+  expect(actions.every(({ id, targetId }) => id.startsWith("layout:") && targetId === CIRCLE_AVATAR_OBJECT_ID)).toBe(true);
   expect(timeline.SubtitleTracks[1].SubtitleTrackClips.map(({ TimelineIn, Y }) => [TimelineIn, Y]))
     .toEqual([[0, 0.82], [8.5, 0.62], [9.5, 0.82], [10.5, 0.62], [12.5, 0.82]]);
   const ref = createRef<PlaybackHandle>();
@@ -166,7 +167,7 @@ test("头像留空持续到片尾，零描边不生成装饰，越过片尾只�
   const hidden = buildTimeline(draft, [], sampleMedia, resolveTemplate(draft, previewContext(sampleMedia)));
   expect(hidden.VideoTracks).toHaveLength(1);
   expect(hidden.VideoTracks[0].VideoTrackClips).toHaveLength(3);
-  expect(buildPreviewRows(hidden).some((row) => row.id === "circle-avatar")).toBe(false);
+  expect(buildPreviewRows(hidden).some((row) => row.id === CIRCLE_AVATAR_OBJECT_ID)).toBe(false);
 });
 
 // 片中蒙版跨过素材切点，只遮住指定区间。数字人按源时钟循环，字幕在边界切换位置。

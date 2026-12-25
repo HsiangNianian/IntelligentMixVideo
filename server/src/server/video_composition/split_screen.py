@@ -29,7 +29,8 @@ def border_image(rect: dict, color: str) -> Image.Image:
     draw = ImageDraw.Draw(image)
     r, b = rect["radius"] * 2, rect["border"] * 2
     draw.rounded_rectangle((0, 0, w * 2 - 1, h * 2 - 1), radius=r, fill=color)
-    if b < min(w, h):
+    # Pillow 包含矩形右下端点，分数描边接近半径时内框可能已无可清空的像素。
+    if 2 * b <= min(w, h) * 2 - 1:
         draw.rounded_rectangle((b, b, w * 2 - 1 - b, h * 2 - 1 - b), radius=max(0, r - b), fill=(0, 0, 0, 0))
     return image.resize((w, h), Image.Resampling.LANCZOS)
 

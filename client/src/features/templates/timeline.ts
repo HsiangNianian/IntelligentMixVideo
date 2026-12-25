@@ -18,7 +18,7 @@ import { previewVideos } from "./media";
 import type { ClipSlot } from "./clips";
 import { previewFont } from "./fonts";
 import { FRAME_MASK_OBJECT_ID, frameMaskImage, frameMaskRects } from "./frameMask";
-import { previewRect, borderSvg, previewMaterial, previewMaskUrl, type ScreenPoint } from "./splitScreen";
+import { CIRCLE_AVATAR_OBJECT_ID, previewRect, borderSvg, previewMaterial, previewMaskUrl, type ScreenPoint } from "./splitScreen";
 import { defaultAvatarEffects, validateAvatarEffects } from "./avatarEffects";
 import { inSplitScreen, previewHeadCircle, previewCircleMaskUrl } from "./avatarPreview";
 
@@ -66,8 +66,8 @@ export function buildPreviewRows(timeline: ReturnType<typeof buildTimeline>): (O
     ...timeline.avatarMask, movable: false, flexible: false,
     label: "圆形蒙版", effectName: "圆形蒙版", url: "", sourceIn: 0, sourceOut: 0,
   }] });
-  if (timeline.circleSpans?.length) rows.push({ id: "circle-avatar", actions: timeline.circleSpans.map((span, index) => ({
-    id: `circle-avatar-${index}`, targetId: "circle-avatar", effectId: "circle-avatar", ...span,
+  if (timeline.circleSpans?.length) rows.push({ id: CIRCLE_AVATAR_OBJECT_ID, actions: timeline.circleSpans.map((span, index) => ({
+    id: `${CIRCLE_AVATAR_OBJECT_ID}:${index}`, targetId: CIRCLE_AVATAR_OBJECT_ID, effectId: "circle-avatar", ...span,
     movable: false, flexible: false, label: "圆形头像", url: "", sourceIn: 0, sourceOut: 0,
   })) });
   return groupTransitionRows(rows);

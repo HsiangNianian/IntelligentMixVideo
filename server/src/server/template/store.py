@@ -20,6 +20,7 @@ from ..remotion_templates.categories import BILINGUAL_PROP, bilingual as is_bili
 from ..remotion_templates.store import Conflict
 from . import covers, images
 from .schema import EffectTrack, Template, TemplateCover, TemplateSave, TemplateSummary, completeness_error, effect_catalog
+from .split_screen import SplitScreen
 
 # 旧服务端严格校验配置 JSON，图片显示方式单独按栏和图片引用保存。
 metadata = MetaData()
@@ -271,6 +272,11 @@ def save_template(data: TemplateSave, cover_source: str | None = None) -> Templa
                     # 旧版仍会提交窗口位置，但不认识圆形头像时段及描边。
                     if "circle_avatar" not in data.split_screen.model_fields_set and "circleAvatar" in previous:
                         configuration["split_screen"]["circleAvatar"] = previous["circleAvatar"]
+                    # 新窗口与继承的布局或描边必须一起校验，避免写入后读取模板才发现半径不足。
+                    try:
+                        SplitScreen.model_validate(configuration["split_screen"])
+                    except ValidationError as exc:
+                        raise HTTPException(422, f"同屏布局无效：{validation_message(exc)}") from exc
                 # 旧客户端会重发留量和时长，但不知道圆形蒙版的起点。显式传 0 才移回片头。
                 if data.avatar_effects is not None and "opening_start" not in data.avatar_effects.model_fields_set:
                     configuration["avatar_effects"]["openingStart"] = previous_config.get("avatar_effects", {}).get("openingStart", 0)

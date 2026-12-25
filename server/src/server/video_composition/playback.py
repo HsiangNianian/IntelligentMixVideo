@@ -26,12 +26,18 @@ def material_intervals(matches: list[dict], duration: float) -> dict[int, tuple[
     return intervals
 
 
-def mask_bounds(opening: dict | None) -> tuple[float, float]:
-    """读取检测时固定的圆形蒙版时段；旧快照从零开始，仅有同屏头像时不遮挡画面。"""
+def mask_bounds(opening: dict | None, *, duration: float, fps: int) -> tuple[float, float]:
+    """从快照还原帧边界，消除时长相减再相加的误差，保留裁到实际片尾的不足一帧。"""
     if not opening or not opening["duration"]:
         return 0, 0
     start = opening.get("start", 0)
-    return start, start + opening["duration"]
+    end = start + opening["duration"]
+    return start, duration if abs(end - duration) < 1e-8 else round(end * fps) / fps
+
+
+def overlay_out(end: float, duration: float) -> float:
+    """IMS 出点包含该时刻，中间切点退一个最小单位，片尾保持完整。"""
+    return round(end - 0.0001, 4) if end < duration else end
 
 
 def visible_split_intervals(intervals: Iterable[tuple[float, float]], opening: dict | None, *,
@@ -45,7 +51,7 @@ def visible_split_intervals(intervals: Iterable[tuple[float, float]], opening: d
         first = frame / fps
         if circle.duration is not None and circle.duration < duration:
             last = min(duration, (frame + max(1, floor(circle.duration * fps + 0.5))) / fps)
-    left, right = mask_bounds(opening)
+    left, right = mask_bounds(opening, duration=duration, fps=fps)
     visible = []
     for start, end in intervals:
         start, end = max(start, first), min(end, last)
@@ -56,4 +62,5 @@ def visible_split_intervals(intervals: Iterable[tuple[float, float]], opening: d
                 visible[-1] = (visible[-1][0], b)
             else:
                 visible.append((a, b))
-    return visible
+    # 先合并相邻素材，再剔除 IMS 出点修正后没有正时长的碎片，避免截短连续显示的人像。
+    return [(a, b) for a, b in visible if a < overlay_out(b, duration)]

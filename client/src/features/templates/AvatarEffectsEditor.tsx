@@ -1,5 +1,5 @@
 /** 圆形蒙版入口与右侧设置；取景参数仅作用于预览，留量与羽化随模板保存。 */
-import { useEffect, useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode, type RefObject } from "react";
 import { X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -10,12 +10,19 @@ import type { ScreenPoint } from "./splitScreen";
 import { RemoveObjectButton } from "./RemoveObjectButton";
 
 /** 效果数值保留本地输入；只有原生范围校验通过才写入共享草稿，保存入口仍检查未完成输入。 */
-export function AvatarNumberInput({ label, value, min, max, step, onChange, onClear }: {
+export function AvatarNumberInput({ ref, label, value, min, max, step, onChange, onClear }: {
+  ref?: RefObject<HTMLInputElement | null>;
   label: string; value: number | undefined; min: number; max?: number; step: number | "any"; onChange: (value: number) => void; onClear?: () => void;
 }) {
   const [input, setInput] = useState({ text: String(value ?? ""), invalid: false });
   useEffect(() => setInput({ text: String(value ?? ""), invalid: false }), [value]);
-  return <label className="block space-y-1 text-xs">{label}<Input data-avatar-effect aria-label={label} aria-invalid={input.invalid} type="number" min={min} max={max} step={step} required={!onClear} placeholder={onClear ? "到片尾" : undefined} value={input.text}
+  // 撤销尺寸时上限可能变化而已存描边不变。超限输入恢复合法后，以这次编辑或历史快照中的值为准。
+  useEffect(() => {
+    if (max !== undefined && input.invalid && ref?.current?.validity.valid) {
+      setInput({ text: String(value ?? ""), invalid: false });
+    }
+  }, [input.invalid, max, ref, value]);
+  return <label className="block space-y-1 text-xs">{label}<Input ref={ref} data-avatar-effect aria-label={label} aria-invalid={input.invalid} type="number" min={min} max={max} step={step} required={!onClear} placeholder={onClear ? "到片尾" : undefined} value={input.text}
     onKeyDown={(event) => { if (event.key === "Enter") event.preventDefault(); }}
     onChange={(event) => {
       const valid = event.currentTarget.validity.valid;

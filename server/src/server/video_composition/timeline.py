@@ -12,7 +12,7 @@ from ..remotion_templates.categories import bilingual as is_bilingual
 from ..template.schema import CATEGORY_PARAMETERS, EffectTemplateEditor, EffectTrack, Template, active_tracks
 from ..template.timing import ClipContext, TimelineContext, resolve_template, resolve_track
 from ..template.transitions import select_transitions
-from .playback import mask_bounds, material_intervals, visible_split_intervals
+from .playback import mask_bounds, material_intervals, overlay_out, visible_split_intervals
 from .schema import CompositionRequest, MatchedSegment, PositiveSeconds, Segment
 from .split_screen import window_clip, border_clip
 
@@ -105,7 +105,6 @@ def build_timeline(
     matched = TypeAdapter(list[MatchedSegment]).validate_python(matches) if standard else []
     layout = template.split_screen if standard and template.split_screen and template.split_screen.enabled else None
     opening = avatar_opening if standard and template.avatar_effects and template.avatar_effects.opening_enabled else None
-    opening_start, opening_end = mask_bounds(opening)
     circle = avatar_opening if layout and layout.layout == "circle" else None
     circle_missing = bool(layout and layout.layout == "circle" and not circle)
     cutout = bool(layout and layout.layout != "circle" and template.avatar_effects and template.avatar_effects.remove_background)
@@ -117,6 +116,7 @@ def build_timeline(
     if not all(type(v) is int and v > 0 for v in (width, height, fps)) or fps > 60:
         raise ValueError("输出尺寸或帧率无效")
     duration = TypeAdapter(PositiveSeconds).validate_python(duration_ms) / 1000
+    opening_start, opening_end = mask_bounds(opening, duration=duration, fps=fps)
     by_id = {item.id: item for item in template.effects}
     if len(by_id) != len(template.effects):
         raise ValueError("模板效果快照包含重复引用")
@@ -293,8 +293,7 @@ def build_timeline(
     # 只改显示终点，源 In/Out、业务边界与总时长不变，避免切换帧出现大小两个人像。
     for row in overlay_tracks:
         for clip in row["VideoTrackClips"]:
-            if clip["TimelineOut"] < duration:
-                clip["TimelineOut"] = round(clip["TimelineOut"] - 0.0001, 4)
+            clip["TimelineOut"] = overlay_out(clip["TimelineOut"], duration)
     timeline["VideoTracks"].extend(overlay_tracks)
     if template.frame_mask and any(bar.enabled and floor(height * bar.height / 100 + 0.5) > 0 for bar in (template.frame_mask.top, template.frame_mask.bottom)):
         if not frame_mask_url:
@@ -406,7 +405,7 @@ def build_timeline(
                     touches = split and any(a < end and b > segment.start for a, b in intervals.values())
                     for left, right in zip(cuts, cuts[1:]):
                         part = {**clip, "TimelineIn": left,
-                                "TimelineOut": round(right - 0.0001, 4) if touches and right < duration else right}
+                                "TimelineOut": overlay_out(right, duration) if touches else right}
                         # 切点之间布局一致，取中点判断，可忽略被舍去的浮点碎片。
                         if split and shown((left + right) / 2):
                             point = layout.subtitle_en if track.language == "en" else layout.subtitle

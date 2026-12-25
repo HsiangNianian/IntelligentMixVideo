@@ -15,6 +15,8 @@ from .settings import ZosSettings
 from .zos import object_prefix, upload_public
 
 MODEL = Path(__file__).with_name("models") / "face_detection_yunet_2023mar.onnx"
+# 头像和蒙版允许的最短配置时长。与素材、片尾取交集后可能只剩几毫秒。
+MIN_SAMPLE_SECONDS = 0.1
 
 
 def locate(content: bytes, config: AvatarEffects) -> dict | None:
@@ -61,7 +63,7 @@ def circle_intervals(data: dict) -> list[tuple[float, float]]:
 
 
 async def prepare(task_id: str, data: dict, timeout: float) -> dict | None:
-    """优先采样黑底蒙版；单独设置头像时采样首段实际同屏画面，旧布局沿用片头定位。"""
+    """优先采样黑底蒙版；单独设置头像时优先选首段足够长的同屏画面，旧布局沿用片头定位。"""
     config = AvatarEffects.model_validate(data["template"].get("avatar_effects") or {})
     fps = data["output"]["fps"]
     duration = data["duration_ms"] / 1000
@@ -77,15 +79,17 @@ async def prepare(task_id: str, data: dict, timeout: float) -> dict | None:
         if not spans and (config.opening_enabled or layout.get("layout") == "circle"):
             return None
         if spans and SplitScreen.model_validate(layout).circle_avatar:
-            start, end = spans[0]
+            start, end = next((span for span in spans if span[1] - span[0] >= MIN_SAMPLE_SECONDS), spans[0])
             seconds = min(end - start, 2)
         else:
             start, seconds = 0, min(duration, sample_frames / fps)
+    # 保留起点前的解码帧。fps 从相对时间零开始，向上取整使每个采样点取覆盖它的源帧，片尾也可用。
+    rate, frames = (fps, 1) if seconds < MIN_SAMPLE_SECONDS else (8 / seconds, 8)
     command = ["ffmpeg", "-v", "error", "-protocol_whitelist", "http,https,tcp,tls,httpproxy",
-               "-rw_timeout", str(int(timeout * 1_000_000)), "-ss", str(start), "-i", data["request"]["videoUrl"],
+               "-rw_timeout", str(int(timeout * 1_000_000)), "-ss", str(start), "-noaccurate_seek", "-i", data["request"]["videoUrl"],
                "-t", str(seconds), "-an", "-vf",
-               f"fps={8 / seconds},scale=iw*sar:ih,setsar=1,scale=640:640:force_original_aspect_ratio=decrease:force_divisible_by=2",
-               "-frames:v", "8", "-threads", "1", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"]
+               f"fps={rate}:start_time=0:round=up,scale=iw*sar:ih,setsar=1,scale=640:640:force_original_aspect_ratio=decrease:force_divisible_by=2",
+               "-frames:v", str(frames), "-threads", "1", "-f", "image2pipe", "-c:v", "mjpeg", "pipe:1"]
     process = None
     try:
         process = await asyncio.create_subprocess_exec(*command, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)

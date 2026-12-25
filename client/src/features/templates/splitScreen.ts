@@ -1,6 +1,9 @@
 /** 同屏布局的默认值、保存校验及预览几何；与服务端 template/split_screen.py 使用相同单位。 */
 import { apiBase } from "@/lib/api-base";
 
+/** 冒号不属于业务轨道 ID 的字符集，保证布局选中目标与用户轨道分离。 */
+export const CIRCLE_AVATAR_OBJECT_ID = "layout:circle-avatar";
+
 export interface ScreenPoint { x: number; y: number }
 export interface ScreenWindow extends ScreenPoint {
   width: number;
@@ -42,6 +45,11 @@ export function defaultSplitScreen(): SplitScreen {
   };
 }
 
+/** 窗口短边的一半，按 1080 × 1920 画布换算圆角和描边的像素上限。 */
+export function windowRadius(window: ScreenWindow) {
+  return Math.min(window.width * 10.8, window.height * 19.2) / 2;
+}
+
 /** 保存边界一次校验；编辑中的无效输入不替换当前有效布局。 */
 export function validateSplitScreen(value: SplitScreen): void {
   const color = (text: string) => /^#[0-9a-f]{6}$/i.test(text);
@@ -51,7 +59,7 @@ export function validateSplitScreen(value: SplitScreen): void {
   if (circle) {
     if (!Number.isFinite(circle.start) || circle.start < 0 || (circle.duration !== undefined && (!Number.isFinite(circle.duration) || circle.duration < 0.1)))
       throw new Error("头像开始时间须为非负秒数，持续时间至少为 0.1 秒或留空到片尾");
-    const limit = Math.min(value.avatar.width * 10.8, value.avatar.height * 19.2) / 2;
+    const limit = windowRadius(value.avatar);
     if (!Number.isFinite(circle.borderWidth) || circle.borderWidth < 0 || (value.layout === "circle" && circle.borderWidth > limit) || !color(circle.borderColor))
       throw new Error("头像描边宽度须在零和圆形半径之间，颜色须为六位十六进制色值");
   }
@@ -60,7 +68,7 @@ export function validateSplitScreen(value: SplitScreen): void {
   for (const window of [value.material, value.avatar]) {
     if (![window.width, window.height].every((n) => Number.isFinite(n) && n > 0 && n <= 100)
       || window.x + window.width > 100 || window.y + window.height > 100) throw new Error("同屏窗口必须完整位于画布内");
-    const limit = Math.min(window.width * 10.8, window.height * 19.2) / 2;
+    const limit = windowRadius(window);
     if (![window.radius, window.borderWidth].every((n) => Number.isFinite(n) && n >= 0 && n <= limit)
       || !color(window.borderColor) || !["Contain", "Cover"].includes(window.fit)) throw new Error("同屏圆角、边框或显示方式无效");
   }

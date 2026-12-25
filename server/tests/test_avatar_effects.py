@@ -1,5 +1,7 @@
 """圆形蒙版、圆形头像时段与描边、IMS 抠像和模板契约回归；pytest tests/test_avatar_effects.py，隔离外部服务。"""
 import asyncio
+import shutil
+import subprocess
 from copy import deepcopy
 from io import BytesIO
 from types import SimpleNamespace
@@ -122,6 +124,32 @@ def test_middle_mask_preserves_source_progress_and_subtitle_positions(compositio
     assert [(item["visible_start_frame"], item["visible_end_frame"]) for item in instances] == [(30, 45), (45, 75), (75, 90)]
     assert instances[0]["host"] == instances[2]["host"] != instances[1]["host"]
     assert {(item["start_frame"], item["duration_frames"]) for item in instances} == {(30, 60)}
+
+
+def test_circle_fully_hidden_at_same_end_frame(composition_case):
+    """两段都在第 51 帧结束。还原时长的浮点误差不能生成倒置的头像或描边片段。"""
+    case = opening(enable(composition_case), 1.7 - 0.4)
+    case["template"]["avatar_effects"].update(openingStart=0.4, openingDuration=1.3)
+    case["avatar_opening"]["start"] = 0.4
+    case["template"]["split_screen"].update(layout="circle", circleAvatar={"start": 1, "duration": 0.7, "borderWidth": 6})
+    assert avatar.circle_intervals({**case, "output": {"fps": 30}}) == []
+    case["split_assets"] = None
+    timeline, _ = build_timeline(**case)
+    _, black, mask = timeline["VideoTracks"]
+    assert black["VideoTrackClips"][0]["TimelineOut"] == 1.6999
+    assert mask["VideoTrackClips"][0]["Out"] == 1.7
+
+
+def test_circle_ignores_isolated_subtick_intersection(composition_case):
+    """不足 IMS 出点精度的交集单独存在时跳过，紧接下一段素材时仍从原起点连续显示。"""
+    case = enable(composition_case)
+    case["template"]["split_screen"].update(layout="circle", circleAvatar={"start": 1, "duration": 1})
+    data = {**case, "output": {"fps": 30}}
+    first, second = case["matches"]
+    first.update(matched_candidate_start_time=1, matched_candidate_end_time=1.00004)
+    assert avatar.circle_intervals(data) == []
+    second.update(matched_candidate_start_time=1.00004, matched_candidate_end_time=2)
+    assert avatar.circle_intervals(data) == [(1, 2)]
 
 
 @pytest.mark.parametrize("fps", [25, 30])
@@ -303,6 +331,51 @@ async def test_mask_past_end_skips_detection_unless_circle_needed(composition_ca
 
 
 @pytest.mark.anyio
+@pytest.mark.skipif(not shutil.which("ffmpeg"), reason="真实抽帧需要 FFmpeg")
+@pytest.mark.parametrize("mode, red", [("later", "gte(n,100)"), ("only", "eq(n,37)"), ("mask", "eq(n,99)")])
+async def test_short_circle_samples_visible_source_frame(composition_case, tmp_path, monkeypatch, mode, red):
+    """仅目标画面为红色。有长段时跳过 5ms 首段，否则取覆盖起点的源帧，包括片尾蒙版。"""
+    source = tmp_path / "colors.mp4"
+    # 25 fps 的第 37、99 帧分别覆盖 1.5 秒、119/30 秒，第二段从第 100 帧开始。
+    mask = mode == "mask"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i",
+                    f"color=blue:size=160x90:rate=25:duration={4 if mask else 6},drawbox=color=red:t=fill:enable='{red}'",
+                    "-c:v", "mpeg4", str(source)], check=True, timeout=15)
+    case = enable(composition_case)
+    case["template"]["avatar_effects"] = {"openingEnabled": mask, "openingStart": 119 / 30}
+    case["template"]["split_screen"].update(layout="circle", circleAvatar={"start": 1.5})
+    if mode == "only":
+        case["template"]["split_screen"]["circleAvatar"]["duration"] = 1
+    case["matches"][0].update(matched_candidate_start_time=1, matched_candidate_end_time=1.505)
+    data = {**case, "output": {"fps": 30}, "duration_ms": 4000 if mask else 6000}
+    spawn = asyncio.create_subprocess_exec
+
+    async def local_video(*args, **kwargs):
+        """只替换输入和网络选项，保留生产抽帧参数和超时。"""
+        command = list(args)
+        command[command.index("-i") + 1] = str(source)
+        del command[command.index("-protocol_whitelist"):command.index("-ss")]
+        return await spawn(*command, **kwargs)
+
+    def locate_red(content, config):
+        """检查检测器收到的真实像素，避免使用其他时段的画面。"""
+        with Image.open(BytesIO(content)) as image:
+            assert image.getpixel((20, 20))[0] > 220
+        return {"x": 0.5, "y": 0.5, "radius": 0.2, "aspect": 16 / 9}
+
+    monkeypatch.setattr(avatar.asyncio, "create_subprocess_exec", local_video)
+    monkeypatch.setattr(avatar, "locate", locate_red)
+    monkeypatch.setattr(avatar, "ZosSettings", lambda: None)
+    monkeypatch.setattr(avatar, "upload_public", lambda *args: ["https://example.test/black.png"])
+    result = await avatar.prepare("job", data, 15)
+    if mask:
+        assert result["start"] == 119 / 30 and result["duration"] == pytest.approx(1 / 30)
+    else:
+        assert result["duration"] == 0
+        assert avatar.circle_intervals(data) == ([(1.5, 1.505)] if mode == "only" else [(1.5, 1.505), (4, 6)])
+
+
+@pytest.mark.anyio
 @pytest.mark.parametrize("cancel", [False, True])
 async def test_prepare_timeout_and_cancel_reap_ffmpeg(composition_case, monkeypatch, cancel):
     """网络卡住或任务取消时终止 FFmpeg；超时明确报错，不能退化为无脸。"""
@@ -424,6 +497,21 @@ def test_circle_settings_survive_legacy_save_and_explicit_reset(client):
     assert reset.json()["template"]["splitScreen"]["circleAvatar"] == layout["circleAvatar"]
 
 
+def test_legacy_shrink_rejects_oversized_inherited_ring(client, template_payload):
+    """旧客户端缩小窗口时继承的描边过宽，返回可修正的 422，并保持原模板不变。"""
+    layout = {"enabled": True, "layout": "circle", "circleAvatar": {"borderWidth": 80}}
+    template_payload["split_screen"] = layout
+    created = post_template(client, template_payload)
+    assert created.status_code == 201
+    saved = created.json()["template"]
+    template_payload["template_id"] = saved["templateId"]
+    del layout["circleAvatar"]
+    layout["avatar"] = {**saved["splitScreen"]["avatar"], "width": 10}
+    response = post_template(client, template_payload)
+    assert response.status_code == 422 and "头像描边" in response.json()["detail"]
+    assert client.get(f"/template/{saved['templateId']}").json()["template"] == saved
+
+
 @pytest.mark.parametrize("change", [{"start": -1}, {"start": "Infinity"}, {"duration": 0}, {"duration": "NaN"},
                                     {"borderWidth": -1}, {"borderWidth": 200}, {"borderColor": "red"}])
 def test_invalid_circle_settings_rejected(client, change):
@@ -432,6 +520,15 @@ def test_invalid_circle_settings_rejected(client, change):
                                       "split_screen": {"enabled": True, "layout": "circle", "circleAvatar": change}})
     assert response.status_code == 422
     assert not client.get("/template").json()["templates"]
+
+
+@pytest.mark.parametrize("diameter, border", [(324, 161.9), (43, 32 * 720 / 1080), (324, 162)])
+def test_ring_without_an_inner_pixel(diameter, border):
+    """描边接近或等于半径时，奇偶直径都应填满圆心，保持外角透明。"""
+    rect = {"width": diameter, "height": diameter, "radius": diameter / 2, "border": border}
+    image = split_screen.border_image(rect, "#09AE73")
+    assert image.getpixel((diameter // 2, diameter // 2)) == (9, 174, 115, 255)
+    assert image.getpixel((0, 0))[3] == 0
 
 
 @pytest.mark.anyio

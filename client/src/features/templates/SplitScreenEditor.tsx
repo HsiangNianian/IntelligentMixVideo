@@ -1,11 +1,11 @@
 /** 同屏布局编辑：位置用画布百分比，圆角和内边框用 1080×1920 基准像素。 */
-import { useId, type ReactNode } from "react";
+import { useId, useRef, type ReactNode } from "react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { AvatarNumberInput } from "./AvatarEffectsEditor";
-import { defaultCircleAvatar, defaultSplitScreen, type CircleAvatar, type SplitScreen, type ScreenWindow } from "./splitScreen";
+import { defaultCircleAvatar, defaultSplitScreen, windowRadius, type CircleAvatar, type SplitScreen, type ScreenWindow } from "./splitScreen";
 
 /** 参数直接保存在草稿；原生表单和保存入口共同阻止无效值提交。 */
 export function SplitScreenEditor({ value, disabled = false, removeBackground = false, onChange, onRemoveBackgroundChange, children }: {
@@ -13,6 +13,7 @@ export function SplitScreenEditor({ value, disabled = false, removeBackground = 
   onRemoveBackgroundChange?: (enabled: boolean) => void; children?: ReactNode;
 }) {
   const id = useId();
+  const ringInput = useRef<HTMLInputElement>(null);
   const layout = value ?? defaultSplitScreen();
   // 弹层在 fieldset 外，禁用触发器的同时重置展开状态，关闭失焦保存前已打开的菜单。
   const selectDisabled = disabled || !layout.enabled;
@@ -25,17 +26,25 @@ export function SplitScreenEditor({ value, disabled = false, removeBackground = 
   /** 分区边框和圆形描边使用各自样式，共用画布百分比窗口。 */
   const window = (role: "material" | "avatar", label: string) => {
     const w = layout[role];
-    const update = (change: Partial<ScreenWindow>) => onChange({ ...layout, [role]: { ...w, ...change } });
     const circular = layout.layout === "circle" && role === "avatar";
+    /** 放大窗口使暂存的描边重新合法时，一次更新尺寸和描边，让保存、预览和撤销使用同一份值。 */
+    const update = (change: Partial<ScreenWindow>) => {
+      const next = { ...w, ...change };
+      const borderWidth = ringInput.current?.valueAsNumber;
+      if (circular && ("width" in change || "height" in change) && borderWidth !== undefined
+        && borderWidth !== circle.borderWidth && borderWidth >= 0 && borderWidth <= windowRadius(next)) {
+        onChange({ ...layout, avatar: next, circleAvatar: { ...circle, borderWidth } });
+      } else onChange({ ...layout, [role]: next });
+    };
     const rectangular = layout.layout === "split" && !(role === "avatar" && removeBackground);
     const borderColor = circular ? circle.borderColor : w.borderColor;
-    const limit = Math.min(w.width * 10.8, w.height * 19.2) / 2;
+    const limit = windowRadius(w);
     return <fieldset className="space-y-2"><legend className="mb-2 text-xs font-semibold">{label}</legend><div className="grid grid-cols-2 gap-2">
       {number(`${label}X %`, w.x, (x) => update({ x }), 100 - w.width)}
       {number(`${label}Y %`, w.y, (y) => update({ y }), 100 - w.height)}
       {number(`${label}宽度 %`, w.width, (width) => update({ width }), 100 - w.x, 0.1)}
       {number(`${label}高度 %`, w.height, (height) => update({ height }), 100 - w.y, 0.1)}
-      {circular && <AvatarNumberInput label="头像描边宽度（px）" min={0} max={Number.isFinite(limit) ? limit : undefined} step="any" value={circle.borderWidth} onChange={(borderWidth) => updateCircle({ borderWidth })} />}
+      {circular && <AvatarNumberInput ref={ringInput} label="头像描边宽度（px）" min={0} max={Number.isFinite(limit) ? limit : undefined} step="any" value={circle.borderWidth} onChange={(borderWidth) => updateCircle({ borderWidth })} />}
       {rectangular && <>
         {number(`${label}圆角 px`, w.radius, (radius) => update({ radius }), limit)}
         {number(`${label}边框 px`, w.borderWidth, (borderWidth) => update({ borderWidth }), limit)}
