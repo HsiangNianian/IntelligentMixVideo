@@ -17,7 +17,7 @@ import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/utils";
 import { textKey, type Draft, type EffectAsset, type PreviewMedia } from "./model";
 import { isTextTarget } from "./effects";
-import { CAN_PLAY_TIMEOUT_MS, deferLicenseRequest, STALL_TIMEOUT_MS, loadSDK, readCatalog, waitForCanPlay, watchMattingFailures, watchPlayer, watchSdkMedia, type CanPlayResult, type Player } from "./sdk";
+import { CAN_PLAY_TIMEOUT_MS, deferLicenseRequest, STALL_TIMEOUT_MS, loadSDK, readCatalog, waitForCanPlay, watchMattingModel, watchPlayer, watchSdkMedia, type CanPlayResult, type Player } from "./sdk";
 import { BasicVideoPreview } from "./BasicVideoPreview";
 import { PreviewClock, type PlaybackHandle } from "./previewClock";
 import { buildTimeline, buildPreviewRows, mergeSpriteRows, PREVIEW_CANVAS, remotionTexts, type SpriteClip } from "./timeline";
@@ -285,6 +285,9 @@ export function TemplatePreview({ timelineHost, captureRef, playheadRef, onBubbl
     let stopPlayback: (() => void) | undefined;
     let stopLicenseWatch: (() => void) | undefined;
     let stopMattingWatch: (() => void) | undefined;
+    // 模型属于当前 iframe，刷新或降级重试后必须重新确认。
+    let mattingReady = false;
+    let redrawMatting = false;
     let canPlayController: AbortController | undefined;
     let basicRequested = false;
     let mediaFailed = false;
@@ -319,6 +322,7 @@ export function TemplatePreview({ timelineHost, captureRef, playheadRef, onBubbl
       clearTimeout(stallTimer);
       canPlayController?.abort();
       canPlayController = undefined;
+      redrawMatting = false;
       if (seekFrame !== undefined) cancelAnimationFrame(seekFrame);
       seekFrame = undefined;
       if (!disposed) setSeeking(false);
@@ -438,8 +442,13 @@ export function TemplatePreview({ timelineHost, captureRef, playheadRef, onBubbl
           if (disposed || basicRequested) return;
           const framesReady = performance.now();
           canPlayController = new AbortController();
+          const needsMatting = timeline.VideoTracks.some(row => row.VideoTrackClips.some(clip => clip.Effects.some(effect => effect.Type === "AI_RealMatting")));
           const timelineApplied = instance.setTimeline(playback);
-          canPlay = waitForCanPlay(instance, timelineApplied, canPlayController.signal);
+          canPlay = waitForCanPlay(instance, timelineApplied, canPlayController.signal, () => {
+            if (!needsMatting || mattingReady) return true;
+            redrawMatting = true;
+            return false;
+          });
           await timelineApplied;
           clearTimeout(applyTimer);
           if (basicRequested) return;
@@ -493,6 +502,7 @@ export function TemplatePreview({ timelineHost, captureRef, playheadRef, onBubbl
       // 初始化已应用相同输入时，延迟通知无需再次重置播放位置。
       if (appliedEffects === latest.current.avatar_effects && appliedCenter === latestCenter.current && appliedLayout === latest.current.split_screen && appliedAvatar === latestAvatar.current && appliedTracks === latest.current.tracks && appliedMask === latest.current.frame_mask && appliedMedia === latestMedia.current && appliedOrder === latestOrder.current && appliedTexts === latestTexts.current && appliedResolved === latestResolved.current) return;
       revision++;
+      canPlayController?.abort();
       void update();
     };
     // 工作区已读取真实媒体信息，每种尺寸使用独立 SDK 文档。画布尺寸固定，不等 IMS 加载（见 PREVIEW_CANVAS）。
@@ -531,10 +541,15 @@ export function TemplatePreview({ timelineHost, captureRef, playheadRef, onBubbl
         }
         // 渲染引擎等授权回应才初始化、请求失败后一直黑屏；须在 SDK 加载前把授权改为后台请求，授权结果不再决定是否降级。
         stopLicenseWatch = deferLicenseRequest(frame.contentWindow!);
-        stopMattingWatch = watchMattingFailures(frame.contentWindow!, (error) => {
+        stopMattingWatch = watchMattingModel(frame.contentWindow!, (error) => {
           const current = latest.current;
           if (current.split_screen?.enabled && current.split_screen.layout !== "circle" && current.avatar_effects?.removeBackground)
             switchToBasicVideo("SDK 抠像加载或渲染失败", error);
+        }, () => {
+          mattingReady = true;
+          // 已暂停时模型完成不会触发 SDK 重绘。只补一次当前帧，等新的 canplay 再交接播放位置。
+          if (redrawMatting && instance && canPlayController && !canPlayController.signal.aborted)
+            instance.currentTime = clockTime.current;
         });
         // SDK 的媒体元素不挂到文档上，加载失败由此记录并按视频序号提示（SDK 会在地址后追加 #t= 片段）。
         const sdkMedia = watchSdkMedia(target, (element) => {

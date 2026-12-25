@@ -418,13 +418,63 @@ test("工作区传入预览圆心和羽化后刷新 SDK 并暂停回零，不改
   expect(JSON.stringify(draft)).toBe(original);
 });
 
-// 开启抠像也不能把字体、埋点或不明网络错误误判成模型故障；后续合法参数仍可更新同一 SDK。
-test("无关 Promise 拒绝不使抠像和 IMS 时间线降级", async () => {
+/** 模拟 SDK 脚本加载后立即创建模型，调用方控制初始化完成时间。 */
+function loadMattingModel(frame: HTMLIFrameElement, pending: Promise<unknown>) {
+  const loader = { createHandler: () => pending };
+  Reflect.set(frame.contentWindow!, "TensorflowLoader", loader);
+  const script = frame.contentDocument!.createElement("script");
+  script.src = "https://g.alicdn.com/sdk/wasm/starry/tensorflow/tensorflowLoader.iife.js";
+  const event = new Event("load");
+  Object.defineProperty(event, "target", { value: script });
+  frame.contentDocument!.dispatchEvent(event);
+  return loader.createHandler();
+}
+
+// 模型比 SDK 首帧晚到时，不能提前交接。恢复后须重绘暂停位置并得到新的 canplay，不能擅自播放。
+test("抠像重试等待新模型完成，在原来的暂停位置重绘后才就绪", async () => {
+  const draft = { ...newDraft(), split_screen: { ...defaultSplitScreen(), enabled: true, layout: "overlay" as const }, avatar_effects: { ...defaultAvatarEffects(), removeBackground: true } };
+  const { player } = await mountWithSdk(draft);
+  fireEvent.change(screen.getByLabelText("预览进度"), { target: { value: "3" } });
+  const frame = screen.getByTitle<HTMLIFrameElement>("模板预览播放器");
+  let finish!: () => void;
+  const pending = new Promise<void>(resolve => { finish = resolve; });
+  expect(loadMattingModel(frame, pending)).toBe(pending);
+  await act(async () => player.finishTimeline());
+  await act(async () => player.emit("canplay"));
+  expect(player.currentTime).toBe(0);
+  const canvas = screen.getByLabelText("模板视频预览");
+  expect(canvas.dataset.coverReady).toBe("false");
+  await act(async () => finish());
+  await waitFor(() => expect(player.currentTime).toBe(3));
+  expect(canvas.dataset.coverReady).toBe("false");
+  await act(async () => player.emit("canplay"));
+  await waitFor(() => expect(canvas.dataset.coverReady).toBe("true"));
+  expect(screen.getByLabelText<HTMLInputElement>("预览进度").value).toBe("3");
+  expect(player.play).not.toHaveBeenCalled();
+});
+
+// 用户可以在模型下载期间停用抠像，新时间线无需等旧模型完成或超时。
+test("抠像模型未返回时关闭抠像，普通预览直接就绪", async () => {
   const draft = { ...newDraft(), split_screen: { ...defaultSplitScreen(), enabled: true, layout: "overlay" as const }, avatar_effects: { ...defaultAvatarEffects(), removeBackground: true } };
   const { view, player } = await mountWithSdk(draft);
   await act(async () => player.finishTimeline());
   await act(async () => player.emit("canplay"));
+  view.rerender(<TemplatePreview {...props({ ...draft, avatar_effects: { ...draft.avatar_effects, removeBackground: false } })} />);
+  await waitFor(() => expect(player.setTimeline).toHaveBeenCalledTimes(2));
+  await act(async () => player.finishTimeline());
+  await act(async () => player.emit("canplay"));
+  expect(screen.getByText("预览已就绪，点击播放查看效果")).toBeTruthy();
+  expect(player.destroy).not.toHaveBeenCalled();
+});
+
+// 开启抠像也不能把字体、埋点或不明网络错误误判成模型故障；后续合法参数仍可更新同一 SDK。
+test("无关 Promise 拒绝不使抠像和 IMS 时间线降级", async () => {
+  const draft = { ...newDraft(), split_screen: { ...defaultSplitScreen(), enabled: true, layout: "overlay" as const }, avatar_effects: { ...defaultAvatarEffects(), removeBackground: true } };
+  const { view, player } = await mountWithSdk(draft);
   const frame = screen.getByTitle<HTMLIFrameElement>("模板预览播放器");
+  await loadMattingModel(frame, Promise.resolve());
+  await act(async () => player.finishTimeline());
+  await act(async () => player.emit("canplay"));
   for (const reason of [new TypeError("Failed to fetch https://g.alicdn.com/font/x.woff2"), new Error("analytics request failed"), new TypeError("Failed to fetch")]) {
     await act(async () => frame.contentWindow!.dispatchEvent(Object.assign(new Event("unhandledrejection"), { reason })));
     expect(screen.queryByText(/已切换基础视频预览/)).toBeNull();

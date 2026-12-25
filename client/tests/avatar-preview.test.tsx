@@ -12,15 +12,15 @@ import { PreviewTimeline } from "@/features/templates/PreviewTimeline";
 import { buildPreviewRows, buildTimeline } from "@/features/templates/timeline";
 import { previewContext, resolveTemplate } from "@/features/templates/tracks";
 import { sampleMedia } from "./fixtures";
-import { watchMattingFailures } from "@/features/templates/sdk";
+import { watchMattingModel } from "@/features/templates/sdk";
 
 // 模型下载失败需明确降级；普通媒体请求不受影响，卸载恢复原请求函数。
 test("模型 HTTP 错误和断网直接报告，其他资源不误报，卸载恢复原 fetch", async () => {
   const fetch = mock(async () => new Response("unavailable", { status: 503 }));
-  const view = Object.assign(new EventTarget(), { fetch }) as unknown as Window & typeof globalThis;
+  const view = Object.assign(new EventTarget(), { fetch, document: new EventTarget() }) as unknown as Window & typeof globalThis;
   const originalFetch = view.fetch;
   const failure = mock();
-  const stop = watchMattingFailures(view, failure);
+  const stop = watchMattingModel(view, failure, mock());
   const model = "https://g.alicdn.com/sdk/wasm/starry/model/v_tfmodel/model.json";
   await view.fetch("https://example.test/video.mp4");
   expect(failure).not.toHaveBeenCalled();
@@ -36,8 +36,8 @@ test("模型 HTTP 错误和断网直接报告，其他资源不误报，卸载�
 
 // 全局拒绝须有明确抠像来源，脚本加载失败仍按资源 URL 捕获；卸载后不再回调。
 test("抠像监听区分无关拒绝、TensorFlow 运行错误及脚本加载失败", () => {
-  const view = Object.assign(new EventTarget(), { fetch: mock() }) as unknown as Window & typeof globalThis;
-  const failure = mock(), stop = watchMattingFailures(view, failure);
+  const view = Object.assign(new EventTarget(), { fetch: mock(), document: new EventTarget() }) as unknown as Window & typeof globalThis;
+  const failure = mock(), stop = watchMattingModel(view, failure, mock());
   for (const reason of [new TypeError("Failed to fetch"), new Error("font unavailable"), "analytics failed"])
     view.dispatchEvent(Object.assign(new Event("unhandledrejection"), { reason }));
   expect(failure).not.toHaveBeenCalled();

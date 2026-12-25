@@ -82,6 +82,7 @@
 - [圆形头像](README.md#把圆形头像叠在素材上)属于画面布局，自动使用素材背景，位置与大小复用数字人窗口，时段和描边独立于黑底蒙版及分区边框。预览、时间轴、描边和两类字幕共用 `resolveTemplate` 的 `splitSpans`。点击头像轨道打开布局页，删除快捷键不影响同屏设置。
 - 数字人预览圆心与来源槽位在独立的 `avatar_preview` 字段中随模板保存，右侧参数面板编辑；重新读取模板恢复已存值，主动换视频或来源才重置圆心，调参回零暂停。合成入口移除该字段，不能将它用于人脸定位。示意几何见 `avatarPreview.ts`，正式定位由后端负责；保存的头像摆放与取景坐标不可混用。
 - SDK 圆形蒙版与头像通过 `/template/preview-circle-mask` 获取纯几何蒙版；基础播放器共用圆形几何。非圆形同屏用 SDK `AI_RealMatting`，模型请求、TensorFlow 脚本及明确含抠像资源来源的拒绝须降级为带背景视频；字体、埋点和无来源的全局拒绝仅记录诊断，不能据此停用 IMS。固定 SDK 5.2.2 的 TensorFlow 后端初始化缺陷在 iframe 内通过其内置 WebGL 后端规避；升级 SDK 时重新验证此兼容处理。
+- 含 `AI_RealMatting` 的时间线须等当前 iframe 的 `TensorflowLoader.createHandler` 完成。若 `canplay` 先到，模型就绪后在当前播放位置重新定位并等待新的 `canplay`，沿用原 60 秒超时。升级 SDK 时用 `bun tests/avatar-preview.browser.mjs` 核对模型下载失败后的重试、暂停位置和续播。
 
 ## Remotion 片段
 
