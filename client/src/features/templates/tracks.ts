@@ -123,6 +123,10 @@ export interface TimelineContext {
 /** 本次应用的完整时间结果，展示与渲染共用，不写回模板。 */
 export interface ResolvedTimeline {
   duration: number;
+  /** 当前片长内可见的圆形蒙版，含起点、不含终点。 */
+  avatarMask?: { start: number; end: number };
+  /** 同屏头像在预览素材上实际显示的区间，扣除黑底蒙版占用的时间。 */
+  splitSpans?: { start: number; end: number }[];
   clips: { start: number; end: number }[];
   tracks: Record<string, ResolvedTrack>;
   transitions: { start: number; end: number }[];
@@ -140,7 +144,7 @@ export function previewContext(media: PreviewMedia, order = [0, 1, 2]): Timeline
 }
 
 /** 校验规则后统一计算帧区间；缺少交界处或素材过短均产生明确的应用说明。 */
-export function resolveTemplate(draft: Pick<Draft, "tracks"> & Partial<Pick<Draft, "clips" | "transition_mode">>, context: TimelineContext): ResolvedTimeline {
+export function resolveTemplate(draft: Pick<Draft, "tracks" | "avatar_effects" | "split_screen"> & Partial<Pick<Draft, "clips" | "transition_mode">>, context: TimelineContext): ResolvedTimeline {
   validateTemplateTracks(draft.tracks);
   const { fps, layout } = context;
   if (!["sequence", "fixed", "centered"].includes(layout) || !Number.isInteger(fps) || fps <= 0 || fps > 60 || !context.clips.length)
@@ -204,7 +208,30 @@ export function resolveTemplate(draft: Pick<Draft, "tracks"> & Partial<Pick<Draf
     tracks[clip.id] = resolved;
     if (resolved.notice) notices.push(`AI 气泡字「${clip.fixed_text}」：${resolved.notice}`);
   }
-  return { duration, clips, tracks, transitions, notices };
+  /** 起点和时长分别对齐到帧，预览截尾不改变模板里保存的秒数。 */
+  const avatarRange = (label: string, start: number, seconds?: number) => {
+    const first = Math.round(start * fps);
+    if (start >= duration || first / fps >= duration) {
+      notices.push(`${label}的开始时间已到或超过片尾，当前视频不显示`);
+      return;
+    }
+    const end = seconds === undefined ? duration : (first + Math.max(1, Math.round(seconds * fps))) / fps;
+    if (end > duration) notices.push(`${label}已缩短至视频结束`);
+    return { start: first / fps, end: Math.min(duration, end) };
+  };
+  const effects = draft.avatar_effects;
+  const avatarMask = effects?.openingEnabled ? avatarRange("圆形蒙版", effects.openingStart, effects.openingDuration) : undefined;
+  let splitSpans: ResolvedTimeline["splitSpans"];
+  if (draft.split_screen?.enabled) {
+    const circle = draft.split_screen.layout === "circle" ? draft.split_screen.circleAvatar : undefined;
+    const span = circle ? avatarRange("圆形头像", circle.start, circle.duration) : { start: 0, end: duration };
+    splitSpans = !span ? [] : !avatarMask ? [span] : [
+      { start: span.start, end: Math.min(span.end, avatarMask.start) },
+      { start: Math.max(span.start, avatarMask.end), end: span.end },
+    ].filter(({ start, end }) => end > start);
+    if (circle && span && !splitSpans.length) notices.push("圆形头像时段已被圆形蒙版完全遮挡");
+  }
+  return { duration, clips, tracks, transitions, notices, avatarMask, splitSpans };
 }
 
 /** 提取当前对象参数，供参数面板和 SDK 转换共用。 */

@@ -78,9 +78,11 @@
 - 同屏预览：SDK 5.2.2 通过媒体回调 `{url, maskUrl}` 与带几何的缓存键预览圆角，蒙版来自 `GET /template/preview-mask`；SDK 图像装饰转 PNG，字体换行与合成保持一致，基础预览共用同一套几何。
 - SDK 图片元数据回调把画布生成的 base64 PNG/JPEG 转为同源 Blob URL，避免 AppImage WebKit 的图片加载路径拒绝 data URI；素材 ID 保持原值，同一播放器复用 URL，新时间线可播放后回收弃用图片，销毁或刷新时释放剩余地址。不能在媒体回调或加载途中撤销旧图片，仍被引用的图片继续复用。此转换只用于生成图片，视频仍走 HTTP 媒体服务。
 
-- 圆形蒙版画面对象与时间轴片段由 `avatar_effects.openingEnabled` 派生，点击添加即开启；移除显式保存 false，不能省略配置而被服务端保留。轨道结束与实际开场采用相同的帧对齐和片长裁剪。圆形头像在同屏布局中独立配置，不依赖开场对象。
+- 圆形蒙版画面对象由 `avatar_effects.openingEnabled` 派生，点击添加即开启，移除显式保存 false。右栏编辑[显示时段](README.md#圆形蒙版的显示时段)，预览、时间轴和同屏字幕共用 `resolveTemplate` 返回的 `avatarMask` 半开区间，按帧对齐并裁到片尾，不改变源视频进度。同屏圆形头像仍可单独开启。
+- [圆形头像](README.md#把圆形头像叠在素材上)属于画面布局，自动使用素材背景，位置与大小复用数字人窗口，时段和描边独立于黑底蒙版及分区边框。预览、时间轴、描边和两类字幕共用 `resolveTemplate` 的 `splitSpans`。头像轨道用 `layout:circle-avatar` 与业务对象 ID 区分，点击打开布局页，删除快捷键不影响同屏设置。撤销到旧模板的缺省头像设置时，若上次保存已有 `circleAvatar`，再次保存须显式提交全时段和零描边。
 - 数字人预览圆心与来源槽位在独立的 `avatar_preview` 字段中随模板保存，右侧参数面板编辑；重新读取模板恢复已存值，主动换视频或来源才重置圆心，调参回零暂停。合成入口移除该字段，不能将它用于人脸定位。示意几何见 `avatarPreview.ts`，正式定位由后端负责；保存的头像摆放与取景坐标不可混用。
-- SDK 圆形开场与头像通过 `/template/preview-circle-mask` 获取纯几何蒙版；基础播放器共用圆形几何。非圆形同屏用 SDK `AI_RealMatting`，模型请求、TensorFlow 脚本及明确含抠像资源来源的拒绝须降级为带背景视频；字体、埋点和无来源的全局拒绝仅记录诊断，不能据此停用 IMS。固定 SDK 5.2.2 的 TensorFlow 后端初始化缺陷在 iframe 内通过其内置 WebGL 后端规避；升级 SDK 时重新验证此兼容处理。
+- SDK 圆形蒙版与头像通过 `/template/preview-circle-mask` 获取纯几何蒙版；基础播放器共用圆形几何。非圆形同屏用 SDK `AI_RealMatting`，模型请求、TensorFlow 脚本及明确含抠像资源来源的拒绝须降级为带背景视频；字体、埋点和无来源的全局拒绝仅记录诊断，不能据此停用 IMS。固定 SDK 5.2.2 的 TensorFlow 后端初始化缺陷在 iframe 内通过其内置 WebGL 后端规避；升级 SDK 时重新验证此兼容处理。
+- 含 `AI_RealMatting` 的时间线须等当前 iframe 的 `TensorflowLoader.createHandler` 完成。若 `canplay` 先到，模型就绪后在当前播放位置重新定位并等待新的 `canplay`，沿用原 60 秒超时。升级 SDK 时用 `bun tests/avatar-preview.browser.mjs` 核对模型下载失败后的重试、暂停位置和续播。
 
 ## Remotion 片段
 

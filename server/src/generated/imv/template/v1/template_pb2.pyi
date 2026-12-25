@@ -242,8 +242,20 @@ class ScreenWindow(_message.Message):
     border_color: str
     def __init__(self, x: _Optional[float] = ..., y: _Optional[float] = ..., width: _Optional[float] = ..., height: _Optional[float] = ..., fit: _Optional[str] = ..., radius: _Optional[float] = ..., border_width: _Optional[float] = ..., border_color: _Optional[str] = ...) -> None: ...
 
+class CircleAvatar(_message.Message):
+    __slots__ = ("start", "duration", "border_width", "border_color")
+    START_FIELD_NUMBER: _ClassVar[int]
+    DURATION_FIELD_NUMBER: _ClassVar[int]
+    BORDER_WIDTH_FIELD_NUMBER: _ClassVar[int]
+    BORDER_COLOR_FIELD_NUMBER: _ClassVar[int]
+    start: float
+    duration: float
+    border_width: float
+    border_color: str
+    def __init__(self, start: _Optional[float] = ..., duration: _Optional[float] = ..., border_width: _Optional[float] = ..., border_color: _Optional[str] = ...) -> None: ...
+
 class SplitScreen(_message.Message):
-    __slots__ = ("enabled", "background_color", "material", "avatar", "subtitle", "subtitle_en", "layout")
+    __slots__ = ("enabled", "background_color", "material", "avatar", "subtitle", "subtitle_en", "layout", "circle_avatar")
     ENABLED_FIELD_NUMBER: _ClassVar[int]
     BACKGROUND_COLOR_FIELD_NUMBER: _ClassVar[int]
     MATERIAL_FIELD_NUMBER: _ClassVar[int]
@@ -251,6 +263,7 @@ class SplitScreen(_message.Message):
     SUBTITLE_FIELD_NUMBER: _ClassVar[int]
     SUBTITLE_EN_FIELD_NUMBER: _ClassVar[int]
     LAYOUT_FIELD_NUMBER: _ClassVar[int]
+    CIRCLE_AVATAR_FIELD_NUMBER: _ClassVar[int]
     enabled: bool
     background_color: str
     material: ScreenWindow
@@ -258,21 +271,24 @@ class SplitScreen(_message.Message):
     subtitle: ScreenPoint
     subtitle_en: ScreenPoint
     layout: str
-    def __init__(self, enabled: _Optional[bool] = ..., background_color: _Optional[str] = ..., material: _Optional[_Union[ScreenWindow, _Mapping]] = ..., avatar: _Optional[_Union[ScreenWindow, _Mapping]] = ..., subtitle: _Optional[_Union[ScreenPoint, _Mapping]] = ..., subtitle_en: _Optional[_Union[ScreenPoint, _Mapping]] = ..., layout: _Optional[str] = ...) -> None: ...
+    circle_avatar: CircleAvatar
+    def __init__(self, enabled: _Optional[bool] = ..., background_color: _Optional[str] = ..., material: _Optional[_Union[ScreenWindow, _Mapping]] = ..., avatar: _Optional[_Union[ScreenWindow, _Mapping]] = ..., subtitle: _Optional[_Union[ScreenPoint, _Mapping]] = ..., subtitle_en: _Optional[_Union[ScreenPoint, _Mapping]] = ..., layout: _Optional[str] = ..., circle_avatar: _Optional[_Union[CircleAvatar, _Mapping]] = ...) -> None: ...
 
 class AvatarEffects(_message.Message):
-    __slots__ = ("opening_enabled", "opening_duration", "circle_scale", "feather", "remove_background")
+    __slots__ = ("opening_enabled", "opening_duration", "circle_scale", "feather", "remove_background", "opening_start")
     OPENING_ENABLED_FIELD_NUMBER: _ClassVar[int]
     OPENING_DURATION_FIELD_NUMBER: _ClassVar[int]
     CIRCLE_SCALE_FIELD_NUMBER: _ClassVar[int]
     FEATHER_FIELD_NUMBER: _ClassVar[int]
     REMOVE_BACKGROUND_FIELD_NUMBER: _ClassVar[int]
+    OPENING_START_FIELD_NUMBER: _ClassVar[int]
     opening_enabled: bool
     opening_duration: float
     circle_scale: float
     feather: float
     remove_background: bool
-    def __init__(self, opening_enabled: _Optional[bool] = ..., opening_duration: _Optional[float] = ..., circle_scale: _Optional[float] = ..., feather: _Optional[float] = ..., remove_background: _Optional[bool] = ...) -> None: ...
+    opening_start: float
+    def __init__(self, opening_enabled: _Optional[bool] = ..., opening_duration: _Optional[float] = ..., circle_scale: _Optional[float] = ..., feather: _Optional[float] = ..., remove_background: _Optional[bool] = ..., opening_start: _Optional[float] = ...) -> None: ...
 
 class FrameMaskGradient(_message.Message):
     __slots__ = ("enabled", "end_color", "direction", "range")

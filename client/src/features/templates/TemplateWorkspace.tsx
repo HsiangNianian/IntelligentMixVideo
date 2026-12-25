@@ -1,5 +1,6 @@
 /** 模板编辑工作区：接收主页选择，协调草稿编辑、快捷键、撤销重做、保存和未保存切换保护。 */
 import { SplitScreenEditor } from "./SplitScreenEditor";
+import { CIRCLE_AVATAR_OBJECT_ID, defaultCircleAvatar } from "./splitScreen";
 import { defaultAvatarEffects } from "./avatarEffects";
 import { AvatarCircleControls, AvatarEffectsEditor, AvatarMaskCard, AvatarPreviewControls } from "./AvatarEffectsEditor";
 import { defaultAvatarPreview } from "./avatarPreview";
@@ -328,6 +329,10 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
 
   /** 资产和已添加对象共用选中状态，文字资产沿用最近选择的文字对象。 */
   function selectTarget(next: string) {
+    if (next === CIRCLE_AVATAR_OBJECT_ID) {
+      setInspectorPage("layout");
+      return;
+    }
     setInspectorPage("objects");
     setTarget(next);
     const clip = draft?.clips.find((item) => item.id === next);
@@ -496,7 +501,11 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
     setError("");
     try {
       // Remotion 字效保存文字区间，转场保留自身时长，与 IMS 对象在同一次请求里保存。
-      const saveDraft = preview.timeline ? timeClips(savingDraft, preview.timeline, "save") : savingDraft;
+      let saveDraft = preview.timeline ? timeClips(savingDraft, preview.timeline, "save") : savingDraft;
+      // 撤销到旧模板时要显式恢复无描边的全时段头像。省略消息会让服务端保留上次保存的设置。
+      if (current?.split_screen?.circleAvatar && saveDraft.split_screen && !saveDraft.split_screen.circleAvatar) {
+        saveDraft = { ...saveDraft, split_screen: { ...saveDraft.split_screen, circleAvatar: { ...defaultCircleAvatar } } };
+      }
       const source = visual ? await coverSource(media).catch(() => "unavailable") : undefined;
       if (apiBase() !== address) throw new Error("服务地址已切换，请在原服务保存当前模板");
       trace.step("前端校验通过，提交模板与轨道配置");
@@ -672,7 +681,7 @@ export function TemplateWorkspace({ selection = null, deletedTemplate = null, on
                   setMediaChanged(true); setMedia(next); setMediaError("");
                   if (draft.avatar_preview) editTrack(() => ({ ...draft, avatar_preview: { ...avatarPreview, x: 50, y: 50 } }));
                 }} onBubbleTiming={(id, start, end) => editTrack(() => setBubbleInterval(draft, id, start, end, previewLength))}
-                videoInputKey={current?.template_id ?? draft.name} onCatalog={setCatalog} selectedId={effectiveTarget} selectionTargets={previewSelection?.targets} onSelect={(id) => { selectTarget(previewSelection?.targets.get(id) ?? id); }} sprites={spriteClips} onSpriteMove={(id, x, y) => editTrack(() => setClipTransform(draft, previewSelection?.targets.get(id) ?? id, { x, y }))}
+                videoInputKey={current?.template_id ?? draft.name} onCatalog={setCatalog} selectedId={inspectorPage === "layout" && circleAvatar ? CIRCLE_AVATAR_OBJECT_ID : effectiveTarget} selectionTargets={previewSelection?.targets} onSelect={(id) => { selectTarget(previewSelection?.targets.get(id) ?? id); }} sprites={spriteClips} onSpriteMove={(id, x, y) => editTrack(() => setClipTransform(draft, previewSelection?.targets.get(id) ?? id, { x, y }))}
                 />
               </main>}
               inspector={<aside className="template-workspace-inspector relative h-full min-w-0 overflow-y-auto">

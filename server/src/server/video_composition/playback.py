@@ -1,4 +1,9 @@
-"""命中素材的实际画面区间；时间线、转场、Remotion 同屏与抠像检查共用，避免各处按字幕时间各算一套。"""
+"""素材、圆形蒙版与同屏的实际画面区间，供时间线、转场、Remotion 和抠像检查共用。"""
+
+from collections.abc import Iterable
+from math import floor
+
+from ..template.split_screen import SplitScreen
 
 
 def material_intervals(matches: list[dict], duration: float) -> dict[int, tuple[float, float]]:
@@ -19,3 +24,43 @@ def material_intervals(matches: list[dict], duration: float) -> dict[int, tuple[
             intervals[item["segment_id"]] = (start, end)
             cursor = end
     return intervals
+
+
+def mask_bounds(opening: dict | None, *, duration: float, fps: int) -> tuple[float, float]:
+    """从快照还原帧边界，消除时长相减再相加的误差，保留裁到实际片尾的不足一帧。"""
+    if not opening or not opening["duration"]:
+        return 0, 0
+    start = opening.get("start", 0)
+    end = start + opening["duration"]
+    return start, duration if abs(end - duration) < 1e-8 else round(end * fps) / fps
+
+
+def overlay_out(end: float, duration: float) -> float:
+    """IMS 出点包含该时刻，中间切点退一个最小单位，片尾保持完整。"""
+    return round(end - 0.0001, 4) if end < duration else end
+
+
+def visible_split_intervals(intervals: Iterable[tuple[float, float]], opening: dict | None, *,
+                            duration: float, fps: int, layout: SplitScreen | None = None) -> list[tuple[float, float]]:
+    """按帧限制头像时段，与素材取交集后扣除黑底蒙版，合并相邻同屏片段。"""
+    first, last = 0.0, duration
+    if layout and layout.layout == "circle" and (circle := layout.circle_avatar):
+        if circle.start >= duration:
+            return []
+        frame = floor(circle.start * fps + 0.5)
+        first = frame / fps
+        if circle.duration is not None and circle.duration < duration:
+            last = min(duration, (frame + max(1, floor(circle.duration * fps + 0.5))) / fps)
+    left, right = mask_bounds(opening, duration=duration, fps=fps)
+    visible = []
+    for start, end in intervals:
+        start, end = max(start, first), min(end, last)
+        for a, b in ((start, min(end, left)), (max(start, right), end)):
+            if a >= b:
+                continue
+            if visible and visible[-1][1] == a:
+                visible[-1] = (visible[-1][0], b)
+            else:
+                visible.append((a, b))
+    # 先合并相邻素材，再剔除 IMS 出点修正后没有正时长的碎片，避免截短连续显示的人像。
+    return [(a, b) for a, b in visible if a < overlay_out(b, duration)]

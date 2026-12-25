@@ -4,13 +4,14 @@ import { afterEach, beforeEach, expect, mock, test } from "bun:test";
 import { useState } from "react";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { fromBinary, toJson } from "@bufbuild/protobuf";
-import { AvatarEffectsSchema, AvatarPreviewSchema, SaveTemplateRequestSchema } from "@/generated/imv/template/v1/template_pb";
+import { AvatarEffectsSchema, AvatarPreviewSchema, SaveTemplateRequestSchema, SplitScreenSchema } from "@/generated/imv/template/v1/template_pb";
 import { getTemplate, saveTemplate } from "@/features/templates/api";
 import { newDraft, toDraft } from "@/features/templates/model";
 import { defaultAvatarEffects, type AvatarEffects } from "@/features/templates/avatarEffects";
 import { AvatarEffectsEditor } from "@/features/templates/AvatarEffectsEditor";
+import { defaultSplitScreen, type SplitScreen } from "@/features/templates/splitScreen";
 import { TemplateWorkspace } from "@/features/templates/TemplateWorkspace";
-import { jsonTemplateResponse, savedTemplate } from "./fixtures";
+import { emptySpriteCatalog, jsonTemplateResponse, savedTemplate } from "./fixtures";
 import { fetchMock } from "./setup";
 
 // Happy DOM 的浮点步长取余会误拒绝合法小数；此处保留 required/min/max 校验，原生步长由浏览器回归验证。
@@ -19,8 +20,8 @@ beforeEach(() => { Object.defineProperty(ValidityState.prototype, "stepMismatch"
 afterEach(() => { Object.defineProperty(ValidityState.prototype, "stepMismatch", stepValidity); });
 
 // 请求经真实 Protobuf 编解码再作为服务端响应读取，验证样式和显式零值不会丢失。
-test("自动开场和抠像保存读取、另存、关闭后保留参数", async () => {
-  const config = { ...defaultAvatarEffects(), openingEnabled: true, openingDuration: 3, circleScale: 1.8, feather: 0, removeBackground: true };
+test("自定义圆形蒙版时段和抠像保存读取、另存、关闭后保留参数", async () => {
+  const config = { ...defaultAvatarEffects(), openingEnabled: true, openingStart: 6.5, openingDuration: 3, circleScale: 1.8, feather: 0, removeBackground: true };
   let stored = savedTemplate();
   fetchMock.mockImplementation((async (_url, init) => {
     if (init?.method === "POST") {
@@ -48,9 +49,14 @@ test("自动开场和抠像保存读取、另存、关闭后保留参数", async
 test("兼容旧模板，无效数字人参数不发保存请求", async () => {
   fetchMock.mockResolvedValue(jsonTemplateResponse(savedTemplate(), "get"));
   expect((await getTemplate(savedTemplate().template_id)).avatar_effects).toBeUndefined();
+  const legacy = { ...defaultAvatarEffects(), openingEnabled: true, openingDuration: 3 };
+  Reflect.deleteProperty(legacy, "openingStart");
+  fetchMock.mockResolvedValue(jsonTemplateResponse({ ...savedTemplate(), avatar_effects: legacy }, "get"));
+  expect((await getTemplate(savedTemplate().template_id)).avatar_effects).toMatchObject({ openingStart: 0, openingDuration: 3 });
   fetchMock.mockClear();
   for (const [key, value, message] of [
-    ["openingDuration", NaN, "开场时长"], ["circleScale", NaN, "圆形留量"],
+    ["openingStart", -1, "开始时间"], ["openingStart", Infinity, "开始时间"],
+    ["openingDuration", NaN, "持续时间"], ["circleScale", NaN, "圆形留量"],
     ["feather", NaN, "羽化"], ["feather", 0.3, "羽化"],
   ] as const) {
     await expect(saveTemplate({ ...newDraft(), name: "无效输入", avatar_effects: { ...defaultAvatarEffects(), [key]: value } })).rejects.toThrow(message);
@@ -135,16 +141,16 @@ test("取景随模板保存并恢复，来源切换重置圆心，参数只在�
   expect(screen.getByRole("combobox", { name: "数字人预览来源" }).textContent).toBe("视频 2");
 });
 
-// 时长直接更新已添加的开场；移除后沿用共用按钮关闭设置。
-test("开场时长更新后可移除对象并关闭设置", () => {
+// 时长直接更新已添加的蒙版；移除后沿用共用按钮关闭设置。
+test("圆形蒙版时长更新后可移除对象并关闭设置", () => {
   const remove = mock(), close = mock();
   function Editor() {
     const [config, setConfig] = useState({ ...defaultAvatarEffects(), openingEnabled: true });
     return <AvatarEffectsEditor value={config} onChange={setConfig} onClose={close} onRemove={remove} />;
   }
   render(<Editor />);
-  fireEvent.change(screen.getByLabelText("开场时长（秒）"), { target: { value: "3.5" } });
-  expect(screen.getByLabelText<HTMLInputElement>("开场时长（秒）").value).toBe("3.5");
+  fireEvent.change(screen.getByLabelText("持续时间（秒）"), { target: { value: "3.5" } });
+  expect(screen.getByLabelText<HTMLInputElement>("持续时间（秒）").value).toBe("3.5");
   fireEvent.click(screen.getByRole("button", { name: "移除当前画面对象" }));
   expect(remove).toHaveBeenCalledTimes(1);
   expect(close).toHaveBeenCalledTimes(1);
@@ -161,17 +167,96 @@ test("工作区保存新增配置，抠像预览不覆盖原窗口圆角和边�
   render(<TemplateWorkspace selection={{ templateId: null, name: "自动数字人", description: "" }} onHome={() => {}} />);
   fireEvent.click(await screen.findByRole("tab", { name: "蒙版" }));
   fireEvent.click(screen.getByRole("button", { name: "添加圆形蒙版" }));
-  fireEvent.change(screen.getByLabelText("开场时长（秒）"), { target: { value: "2.5" } });
+  fireEvent.change(screen.getByLabelText("开始时间（秒）"), { target: { value: "5.5" } });
+  fireEvent.change(screen.getByLabelText("持续时间（秒）"), { target: { value: "2.5" } });
   fireEvent.click(screen.getByRole("tab", { name: "画面布局" }));
   fireEvent.click(screen.getByText("启用同屏"));
   fireEvent.click(screen.getByText("同屏时去除数字人背景"));
   expect(screen.getByLabelText("数字人显示方式")).toBeTruthy();
   fireEvent.submit(screen.getByRole("button", { name: "保存模板" }).closest("form")!);
   await waitFor(() => expect(request).toBeDefined());
-  expect(request!.avatarEffects?.openingDuration).toBe(2.5);
+  expect(request!.avatarEffects).toMatchObject({ openingStart: 5.5, openingDuration: 2.5 });
   expect(request!.avatarEffects?.removeBackground).toBe(true);
   expect(request!.splitScreen?.avatar?.radius).toBe(30);
   expect(request!.splitScreen?.avatar?.borderWidth).toBe(6);
+});
+
+/** 打开已保存的头像布局，按服务端规则保留请求中省略的头像设置，返回实际请求供断言。 */
+async function openCircleEditor(circleAvatar?: SplitScreen["circleAvatar"]) {
+  const stored = savedTemplate();
+  stored.split_screen = { ...defaultSplitScreen(), enabled: true, layout: "circle", circleAvatar };
+  const requests: SplitScreen[] = [];
+  fetchMock.mockImplementation((async (url, init) => {
+    if (init?.method === "POST") {
+      const request = fromBinary(SaveTemplateRequestSchema, new Uint8Array(init.body as ArrayBuffer));
+      const layout = toJson(SplitScreenSchema, request.splitScreen!) as unknown as SplitScreen;
+      requests.push(layout);
+      stored.split_screen = { ...stored.split_screen, ...layout };
+      return jsonTemplateResponse(stored, "save");
+    }
+    return String(url).includes(`/template/${stored.template_id}`) ? jsonTemplateResponse(stored, "get") : emptySpriteCatalog();
+  }) as typeof fetch);
+  render(<TemplateWorkspace selection={{ templateId: stored.template_id }} onHome={() => {}} />);
+  fireEvent.click(await screen.findByRole("tab", { name: "画面布局" }));
+  /** 等待保存回执解除锁定后才能继续撤销和保存。 */
+  return async function save() {
+    const index = requests.length;
+    const button = screen.getByRole<HTMLButtonElement>("button", { name: "保存模板" });
+    fireEvent.submit(button.closest("form")!);
+    await waitFor(() => expect(requests).toHaveLength(index + 1));
+    await waitFor(() => expect(button.disabled).toBe(false));
+    return requests[index];
+  };
+}
+
+// 旧模板保存过自定义起点后，撤销必须显式重置，否则服务端会继承上一次保存的值。
+test("撤销旧模板的头像编辑并再次保存，恢复从片头到片尾且无描边", async () => {
+  const save = await openCircleEditor();
+  const start = screen.getByLabelText<HTMLInputElement>("头像开始时间（秒）");
+  fireEvent.change(start, { target: { value: "3" } });
+  expect((await save()).circleAvatar?.start).toBe(3);
+  fireEvent.click(screen.getByRole("button", { name: "撤销" }));
+  await waitFor(() => expect(start.value).toBe("0"));
+  expect((await save()).circleAvatar).toEqual({ start: 0, borderWidth: 0, borderColor: "#FFFFFF" });
+});
+
+// 只有窗口变宽后才允许 55 px 描边；无需重新输入就应清除错误并提交面板中的值。
+test("头像窗口变宽后重新校验描边并保存恢复合法的输入", async () => {
+  const save = await openCircleEditor({ start: 0, borderWidth: 6, borderColor: "#FFFFFF" });
+  const width = screen.getByLabelText<HTMLInputElement>("数字人宽度 %");
+  const border = screen.getByLabelText<HTMLInputElement>("头像描边宽度（px）");
+  fireEvent.change(width, { target: { value: "10" } });
+  fireEvent.change(border, { target: { value: "55" } });
+  expect(border.checkValidity()).toBe(false);
+  fireEvent.change(width, { target: { value: "" } });
+  fireEvent.change(width, { target: { value: "1" } });
+  expect(border.value).toBe("55");
+  fireEvent.change(width, { target: { value: "12" } });
+  expect(border.checkValidity()).toBe(true);
+  expect(border.value).toBe("55");
+  expect(border.getAttribute("aria-invalid")).toBe("false");
+  expect((await save()).circleAvatar?.borderWidth).toBe(55);
+  fireEvent.click(screen.getByRole("button", { name: "撤销" }));
+  expect([width.value, border.value]).toEqual(["10", "6"]);
+  // 撤销窗口尺寸时只恢复历史快照，未提交的超限输入不能覆盖历史值或留在面板里。
+  fireEvent.change(border, { target: { value: "55" } });
+  fireEvent.click(screen.getByRole("button", { name: "撤销" }));
+  expect([width.value, border.value]).toEqual(["30", "6"]);
+  expect((await save()).circleAvatar?.borderWidth).toBe(6);
+});
+
+// 合法的普通字幕 ID 与头像效果类型同名时，点击字幕仍应编辑该对象。
+test("编辑 circle-avatar 字幕不会跳到画面布局", async () => {
+  const stored = savedTemplate();
+  stored.tracks[1].id = "circle-avatar";
+  fetchMock.mockImplementation((async (url) => String(url).includes(`/template/${stored.template_id}`)
+    ? jsonTemplateResponse(stored, "get") : emptySpriteCatalog()) as typeof fetch);
+  render(<TemplateWorkspace selection={{ templateId: stored.template_id }} onHome={() => {}} />);
+  const objects = await screen.findByLabelText("已添加特效");
+  const subtitle = within(objects).getByRole("button", { name: "编辑底部字幕" });
+  fireEvent.click(subtitle);
+  expect(screen.getByRole("tab", { name: "画面布局" }).getAttribute("aria-selected")).toBe("false");
+  expect(subtitle.getAttribute("aria-pressed")).toBe("true");
 });
 
 // 从实际工作区切换布局并提交协议，确保隐藏的旧素材框不会成为新布局的实际尺寸。
@@ -191,6 +276,11 @@ test.each(["overlay", "circle"] as const)("工作区选择 %s 后保存模式和
   fireEvent.change(screen.getByLabelText("数字人Y %"), { target: { value: "70" } });
   expect(screen.queryByRole("button", { name: "编辑圆形蒙版" })).toBeNull();
   if (mode === "circle") {
+    expect(screen.getByLabelText<HTMLInputElement>("头像描边宽度（px）").value).toBe("6");
+    fireEvent.change(screen.getByLabelText("头像开始时间（秒）"), { target: { value: "4.5" } });
+    fireEvent.change(screen.getByLabelText("头像持续时间（秒）"), { target: { value: "3" } });
+    fireEvent.change(screen.getByLabelText("头像描边宽度（px）"), { target: { value: "10" } });
+    fireEvent.change(screen.getByLabelText("头像描边颜色"), { target: { value: "#12bc56" } });
     fireEvent.change(screen.getByLabelText("预览取景 X（%）"), { target: { value: "27" } });
     fireEvent.change(screen.getByLabelText("预览取景 Y（%）"), { target: { value: "43" } });
     fireEvent.change(screen.getByLabelText("头部圆形留量（倍）"), { target: { value: "1.9" } });
@@ -209,7 +299,9 @@ test.each(["overlay", "circle"] as const)("工作区选择 %s 后保存模式和
   expect(request!.splitScreen?.avatar).toMatchObject({ x: 0, y: 70 });
   expect(request!.avatarEffects?.removeBackground).toBe(mode === "overlay");
   if (mode === "circle") {
-    expect(toJson(AvatarEffectsSchema, request!.avatarEffects!)).toEqual({ openingEnabled: false, openingDuration: 2, circleScale: 1.9, feather: 0.12, removeBackground: false });
+    expect(request!.splitScreen?.circleAvatar).toMatchObject({ start: 4.5, duration: 3, borderWidth: 10, borderColor: "#12bc56" });
+    expect(request!.splitScreen?.avatar).toMatchObject({ borderWidth: 6, borderColor: "#FFFFFF" });
+    expect(toJson(AvatarEffectsSchema, request!.avatarEffects!)).toEqual({ openingEnabled: false, openingStart: 0, openingDuration: 2, circleScale: 1.9, feather: 0.12, removeBackground: false });
     expect(toJson(AvatarPreviewSchema, request!.avatarPreview!)).toEqual({ x: 27, y: 43, source: 0 });
   }
 });
@@ -229,17 +321,17 @@ test("添加和移除圆形开场，保留上下蒙版、同屏头像、取景�
   fireEvent.click(screen.getByRole("button", { name: "选择上下蒙版" }));
   expect(screen.getByRole("button", { name: "编辑上下蒙版对象" })).toBeDefined();
   const card = screen.getByRole("button", { name: "添加圆形蒙版" });
-  expect(card.textContent).toBe("圆形蒙版点击添加，开场显示");
+  expect(card.textContent).toBe("圆形蒙版点击添加，自定义显示时段");
   fireEvent.click(card);
   expect(screen.getByRole("button", { name: "编辑圆形蒙版" }).getAttribute("aria-pressed")).toBe("true");
-  fireEvent.change(screen.getByLabelText("开场时长（秒）"), { target: { value: "3.5" } });
+  fireEvent.change(screen.getByLabelText("持续时间（秒）"), { target: { value: "3.5" } });
   fireEvent.change(screen.getByLabelText("头部圆形留量（倍）"), { target: { value: "2.1" } });
   fireEvent.change(screen.getByLabelText("预览取景 X（%）"), { target: { value: "27" } });
   fireEvent.click(screen.getByRole("button", { name: "关闭圆形蒙版设置" }));
   expect(screen.queryByLabelText("圆形蒙版设置")).toBeNull();
   fireEvent.click(card);
   expect(screen.getAllByRole("button", { name: "编辑圆形蒙版" })).toHaveLength(1);
-  expect(screen.getByLabelText<HTMLInputElement>("开场时长（秒）").value).toBe("3.5");
+  expect(screen.getByLabelText<HTMLInputElement>("持续时间（秒）").value).toBe("3.5");
   fireEvent.click(screen.getByRole("tab", { name: "画面布局" }));
   fireEvent.click(screen.getByLabelText("启用同屏"));
   fireEvent.click(screen.getByRole("combobox", { name: "同屏布局" }));

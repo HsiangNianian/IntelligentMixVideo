@@ -8,13 +8,18 @@ from PIL import Image, ImageDraw
 import httpx
 from botocore.exceptions import BotoCoreError, ClientError
 
-from ..template.split_screen import SplitScreen, screen_rect
+from ..template.split_screen import ScreenWindow, SplitScreen, screen_rect
 from ..template.avatar import AvatarEffects
 from .errors import CompositionError
 from .media import ffprobe_json
-from .playback import material_intervals
+from .playback import material_intervals, visible_split_intervals
 from .settings import ZosSettings
 from .zos import upload_public, object_prefix
+
+
+def circle_rect(window: ScreenWindow, width: int, height: int) -> dict:
+    """头像与描边共用窗口内居中的正方形，忽略分区的显示方式与圆角。"""
+    return screen_rect(window.model_copy(update={"fit": "Contain"}), [1, 1], width, height)
 
 
 def border_image(rect: dict, color: str) -> Image.Image:
@@ -24,7 +29,8 @@ def border_image(rect: dict, color: str) -> Image.Image:
     draw = ImageDraw.Draw(image)
     r, b = rect["radius"] * 2, rect["border"] * 2
     draw.rounded_rectangle((0, 0, w * 2 - 1, h * 2 - 1), radius=r, fill=color)
-    if b < min(w, h):
+    # Pillow 包含矩形右下端点，分数描边接近半径时内框可能已无可清空的像素。
+    if 2 * b <= min(w, h) * 2 - 1:
         draw.rounded_rectangle((b, b, w * 2 - 1 - b, h * 2 - 1 - b), radius=max(0, r - b), fill=(0, 0, 0, 0))
     return image.resize((w, h), Image.Resampling.LANCZOS)
 
@@ -35,7 +41,11 @@ async def prepare(task_id: str, data: dict, timeout: float) -> dict | None:
     if not layout.enabled or (layout.layout == "circle" and not data.get("avatar_opening")):
         return None
     # 只准备成片里真正出现的素材；区间被裁空的素材不探测，读取失败也不拖垮任务。
-    visible = material_intervals(data.get("matches", []), data["duration_ms"] / 1000)
+    duration = data["duration_ms"] / 1000
+    visible = material_intervals(data.get("matches", []), duration)
+    if layout.layout == "circle" and not visible_split_intervals(visible.values(), data["avatar_opening"], layout=layout,
+                                                                 duration=duration, fps=data["output"]["fps"]):
+        return None
     urls = list(dict.fromkeys(item["matched_candidate_url"] for item in data.get("matches", []) if item["segment_id"] in visible))
     if not urls:
         return None
@@ -65,6 +75,16 @@ def _images(task_id: str, data: dict, layout: SplitScreen, urls: list[str], avat
     """CPU 绘图和对象存储都在工作线程；图片只包含几何、颜色，不复制用户视频。"""
     width, height = (data["output"][key] for key in ("width", "height"))
     result = {"media": sizes, "material_borders": {}}
+    if layout.layout == "circle" and (circle := layout.circle_avatar) and circle.border_width:
+        rect = circle_rect(layout.avatar, width, height)
+        radius = rect["width"] / 2
+        rect.update(radius=radius, border=min(radius, circle.border_width * min(width / 1080, height / 1920)))
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "avatar-ring.png"
+            border_image(rect, circle.border_color).save(path)
+            key = f"{object_prefix(data)}/{task_id}/split-screen/{path.name}"
+            result["avatar_border"] = upload_public([(path, key, "image/png")], ZosSettings(), timeout)[0]
+        return result
     if layout.layout != "split":
         return result
     prefix = f"{object_prefix(data)}/{task_id}/split-screen"
@@ -96,8 +116,7 @@ def _images(task_id: str, data: dict, layout: SplitScreen, urls: list[str], avat
 def window_clip(clip: dict, window, source: list[float], width: int, height: int, *, remove_background: bool = False,
                 circle: dict | None = None, feather: float = 0.02) -> dict:
     """窗口保留静音；圆形头像先截头部再等比放入窗口，普通窗口可选择抠像或圆角。"""
-    rect = screen_rect(window.model_copy(update={"fit": "Contain"}) if circle else window,
-                       [1, 1] if circle else source, width, height)
+    rect = circle_rect(window, width, height) if circle else screen_rect(window, source, width, height)
     effects = [effect for effect in clip.get("Effects", []) if effect["Type"] != "Background"]
     if circle:
         r = circle["radius"]

@@ -20,6 +20,7 @@ import { fetchMock } from "./setup";
 // 保存用真实 Protobuf 编解码，验证零值和关闭参数完整往返，避免只测试 JS 内存副本。
 test.each(["split", "overlay", "circle"] as const)("同屏 %s 配置保存读取和另存草稿保留零值及独立窗口", async (mode) => {
   const layout = { ...defaultSplitScreen(), layout: mode, enabled: true, backgroundColor: "#224466" };
+  if (mode === "circle") layout.circleAvatar = { start: 5.5, duration: 3, borderWidth: 8, borderColor: "#1caf72" };
   layout.avatar.radius = 0; layout.avatar.borderWidth = 0; layout.avatar.x = 0;
   let stored = savedTemplate();
   fetchMock.mockImplementation((async (_url, init) => {
@@ -90,7 +91,7 @@ test("编辑器独立配置两个窗口并保留关闭前的值", () => {
 test("基础预览展示同屏角色并跟随定位", () => {
   const ref = createRef<PlaybackHandle>();
   const layout = { ...defaultSplitScreen(), enabled: true, backgroundColor: "#224466" };
-  const resolved = resolveTemplate(newDraft(), previewContext(sampleMedia));
+  const resolved = resolveTemplate({ ...newDraft(), split_screen: layout }, previewContext(sampleMedia));
   render(<BasicVideoPreview ref={ref} media={sampleMedia} resolved={resolved} order={[0, 1, 2]} layout={layout} avatarSource={1}
     onTime={() => {}} onReady={() => {}} onError={() => {}} onPlayingChange={() => {}} onEnd={() => {}} />);
   const avatar = screen.getByLabelText<HTMLVideoElement>("数字人同屏预览");

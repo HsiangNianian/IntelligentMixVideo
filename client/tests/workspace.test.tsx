@@ -260,7 +260,7 @@ test("模板快捷键保护编辑控件并隔离模板历史", async () => {
   fireEvent.keyDown(document.body, { key: "Delete" });
   expect(screen.queryAllByRole("region", { name: "圆形蒙版设置" }).length).toBe(0);
   fireEvent.keyDown(window, { key: "z", ctrlKey: true });
-  const duration = screen.getByLabelText("开场时长（秒）");
+  const duration = screen.getByLabelText("持续时间（秒）");
   expect(fireEvent.keyDown(duration, { key: "Backspace" })).toBe(true);
   expect(fireEvent.keyDown(duration, { key: "z", ctrlKey: true })).toBe(true);
   expect(fireEvent.keyDown(window, { key: "Delete", isComposing: true })).toBe(true);

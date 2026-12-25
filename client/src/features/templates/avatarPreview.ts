@@ -1,6 +1,6 @@
 /** 数字人预览设置、圆形几何与蒙版资源；取景随模板保存，真实合成排除这些设置。 */
 import { apiBase } from "@/lib/api-base";
-import type { AvatarEffects } from "./avatarEffects";
+import type { ResolvedTimeline } from "./tracks";
 import type { ScreenPoint } from "./splitScreen";
 
 /** 编辑器来源槽位与源画面百分比圆心，与成片窗口摆放独立。 */
@@ -22,9 +22,9 @@ export function previewHeadCircle(source: { width: number; height: number }, sca
     y: Math.max(radius, Math.min(source.height - radius, point.y / 100 * source.height)), radius };
 }
 
-/** 开场按预览 30fps 对齐且不延长片长；只改变显示，不移动原素材进度。 */
-export function previewOpeningDuration(config: AvatarEffects | undefined, duration: number): number {
-  return config?.openingEnabled ? Math.min(duration, Math.max(1, Math.round(config.openingDuration * 30)) / 30) : 0;
+/** SDK、基础视频、字幕选框和 AI 字效在同一帧切换同屏布局。 */
+export function inSplitScreen(spans: ResolvedTimeline["splitSpans"], time: number): boolean {
+  return !!spans?.some(({ start, end }) => start <= time && time < end);
 }
 
 /** SDK 蒙版只传有界几何；源视频地址和视频帧均不进入请求。 */
