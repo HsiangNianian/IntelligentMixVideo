@@ -52,6 +52,13 @@ def dynamic_duration(schema: dict) -> bool:
     return adaptive_duration(schema)
 
 
+def english_max_length(schema: dict) -> int | None:
+    """翻译与双语分组共用封存的 textEn 字符上限，不给未声明上限的旧资产补默认值。"""
+    field = schema.get("properties", {}).get(BILINGUAL_PROP)
+    maximum = field.get("maxLength") if isinstance(field, dict) else None
+    return maximum if type(maximum) is int and maximum > 0 else None
+
+
 def set_path(config: dict, path: str, value) -> None:
     """只更新已由 Schema 确认的对象路径；不修改发布默认值。"""
     parts = path.split(".")

@@ -14,6 +14,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import httpx
 from fastapi import HTTPException
+from jsonschema import Draft202012Validator, ValidationError as SchemaValidationError
 from pydantic import SecretStr, TypeAdapter
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
@@ -29,6 +30,7 @@ from .playback import material_intervals, visible_split_intervals
 from .schema import CompositionRequest, MatchCallback, MatchedSegment, PlaygroundRequest, PositiveSeconds, Segment, TaskResponse
 from .segmented import SegmentedRequest, plan_groups, static_template
 from .settings import DEFAULT_COMPOSITION_CONCURRENCY, ClientSettings, Settings, ZosSettings
+from .text_events import _subtitle_text
 from .timeline import build_timeline, validate_segments
 from .frame_mask import upload_mask
 from . import avatar, split_screen
@@ -37,6 +39,8 @@ logger = logging.getLogger(__name__)
 
 # 首次失败后再投递三次；等待时间落库，由已有调度器恢复，不占用执行名额。
 NOTIFICATION_RETRY_DELAYS = (5, 15, 45)
+# 每条译文含首次翻译、最多两次精简，网络重试仍由翻译客户端控制。
+TRANSLATION_MAX_ATTEMPTS = 3
 
 
 def render_preflight(config: ClientSettings | None = None) -> Settings:
@@ -488,6 +492,48 @@ class Job:
             raise LostOwnership
         self.record = updated
 
+    async def _avatar_duration_ms(self, request: CompositionRequest) -> int:
+        """画面轨向下取整到毫秒。翻译已探测时组装直接复用，裁尾仍在匹配完成后执行。"""
+        if "avatar_probe_ms" in self.record["data"]:
+            return self.record["data"]["avatar_probe_ms"]
+        seconds = await self.runtime.step(self.record, "material_probe", lambda: media.video_duration(
+            request.video_url, self.settings.composition_http_timeout_seconds,
+        ), {"video_url": request.video_url})
+        return int(seconds * 1000)
+
+    async def _fit_translation(self, item: dict, maximum: int, *, title: str | None = None, rows: int = 1) -> None:
+        """检查一条字幕或标题实际注入 textEn 的长度，只在超长时替换译文副本中的英文和关键词。"""
+        target = "title" if title is not None else "subtitle"
+        validator = Draft202012Validator({"maxLength": maximum})
+        for attempt in range(1, TRANSLATION_MAX_ATTEMPTS + 1):
+            if title is None:
+                previous = item["text_en"]
+                display = _subtitle_text(previous, "en")
+            else:
+                previous = item["title_en"]
+                _, lines = remotion.bilingual_title_lines(title, previous, rows)
+                display = "\n".join(lines)
+            if not display:
+                raise RuntimeError("英文译文清理后为空")
+            try:
+                validator.validate(display)
+                return
+            except SchemaValidationError:
+                await self.runtime.log(self.record, "length_exceeded", step="translation", output={
+                    "target": target, "segment_id": item.get("segment_id"), "length": len(display),
+                    "max_length": maximum, "attempt": attempt})
+            if attempt == TRANSLATION_MAX_ATTEMPTS:
+                label = "标题" if title is not None else f"字幕 {item['segment_id']}"
+                raise RuntimeError(f"{label}译文精简后仍超过 textEn 上限 {maximum}，实际 {len(display)}")
+            retry = {"segments": [item]} if title is None else {"segments": [], "title_keyword": item.get("title_keyword", "")}
+            revised = await self.runtime.sync(translate, retry, title=title, text_en_limits={target: maximum},
+                                              previous_translation=previous)
+            if title is None:
+                cue = revised["segments"][0]
+                item.update(text_en=cue["text_en"], keyword_en=cue["keyword_en"])
+            else:
+                item.update(title_en=revised["title_en"], title_keyword_en=revised["title_keyword_en"])
+
     async def translate_texts(self, result: dict, request: CompositionRequest) -> dict:
         """仅翻译已启用且有实际内容的英文对象；原文已是英文时直接复用并跳过模型调用，失败不降为中文。"""
         enabled = {track["target"] for track in self.record["data"]["template"]["tracks"]
@@ -511,10 +557,29 @@ class Job:
             await self.runtime.log(self.record, "step_skipped", step="translation", output={"reason": "英文内容无需翻译"})
             return result
         source = result if subtitles else {"segments": [], "title_keyword": result.get("title_keyword", "")}
-        await self.save("translation", segmentation=result)
+        bindings = [] if request.overlay_url else remotion.bilingual_placements(
+            self.record["data"], subtitles=subtitles, title=title is not None)
+        # 提前探测只用于判断字效可见性。avatar_duration_ms 仍专指已完成裁尾的快照。
+        probe = {}
+        if bindings and request.composition_mode == "standard":
+            probe["avatar_probe_ms"] = await self._avatar_duration_ms(request)
+        await self.save("translation", segmentation=result, **probe)
         try:
-            translated = await self.runtime.step(self.record, "translation",
-                lambda: self.runtime.sync(translate, source, title=title), {"segmentation": source, "title": title})
+            limits, cue_limits, title_rows = remotion.translation_limits(self.record["data"], bindings, source["segments"])
+            options = {"text_en_limits": limits} if limits else {}
+
+            async def translate_checked():
+                """保留首轮合并请求，全部单条校验通过后才记录完整翻译结果。"""
+                translated = await self.runtime.sync(translate, source, title=title, **options)
+                for item in translated["segments"]:
+                    if item["segment_id"] in cue_limits:
+                        await self._fit_translation(item, cue_limits[item["segment_id"]])
+                if "title" in limits:
+                    await self._fit_translation(translated, limits["title"], title=title, rows=title_rows)
+                return translated
+
+            translated = await self.runtime.step(self.record, "translation", translate_checked,
+                                                 {"segmentation": source, "title": title, **options})
         except Exception as exc:
             raise CompositionError("translation_failed", "英文翻译失败，请重试", "translation") from exc
         return {**result, **translated, "segments": translated["segments"] if subtitles else result.get("segments", [])}
@@ -721,10 +786,7 @@ class Job:
         # 原始 ASR、切片和匹配回执保留在执行日志；只裁合成快照，不重跑内容准备。
         # 已渲染叠加的历史任务及操练场封存样本沿用原快照，避免恢复时改变时钟。
         if request.composition_mode == "standard" and not data.get("playground") and "remotion_result" not in data and "avatar_duration_ms" not in data:
-            seconds = await self.runtime.step(self.record, "material_probe", lambda: media.video_duration(
-                request.video_url, self.settings.composition_http_timeout_seconds,
-            ), {"video_url": request.video_url})
-            avatar_duration_ms = int(seconds * 1000)
+            avatar_duration_ms = await self._avatar_duration_ms(request)
             await self.runtime.log(self.record, "step_started", step="duration_trim", input={
                 "audio_duration_ms": data["duration_ms"], "video_duration_ms": avatar_duration_ms,
                 "segmentation": data.get("segmentation"), "matches": data.get("matches", []),
