@@ -3,6 +3,7 @@
 任务状态由 video_composition 保存；共享 Remotion 的隔离渲染器与名额，不建立第二套任务。
 """
 import asyncio
+from dataclasses import dataclass
 import hashlib
 import json
 import logging
@@ -119,20 +120,89 @@ def active_placements(data: dict) -> list[dict]:
             if item.get("language", "zh") != "en" or item.get("text_target") in enabled]
 
 
-def translation_limits(data: dict) -> dict[str, int]:
-    """只读本单双语字效的 textEn 上限，标题与字幕分别取值；旧摆放共用译文时取最小值。"""
-    limits = {}
+def _placement_timing(data: dict, duration: float, placement: dict, sprite: pb.PublishedSprite, target: str) -> tuple[float, float]:
+    """翻译和渲染共用起点与时长。旧字幕覆盖全片，新槽位跟随文字对象并忽略 IMS 动画。"""
+    if not placement.get("text_target"):
+        if target == "subtitle":
+            return 0, duration
+        return placement.get("start", 0), placement.get("duration") or sprite.canvas.preview_frames / sprite.canvas.fps
+    language = placement.get("language", "zh")
+    text_track = next((track for track in data.get("template", {}).get("tracks", [])
+                       if track.get("target") == target and track.get("language", "zh") == language), None)
+    if text_track is None:
+        raise ContentError("Remotion 字效缺少所作用的文字对象")
+    track = EffectTrack.model_validate(text_track).model_copy(update={"target": "remotion"})
+    applied = resolve_track(track, duration, data["output"]["fps"])
+    end = duration if target == "title" and track.duration is None and applied.end > applied.start else applied.end
+    return applied.start, end - applied.start
+
+
+@dataclass(frozen=True)
+class BilingualPlacement:
+    """保留每个双语摆放的独立约束，待画面时长确定后计算可见区间。"""
+
+    target: str
+    maximum: int
+    rows: int
+    placement: dict
+    sprite: pb.PublishedSprite
+
+
+def bilingual_placements(data: dict, *, subtitles: bool, title: bool) -> list[BilingualPlacement]:
+    """只读取本次需要翻译的冻结双语摆放，固定文案和没有英文上限的资产不参与。"""
+    bindings = []
     for placement in active_placements(data):
         if placement.get("language", "zh") != "zh":
             continue
         asset = data["remotion"]["assets"][placement["sprite_id"]]
-        maximum = english_max_length(json.loads(asset.get("config_schema_json") or "{}"))
+        schema = json.loads(asset.get("config_schema_json") or "{}")
+        maximum = english_max_length(schema)
         if maximum is None:
             continue
-        target = placement_target(placement, ParseDict(asset, pb.PublishedSprite()))
-        if target in ("subtitle", "title"):
-            limits[target] = min(limits.get(target, maximum), maximum)
-    return limits
+        sprite = ParseDict(asset, pb.PublishedSprite())
+        target = placement_target(placement, sprite)
+        if (target == "subtitle" and subtitles) or (target == "title" and title):
+            bindings.append(BilingualPlacement(target, maximum, content_line_count(schema), placement, sprite))
+    return bindings
+
+
+def translation_limits(
+    data: dict, bindings: list[BilingualPlacement], segments: list[dict],
+) -> tuple[dict[str, int], dict[int, int], int]:
+    """仅约束会显示的译文。返回提示词上限、每个切片的最小上限与标题组数，跨截点仍校验整句。"""
+    limits, cues = {}, {}
+    title_rows = 1
+    if not bindings:
+        return limits, cues, title_rows
+    duration = min(data["duration_ms"], data.get("avatar_probe_ms", data["duration_ms"])) / 1000
+    for binding in bindings:
+        start, length = _placement_timing(data, duration, binding.placement, binding.sprite, binding.target)
+        end = min(duration, start + length)
+        if binding.target == "title":
+            if start < end:
+                limits["title"] = min(limits.get("title", binding.maximum), binding.maximum)
+                title_rows = max(title_rows, binding.rows)
+            continue
+        for item in segments:
+            if max(start, item["start_time"]) < min(end, item["end_time"]):
+                key = item["segment_id"]
+                cues[key] = min(cues.get(key, binding.maximum), binding.maximum)
+    if cues:
+        limits["subtitle"] = min(cues.values())
+    return limits, cues, title_rows
+
+
+def bilingual_title_lines(title: str, english: str, rows: int) -> tuple[list[str], list[str]]:
+    """忽略空行，四行资产先核对中英配对，再把多出的行合并到最后一组。"""
+    texts = [part.strip() for part in title.split("\n") if part.strip()]
+    translations = [part.strip() for part in english.split("\n") if part.strip()]
+    if rows > 1 and len(texts) != len(translations):
+        raise ContentError("双栏双语标题的中英文分行必须一一对应")
+    if len(texts) > rows:
+        texts = texts[:rows - 1] + [" ".join(texts[rows - 1:])]
+    if len(translations) > rows:
+        translations = translations[:rows - 1] + [" ".join(translations[rows - 1:])]
+    return texts, translations
 
 
 async def require_environment(data: dict) -> None:
@@ -232,7 +302,6 @@ def plan(data: dict, max_seconds: float, *, timeline: dict | None = None, transi
         editor = RemotionTrackEditor.model_validate(placement.get("editor", {}))
         sprite = publications[placement["sprite_id"]]
         language = placement.get("language", "zh")
-        text_target = placement.get("text_target")
         target = placement_target(placement, sprite)
         if hashlib.sha256(sprite.tsx_code.encode()).hexdigest() != sprite.code_sha256:
             raise ContentError("Remotion 资产快照源码校验失败")
@@ -244,18 +313,7 @@ def plan(data: dict, max_seconds: float, *, timeline: dict | None = None, transi
         schema = json.loads(sprite.config_schema_json)
         is_text = sprite.kind == pb.SPRITE_KIND_TEXT
         fixed_clock = is_text and not dynamic_duration(schema)
-        start = placement.get("start", 0)
-        length_seconds = placement.get("duration") or sprite.canvas.preview_frames / sprite.canvas.fps
-        if text_target:
-            # 新槽位跟随文字对象的实际区间；IMS 动画不参与 Remotion 字效的时长校验。
-            text_track = next((track for track in data.get("template", {}).get("tracks", [])
-                               if track.get("target") == text_target and track.get("language", "zh") == language), None)
-            if text_track is None:
-                raise ContentError("Remotion 字效缺少所作用的文字对象")
-            track = EffectTrack.model_validate(text_track).model_copy(update={"target": "remotion"})
-            applied = resolve_track(track, duration, fps)
-            end = duration if text_target == "title" and track.duration is None and applied.end > applied.start else applied.end
-            start, length_seconds = applied.start, end - applied.start
+        start, length_seconds = _placement_timing(data, duration, placement, sprite, target)
         boundary = placement.get("transition_boundary")
         if boundary is not None:
             if sprite.kind != pb.SPRITE_KIND_TRANSITION_OVERLAY:
@@ -302,7 +360,7 @@ def plan(data: dict, max_seconds: float, *, timeline: dict | None = None, transi
             language_events = subtitle_events(segments, language) if spoken else []
             blocks = subtitle_blocks(segments, rows, text_schema.get("maxLength"), (LINE_START_MAX_FRAMES - 1) / fps, language=language) \
                 if spoken and rows > 1 else [[event] for event in language_events]
-            low, high = (start, start + length_seconds) if text_target else (0, duration)
+            low, high = start, start + length_seconds
             contents = []
             if bilingual_text:
                 # 按双语内容组数组织切片，每组原文、译文同时出现，区间仍按文字对象裁剪。
@@ -327,7 +385,7 @@ def plan(data: dict, max_seconds: float, *, timeline: dict | None = None, transi
                         contents.append(([item[0] for item in shown], [item[1] for item in shown], [item[2] for item in shown],
                                          shown[0][2], shown[-1][3], "", ""))
         elif target == "title":
-            if not request.title or not request.title.strip():
+            if not request.title or not request.title.strip() or start >= duration or length_seconds <= 0:
                 continue
             # 多行字效按标题里的换行分行（空行忽略，多出的并入最后一行），所有行同时出现；没有换行时整段放在第一行，
             # 其余行没有文字、不显示。英文固定单行：换行按空格合并，整段显示在上栏。
@@ -336,18 +394,11 @@ def plan(data: dict, max_seconds: float, *, timeline: dict | None = None, transi
             if language == "en" and not (title and title.strip()):
                 raise ContentError("缺少英文标题译文")
             if bilingual_text:
-                # 双语字效的标题同样上下两栏：上栏中文标题，下栏它的英文译文，换行按空格合并到各自一行。
+                # 双语标题与翻译阶段共用分行和配对规则，历史快照在此复核。
                 english = data.get("segmentation", {}).get("title_en")
                 if not (english and english.strip()):
                     raise ContentError("缺少英文标题译文")
-                texts = [part.strip() for part in title.split("\n") if part.strip()]
-                translations = [part.strip() for part in english.split("\n") if part.strip()]
-                if rows > 1 and len(texts) != len(translations):
-                    raise ContentError("双栏双语标题的中英文分行必须一一对应")
-                if len(texts) > rows:
-                    texts = texts[:rows - 1] + [" ".join(texts[rows - 1:])]
-                if len(translations) > rows:
-                    translations = translations[:rows - 1] + [" ".join(translations[rows - 1:])]
+                texts, translations = bilingual_title_lines(title, english, rows)
                 contents = [(texts, [keyword], [start] * len(texts), start, start + length_seconds,
                              "\n".join(translations), "")]
             else:

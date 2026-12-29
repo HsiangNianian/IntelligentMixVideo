@@ -1060,7 +1060,7 @@ def test_fixed_bilingual_content_does_not_use_translations(composition_case):
     data = grouped_bilingual_case(composition_case)
     placement = data["remotion"]["placements"][0]
     placement.update(start_mode="seconds", editor={"fixed_text": "新口味\n限时", "fixed_text_en": "New\nLimited"})
-    assert remotion.translation_limits(data) == {}
+    assert not remotion.bilingual_placements(data, subtitles=True, title=True)
     item, = remotion.plan(data, 120).instances
     assert (item["config"]["text"], item["config"]["textEn"]) == ("新口味\n限时", "New\nLimited")
     assert item["config"]["lineStartFrames"] == [0, 0, 0, 0] and item["config"]["keywords"] == []
@@ -1630,6 +1630,103 @@ async def test_independent_title_and_cue_retranslations(translation_job, composi
     assert [s["text_en"] for s in translated["segments"]] == ["First sentence", "Second sentence"]
     overlay = remotion.plan({**job.record["data"], "segmentation": translated}, 120)
     assert [item["config"]["textEn"] for item in overlay.instances] == ["First sentence", "Second sentence", "Title Line"]
+
+
+@pytest.mark.anyio
+async def test_client_overlay_skips_bilingual_limits(translation_job, composition_case, mocker):
+    """客户端已渲染透明视频时保留原翻译，不发字效上限、提前探测画面或重译。"""
+    job, create = translation_job
+    add_translation_asset(job, 8, text_target="title")
+    job.record["data"]["request"]["overlayUrl"] = "https://cdn.example.com/client.webm"
+    probe = mocker.patch.object(service.media, "video_duration", return_value=8.0)
+    create.return_value = translation_reply("First", "X" * 101, title="Business title")
+    request = CompositionRequest.from_snapshot(job.record["data"]["request"])
+    translated = await job.translate_texts({"segments": composition_case["segments"]}, request)
+    assert translated["segments"][1]["text_en"] == "X" * 101 and translated["title_en"] == "Business title"
+    assert create.call_count == 1 and "个字符" not in create.call_args.kwargs["messages"][0]["content"]
+    probe.assert_not_awaited()
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("video_seconds, calls, expected", [(4.0009, 1, ["First"]), (5.0, 2, ["First", "Second"])])
+async def test_translation_respects_avatar_cutoff_on_resume(translation_job, composition_case, mocker, video_seconds, calls, expected):
+    """第二句占 4～6 秒，完全裁掉时不精简，跨界时精简整句；组装恢复复用同一次画面探测。"""
+    from .conftest import remotion_track
+
+    job, create = translation_job
+    data = job.record["data"]
+    placement = data["remotion"]["placements"][0]
+    data["template"]["tracks"].append(remotion_track("text", sprite_id=placement["sprite_id"], text_target="subtitle"))
+    # 测试资产的空源码在 Protobuf 序列化时省略，组装日志需要对应字段。
+    data["remotion"]["assets"][placement["sprite_id"]]["tsx_code"] = ""
+    data["output"] = job.settings.output()
+    probe = mocker.patch.object(service.media, "video_duration", return_value=video_seconds)
+    mocker.patch.object(remotion, "render", return_value=None)
+    mocker.patch.object(service.ims.IMS, "storage_location", return_value="bucket.oss-cn-shanghai.aliyuncs.com")
+    create.side_effect = [translation_reply("First", "X" * 101, title="Title"), translation_reply("Second")]
+    source = {"segments": composition_case["segments"]}
+    translated = await job.translate_texts(source, CompositionRequest.from_snapshot(data["request"]))
+    assert create.call_count == calls
+    assert [(s["start_time"], s["end_time"]) for s in translated["segments"]] == [(1, 3), (4, 6)]
+    await job.save("assembling", segmentation=translated, matches=composition_case["matches"])
+    resumed = service.Job(job.runtime, store.get(job.record["task_id"]), job.settings)
+    await resumed.assemble()
+    probe.assert_awaited_once()
+    saved = resumed.record["data"]
+    assert saved["duration_ms"] == int(video_seconds * 1000)
+    assert len(saved["matches"]) == len(saved["segmentation"]["segments"]) == len(expected)
+    assert [item["config"]["textEn"] for item in remotion.plan(saved, 120).instances] == expected
+
+
+@pytest.mark.anyio
+async def test_early_avatar_probe_keeps_media_failure(translation_job, composition_case, mocker):
+    """提前探测失败保留媒体错误码，不再请求模型，也不误报翻译失败。"""
+    job, create = translation_job
+    failure = CompositionError("material_probe_failed", "无法读取素材视频的有效时长", "assembling")
+    mocker.patch.object(service.media, "video_duration", side_effect=failure)
+    with pytest.raises(CompositionError) as error:
+        await job.translate_texts({"segments": composition_case["segments"]},
+                                  CompositionRequest.from_snapshot(job.record["data"]["request"]))
+    assert error.value.error == failure.error
+    create.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_invisible_bilingual_title_does_not_constrain_translation(translation_job, composition_case, mocker):
+    """四行标题恰在画面终点开始，译文既超长又少一行也不触发精简或组装错误。"""
+    job, create = translation_job
+    data = job.record["data"]
+    data["remotion"] = grouped_bilingual_case(composition_case, target="title")["remotion"]
+    data["remotion"]["placements"][0].update(text_target="title", editor={})
+    mocker.patch.object(service.media, "video_duration", return_value=1.0)
+    create.return_value = translation_reply("First", "Second", title="X" * 101)
+    translated = await job.translate_texts({"segments": composition_case["segments"]}, CompositionRequest.from_snapshot(data["request"]))
+    assert translated["title_en"] == "X" * 101 and create.call_count == 1
+    assert remotion.plan({**data, "duration_ms": 1000, "segmentation": translated}, 120) is None
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("compact, expected", [("One line\n  ", None), ("First\n  \nSecond", "First\nSecond")])
+async def test_compact_bilingual_title_must_keep_paired_lines(translation_job, composition_case, compact, expected):
+    """四行字效只按非空行配对。丢行时在翻译阶段失败，配对成功时保留两行进入组装。"""
+    job, create = translation_job
+    data = job.record["data"]
+    data["remotion"] = grouped_bilingual_case(composition_case, target="title")["remotion"]
+    data["remotion"]["placements"][0].update(text_target="title", editor={})
+    create.side_effect = [translation_reply("First", "Second", title="X" * 50 + "\n" + "Y" * 50),
+                          translation_reply(title=compact)]
+    request = CompositionRequest.from_snapshot(data["request"])
+    source = {"segments": composition_case["segments"]}
+    if expected is None:
+        with pytest.raises(CompositionError) as error:
+            await job.translate_texts(source, request)
+        assert error.value.error["code"] == "translation_failed" and "一一对应" in str(error.value.__cause__)
+        assert "title_en" not in store.get(job.record["task_id"])["data"]["segmentation"]
+    else:
+        translated = await job.translate_texts(source, request)
+        item, = remotion.plan({**data, "segmentation": translated}, 120).instances
+        assert item["config"]["textEn"] == expected
+    assert create.call_count == 2
 
 
 @pytest.mark.anyio

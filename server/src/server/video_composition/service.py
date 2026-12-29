@@ -492,7 +492,16 @@ class Job:
             raise LostOwnership
         self.record = updated
 
-    async def _fit_translation(self, item: dict, maximum: int, *, title: str | None = None) -> None:
+    async def _avatar_duration_ms(self, request: CompositionRequest) -> int:
+        """画面轨向下取整到毫秒。翻译已探测时组装直接复用，裁尾仍在匹配完成后执行。"""
+        if "avatar_probe_ms" in self.record["data"]:
+            return self.record["data"]["avatar_probe_ms"]
+        seconds = await self.runtime.step(self.record, "material_probe", lambda: media.video_duration(
+            request.video_url, self.settings.composition_http_timeout_seconds,
+        ), {"video_url": request.video_url})
+        return int(seconds * 1000)
+
+    async def _fit_translation(self, item: dict, maximum: int, *, title: str | None = None, rows: int = 1) -> None:
         """检查一条字幕或标题实际注入 textEn 的长度，只在超长时替换译文副本中的英文和关键词。"""
         target = "title" if title is not None else "subtitle"
         validator = Draft202012Validator({"maxLength": maximum})
@@ -501,9 +510,9 @@ class Job:
                 previous = item["text_en"]
                 display = _subtitle_text(previous, "en")
             else:
-                # 标题各非空行之间的空格与换行均占一个码点。
                 previous = item["title_en"]
-                display = "\n".join(line.strip() for line in previous.split("\n") if line.strip())
+                _, lines = remotion.bilingual_title_lines(title, previous, rows)
+                display = "\n".join(lines)
             if not display:
                 raise RuntimeError("英文译文清理后为空")
             try:
@@ -548,23 +557,25 @@ class Job:
             await self.runtime.log(self.record, "step_skipped", step="translation", output={"reason": "英文内容无需翻译"})
             return result
         source = result if subtitles else {"segments": [], "title_keyword": result.get("title_keyword", "")}
-        await self.save("translation", segmentation=result)
+        bindings = [] if request.overlay_url else remotion.bilingual_placements(
+            self.record["data"], subtitles=subtitles, title=title is not None)
+        # 提前探测只用于判断字效可见性。avatar_duration_ms 仍专指已完成裁尾的快照。
+        probe = {}
+        if bindings and request.composition_mode == "standard":
+            probe["avatar_probe_ms"] = await self._avatar_duration_ms(request)
+        await self.save("translation", segmentation=result, **probe)
         try:
-            limits = remotion.translation_limits(self.record["data"])
-            if not subtitles:
-                limits.pop("subtitle", None)
-            if title is None:
-                limits.pop("title", None)
+            limits, cue_limits, title_rows = remotion.translation_limits(self.record["data"], bindings, source["segments"])
             options = {"text_en_limits": limits} if limits else {}
 
             async def translate_checked():
                 """保留首轮合并请求，全部单条校验通过后才记录完整翻译结果。"""
                 translated = await self.runtime.sync(translate, source, title=title, **options)
-                if "subtitle" in limits:
-                    for item in translated["segments"]:
-                        await self._fit_translation(item, limits["subtitle"])
+                for item in translated["segments"]:
+                    if item["segment_id"] in cue_limits:
+                        await self._fit_translation(item, cue_limits[item["segment_id"]])
                 if "title" in limits:
-                    await self._fit_translation(translated, limits["title"], title=title)
+                    await self._fit_translation(translated, limits["title"], title=title, rows=title_rows)
                 return translated
 
             translated = await self.runtime.step(self.record, "translation", translate_checked,
@@ -775,10 +786,7 @@ class Job:
         # 原始 ASR、切片和匹配回执保留在执行日志；只裁合成快照，不重跑内容准备。
         # 已渲染叠加的历史任务及操练场封存样本沿用原快照，避免恢复时改变时钟。
         if request.composition_mode == "standard" and not data.get("playground") and "remotion_result" not in data and "avatar_duration_ms" not in data:
-            seconds = await self.runtime.step(self.record, "material_probe", lambda: media.video_duration(
-                request.video_url, self.settings.composition_http_timeout_seconds,
-            ), {"video_url": request.video_url})
-            avatar_duration_ms = int(seconds * 1000)
+            avatar_duration_ms = await self._avatar_duration_ms(request)
             await self.runtime.log(self.record, "step_started", step="duration_trim", input={
                 "audio_duration_ms": data["duration_ms"], "video_duration_ms": avatar_duration_ms,
                 "segmentation": data.get("segmentation"), "matches": data.get("matches", []),
