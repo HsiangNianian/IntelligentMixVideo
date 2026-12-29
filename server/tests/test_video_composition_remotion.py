@@ -1,4 +1,7 @@
-"""业务 Remotion 适配回归：参数、字幕区间、快照恢复与 IMS 轨道；云端与模型边界隔离。"""
+"""业务 Remotion 适配回归：翻译、参数、字幕区间、快照恢复与 IMS 轨道；云端与模型边界隔离。
+
+执行 uv run --locked --project server pytest server/tests/test_video_composition_remotion.py -v。
+"""
 import asyncio
 from copy import deepcopy
 from datetime import datetime
@@ -22,6 +25,7 @@ from server.remotion_templates import render_resources
 from server.remotion_templates.render_resources import RenderCapacity
 from server.video_composition import execution_log, remotion, service, store
 from server.video_composition.errors import CompositionError
+from server.video_composition.schema import CompositionRequest
 
 
 @pytest.fixture(autouse=True)
@@ -1056,6 +1060,7 @@ def test_fixed_bilingual_content_does_not_use_translations(composition_case):
     data = grouped_bilingual_case(composition_case)
     placement = data["remotion"]["placements"][0]
     placement.update(start_mode="seconds", editor={"fixed_text": "新口味\n限时", "fixed_text_en": "New\nLimited"})
+    assert remotion.translation_limits(data) == {}
     item, = remotion.plan(data, 120).instances
     assert (item["config"]["text"], item["config"]["textEn"]) == ("新口味\n限时", "New\nLimited")
     assert item["config"]["lineStartFrames"] == [0, 0, 0, 0] and item["config"]["keywords"] == []
@@ -1536,6 +1541,133 @@ def bilingual_sprite_case(composition_case, *, target="subtitle"):
     for item, text in zip(data["segmentation"]["segments"], ["Don't stop!", "Keep going.", "One more.", "Last line."]):
         item.update(text_en=text, keyword_en="")
     return data
+
+
+@pytest.fixture
+def translation_job(composition_case, composition_runtime, mocker):
+    """从本单双语资产快照执行真实翻译和组装逻辑，只替换 SDK 回复。"""
+    data = bilingual_sprite_case(composition_case)
+    data["template"] = deepcopy(composition_case["template"])
+    tracks = data["template"]["tracks"]
+    tracks.extend([{**track, "id": track["target"] + "-en", "language": "en"}
+                   for track in tracks if track["target"] in ("subtitle", "title")])
+    data["remotion"]["placements"][0].update(text_target="subtitle", editor={})
+    store.initialize_schema()
+    record = store.create(data["request"], data["output"], prepared={
+        "template": data["template"], "remotion": data["remotion"], "duration_ms": data["duration_ms"]})
+    sdk = mocker.patch("server.segmentation.segmentation.OpenAI")
+    client = sdk.return_value.__enter__.return_value
+    return service.Job(composition_runtime, record, composition_runtime.settings), client.chat.completions.create
+
+
+def translation_reply(*texts, title=None, keyword="", title_keyword=""):
+    """模拟合并或单条模型回复，便于检查重译是否同步更新关键词。"""
+    output = {"segments": [{"text_en": text, "keyword_en": keyword} for text in texts]}
+    if title is not None:
+        output.update(title_en=title, title_keyword_en=title_keyword)
+    return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=json.dumps(output)))])
+
+
+def add_translation_asset(job, maximum, **placement):
+    """给测试任务增加一份具有独立英文长度上限的双语资产快照。"""
+    saved = job.record["data"]["remotion"]
+    sprite_id = str(uuid4())
+    sprite = deepcopy(next(iter(saved["assets"].values())))
+    schema = json.loads(sprite["config_schema_json"])
+    schema["properties"]["textEn"]["maxLength"] = maximum
+    defaults = {**json.loads(sprite["default_config_json"]), "textEn": "Sample"}
+    sprite.update(sprite_id=sprite_id, config_schema_json=json.dumps(schema), default_config_json=json.dumps(defaults))
+    saved["assets"][sprite_id] = sprite
+    saved["placements"].append({"id": sprite_id, "sprite_id": sprite_id, **placement})
+
+
+@pytest.mark.anyio
+async def test_translation_retries_only_overlong_bilingual_cue(translation_job, composition_case, composition_logs):
+    """复现清洗后 107/100 的单条超长；等于上限的相邻切片、标题、原文和时序不变，最终字效可组装。"""
+    job, create = translation_job
+    source = {"segments": composition_case["segments"], "title_keyword": "标题"}
+    source["segments"][1].update(segment_id=29, keyword="戊己")
+    original = deepcopy(source)
+    overlong = "A" * 50 + ": " + "B" * 56
+    boundary = "X" * 99 + "😀."
+    create.side_effect = [translation_reply(boundary, overlong, title="Title"), translation_reply("Keep going!", keyword="Keep")]
+    translated = await job.translate_texts(source, CompositionRequest.from_snapshot(job.record["data"]["request"]))
+    first, retry = [call.kwargs["messages"] for call in create.call_args_list]
+    assert "100" in first[0]["content"] and "100" in retry[0]["content"] and "精简" in retry[0]["content"]
+    feedback = json.loads(retry[1]["content"])
+    assert feedback["segments"] == [{"segment_id": 29, "text": "戊己庚辛。", "keyword": "戊己"}]
+    assert feedback["previous_translation"] == overlong and "title" not in feedback
+    assert source == original and translated["title_en"] == "Title"
+    assert translated["segments"] == [
+        {**original["segments"][0], "text_en": boundary, "keyword_en": ""},
+        {**original["segments"][1], "text_en": "Keep going!", "keyword_en": "Keep"},
+    ]
+    overlay = remotion.plan({**job.record["data"], "segmentation": translated}, 120)
+    assert [item["config"]["textEn"] for item in overlay.instances] == [boundary[:-1], "Keep going"]
+    events = [row for row in composition_logs(job.record["task_id"]) if row["event"] == "length_exceeded"]
+    assert [row["details"]["output"] for row in events] == [
+        {"target": "subtitle", "segment_id": 29, "length": 107, "max_length": 100, "attempt": 1}]
+
+
+@pytest.mark.anyio
+async def test_independent_title_and_cue_retranslations(translation_job, composition_case):
+    """标题与字幕取各自上限，多条超限逐条反馈，标题单独重译时保留分行和关键词。"""
+    job, create = translation_job
+    add_translation_asset(job, 12, text_target="title")
+    create.side_effect = [
+        translation_reply("X" * 101, "Y" * 102, title="Business title\nSecond line", title_keyword="title"),
+        translation_reply("First sentence"), translation_reply("Second sentence"),
+        translation_reply(title="Title\nLine", title_keyword="Title"),
+    ]
+    source = {"segments": composition_case["segments"], "title_keyword": "标题"}
+    translated = await job.translate_texts(source, CompositionRequest.from_snapshot(job.record["data"]["request"]))
+    first, *retries = [call.kwargs["messages"] for call in create.call_args_list]
+    assert "100" in first[0]["content"] and "12" in first[0]["content"]
+    requests = [json.loads(messages[1]["content"]) for messages in retries]
+    assert [[s["segment_id"] for s in request["segments"]] for request in requests] == [[1], [2], []]
+    assert requests[-1]["title"] == composition_case["request"]["title"] and requests[-1]["title_keyword"] == "标题"
+    assert (translated["title_en"], translated["title_keyword_en"]) == ("Title\nLine", "Title")
+    assert [s["text_en"] for s in translated["segments"]] == ["First sentence", "Second sentence"]
+    overlay = remotion.plan({**job.record["data"], "segmentation": translated}, 120)
+    assert [item["config"]["textEn"] for item in overlay.instances] == ["First sentence", "Second sentence", "Title Line"]
+
+
+@pytest.mark.anyio
+async def test_invalid_compact_response_does_not_trigger_length_retry(translation_job, composition_case):
+    """精简回复丢失切片时沿用原翻译校验，不能当成超长继续重试。"""
+    job, create = translation_job
+    create.side_effect = [translation_reply("X" * 101, "Second", title="Title"), translation_reply()]
+    with pytest.raises(CompositionError) as error:
+        await job.translate_texts({"segments": composition_case["segments"]},
+                                  CompositionRequest.from_snapshot(job.record["data"]["request"]))
+    assert error.value.error["code"] == "translation_failed"
+    assert create.call_count == 2 and "一一对应" in str(error.value.__cause__)
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("recover", [True, False])
+async def test_translation_rechecks_each_retry_against_frozen_limit(translation_job, composition_case, recover):
+    """历史资产上限取自封存 Schema；再次超限继续单条精简，耗尽后在翻译阶段失败，不截断或提交渲染。"""
+    job, create = translation_job
+    # 同一份字幕还被旧用途字效使用，不能只读取新槽位的 100 字符上限。
+    add_translation_asset(job, 8, editor={"business_target": "subtitle"})
+    create.side_effect = [translation_reply("First longer", "Second", title="Unaffected title"),
+                          translation_reply("Still big"), translation_reply("It fits!" if recover else "Too long?")]
+    source = {"segments": composition_case["segments"]}
+    request = CompositionRequest.from_snapshot(job.record["data"]["request"])
+    if recover:
+        result = await job.translate_texts(source, request)
+        assert [s["text_en"] for s in result["segments"]] == ["It fits!", "Second"]
+        assert result["title_en"] == "Unaffected title"
+    else:
+        with pytest.raises(CompositionError) as error:
+            await job.translate_texts(source, request)
+        assert error.value.error == {"stage": "translation", "code": "translation_failed", "message": "英文翻译失败，请重试"}
+        assert "textEn" in str(error.value.__cause__)
+        assert store.get(job.record["task_id"])["data"]["segmentation"] == source
+    assert create.call_count == 3
+    assert [json.loads(call.kwargs["messages"][1]["content"])["previous_translation"]
+            for call in create.call_args_list[1:]] == ["First longer", "Still big"]
 
 
 def test_bilingual_sprite_shows_chinese_and_english_together_per_cue(composition_case):

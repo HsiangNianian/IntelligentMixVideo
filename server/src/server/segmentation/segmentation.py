@@ -1,5 +1,5 @@
 """文案切片与标题提词：使用 ASR 或内部分段时长对齐正文，中文 CT-Punc 标点切分或英文 spaCy 依存句法意群切分与时间投射；
-另提供独立的 translate，把切片结果一次性译成英文并校验英文关键词。"""
+另提供 translate，按合成传入的字数约束翻译或精简指定内容，并校验英文关键词。"""
 
 from collections import Counter
 from functools import lru_cache
@@ -748,11 +748,12 @@ def _segment(payload: dict, *, config: ClientSettings | None, diagnostics: dict)
     }
 
 
-def translate(result: dict, *, title: str | None = None) -> dict:
-    """把 segment 的返回结果翻译成英文，只调用一次模型。
+def translate(result: dict, *, title: str | None = None, text_en_limits: dict[str, int] | None = None,
+              previous_translation: str | None = None) -> dict:
+    """一次请求翻译切片与可选标题，或按合成方反馈精简单条超限译文。
 
-    输入：result 是 segment 的返回值；title 是当初传给 segment 的标题，不传就不翻译标题。
-    发给模型的只有每个片段的 segment_id、text、keyword，以及 title、title_keyword，时间等字段不发。
+    result 来自 segment，title 不传就不翻译标题。text_en_limits 分别约束 subtitle 和 title；
+    单条重译只附上次译文，不发送时间或资产。展示长度由合成方按最终标点和分行规则校验。
 
     输出：result 的副本，原有字段不变，也不修改传入的 result。每个片段多出 text_en（译文）和
     keyword_en（关键词译文）；传了 title 时顶层多出 title_en 和 title_keyword_en。
@@ -780,6 +781,21 @@ def translate(result: dict, *, title: str | None = None) -> dict:
             "title_keyword_en 按同样规则必须在 title_en 中连续出现，title_keyword 为空时返回空字符串。"
             '完整输出为 {"segments":[{"text_en":"","keyword_en":""}],"title_en":"","title_keyword_en":""}。'
         )
+    if text_en_limits:
+        if segments and "subtitle" in text_en_limits:
+            prompt += f"每段 text_en 最多 {text_en_limits['subtitle']} 个字符（含空格和标点），逐段核对长度。"
+        if title is not None and "title" in text_en_limits:
+            prompt += f"title_en 总共最多 {text_en_limits['title']} 个字符（含空格、标点和换行），保留原标题的分行。"
+    if previous_translation is not None:
+        content["previous_translation"] = previous_translation
+        prompt += (
+            f"上次译文 previous_translation 共 {len(previous_translation)} 个字符，超过了上限。"
+            "请根据原文精简重译，用更短的自然英文表达，"
+            "删去冗余修饰，保留原意、数字、专名和关键词，不截断或用省略号代替内容。"
+            "同步更新英文关键词，确认精简后符合上述字符上限。"
+        )
+        if not segments:
+            prompt += "本次只重译标题，segments 返回空数组。"
     prompt += "自检段数和关键词原文匹配。只输出纯JSON，无Markdown或解释。"
     with OpenAI(base_url=config.llm_base_url, api_key=config.llm_api_key,
                 timeout=config.llm_timeout_seconds, max_retries=config.llm_max_retries) as client:

@@ -24,7 +24,7 @@ from ..template.split_screen import SplitScreen
 from ..template.schema import EffectTrack, RemotionTrackEditor, active_tracks
 from ..template.timing import resolve_track, to_frames
 from ..template.transitions import select_transitions
-from .remotion_content import ContentError, dynamic_duration, resolve_config, roles
+from .remotion_content import ContentError, dynamic_duration, english_max_length, resolve_config, roles
 from ..remotion_templates.retiming import RetimingError, retime_source
 from ..remotion_templates.overlay_render import Overlay, OverlayError, environment_problem, fit_texts, measured, overlay_ranges, record_performance, render_ims_overlay
 from ..remotion_templates.sprite_router import sprite_runtime
@@ -117,6 +117,22 @@ def active_placements(data: dict) -> list[dict]:
     return [item for item in (data.get("remotion") or {}).get("placements", [])
             if not (split and item.get("transition_boundary") is not None)
             if item.get("language", "zh") != "en" or item.get("text_target") in enabled]
+
+
+def translation_limits(data: dict) -> dict[str, int]:
+    """只读本单双语字效的 textEn 上限，标题与字幕分别取值；旧摆放共用译文时取最小值。"""
+    limits = {}
+    for placement in active_placements(data):
+        if placement.get("language", "zh") != "zh":
+            continue
+        asset = data["remotion"]["assets"][placement["sprite_id"]]
+        maximum = english_max_length(json.loads(asset.get("config_schema_json") or "{}"))
+        if maximum is None:
+            continue
+        target = placement_target(placement, ParseDict(asset, pb.PublishedSprite()))
+        if target in ("subtitle", "title"):
+            limits[target] = min(limits.get(target, maximum), maximum)
+    return limits
 
 
 async def require_environment(data: dict) -> None:
@@ -291,8 +307,7 @@ def plan(data: dict, max_seconds: float, *, timeline: dict | None = None, transi
             if bilingual_text:
                 # 按双语内容组数组织切片，每组原文、译文同时出现，区间仍按文字对象裁剪。
                 try:
-                    paired = bilingual_blocks(segments, rows, text_schema.get("maxLength"),
-                                              schema.get("properties", {}).get("textEn", {}).get("maxLength"),
+                    paired = bilingual_blocks(segments, rows, text_schema.get("maxLength"), english_max_length(schema),
                                               (LINE_START_MAX_FRAMES - 1) / fps) if spoken else []
                 except ValueError as exc:
                     raise ContentError(str(exc)) from exc

@@ -14,6 +14,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 import httpx
 from fastapi import HTTPException
+from jsonschema import Draft202012Validator, ValidationError as SchemaValidationError
 from pydantic import SecretStr, TypeAdapter
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
@@ -29,6 +30,7 @@ from .playback import material_intervals, visible_split_intervals
 from .schema import CompositionRequest, MatchCallback, MatchedSegment, PlaygroundRequest, PositiveSeconds, Segment, TaskResponse
 from .segmented import SegmentedRequest, plan_groups, static_template
 from .settings import DEFAULT_COMPOSITION_CONCURRENCY, ClientSettings, Settings, ZosSettings
+from .text_events import _subtitle_text
 from .timeline import build_timeline, validate_segments
 from .frame_mask import upload_mask
 from . import avatar, split_screen
@@ -37,6 +39,8 @@ logger = logging.getLogger(__name__)
 
 # 首次失败后再投递三次；等待时间落库，由已有调度器恢复，不占用执行名额。
 NOTIFICATION_RETRY_DELAYS = (5, 15, 45)
+# 每条译文含首次翻译、最多两次精简，网络重试仍由翻译客户端控制。
+TRANSLATION_MAX_ATTEMPTS = 3
 
 
 def render_preflight(config: ClientSettings | None = None) -> Settings:
@@ -488,6 +492,39 @@ class Job:
             raise LostOwnership
         self.record = updated
 
+    async def _fit_translation(self, item: dict, maximum: int, *, title: str | None = None) -> None:
+        """检查一条字幕或标题实际注入 textEn 的长度，只在超长时替换译文副本中的英文和关键词。"""
+        target = "title" if title is not None else "subtitle"
+        validator = Draft202012Validator({"maxLength": maximum})
+        for attempt in range(1, TRANSLATION_MAX_ATTEMPTS + 1):
+            if title is None:
+                previous = item["text_en"]
+                display = _subtitle_text(previous, "en")
+            else:
+                # 标题各非空行之间的空格与换行均占一个码点。
+                previous = item["title_en"]
+                display = "\n".join(line.strip() for line in previous.split("\n") if line.strip())
+            if not display:
+                raise RuntimeError("英文译文清理后为空")
+            try:
+                validator.validate(display)
+                return
+            except SchemaValidationError:
+                await self.runtime.log(self.record, "length_exceeded", step="translation", output={
+                    "target": target, "segment_id": item.get("segment_id"), "length": len(display),
+                    "max_length": maximum, "attempt": attempt})
+            if attempt == TRANSLATION_MAX_ATTEMPTS:
+                label = "标题" if title is not None else f"字幕 {item['segment_id']}"
+                raise RuntimeError(f"{label}译文精简后仍超过 textEn 上限 {maximum}，实际 {len(display)}")
+            retry = {"segments": [item]} if title is None else {"segments": [], "title_keyword": item.get("title_keyword", "")}
+            revised = await self.runtime.sync(translate, retry, title=title, text_en_limits={target: maximum},
+                                              previous_translation=previous)
+            if title is None:
+                cue = revised["segments"][0]
+                item.update(text_en=cue["text_en"], keyword_en=cue["keyword_en"])
+            else:
+                item.update(title_en=revised["title_en"], title_keyword_en=revised["title_keyword_en"])
+
     async def translate_texts(self, result: dict, request: CompositionRequest) -> dict:
         """仅翻译已启用且有实际内容的英文对象；原文已是英文时直接复用并跳过模型调用，失败不降为中文。"""
         enabled = {track["target"] for track in self.record["data"]["template"]["tracks"]
@@ -513,8 +550,25 @@ class Job:
         source = result if subtitles else {"segments": [], "title_keyword": result.get("title_keyword", "")}
         await self.save("translation", segmentation=result)
         try:
-            translated = await self.runtime.step(self.record, "translation",
-                lambda: self.runtime.sync(translate, source, title=title), {"segmentation": source, "title": title})
+            limits = remotion.translation_limits(self.record["data"])
+            if not subtitles:
+                limits.pop("subtitle", None)
+            if title is None:
+                limits.pop("title", None)
+            options = {"text_en_limits": limits} if limits else {}
+
+            async def translate_checked():
+                """保留首轮合并请求，全部单条校验通过后才记录完整翻译结果。"""
+                translated = await self.runtime.sync(translate, source, title=title, **options)
+                if "subtitle" in limits:
+                    for item in translated["segments"]:
+                        await self._fit_translation(item, limits["subtitle"])
+                if "title" in limits:
+                    await self._fit_translation(translated, limits["title"], title=title)
+                return translated
+
+            translated = await self.runtime.step(self.record, "translation", translate_checked,
+                                                 {"segmentation": source, "title": title, **options})
         except Exception as exc:
             raise CompositionError("translation_failed", "英文翻译失败，请重试", "translation") from exc
         return {**result, **translated, "segments": translated["segments"] if subtitles else result.get("segments", [])}
