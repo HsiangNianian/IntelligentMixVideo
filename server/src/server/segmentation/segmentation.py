@@ -36,6 +36,59 @@ def _is_english(text: str) -> bool:
     return bool(re.search(r"[A-Za-z]", text)) and not re.search(r"[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]", text)
 
 
+def _subtitle_text(text: str, language: str = "zh") -> str:
+    """正文与展示关键词共用过滤规则：保留问号和数字内部的小数点；英文额外保留句内逗号与词内撇号。"""
+    english = language == "en"
+    return "".join(char for i, char in enumerate(text) if char not in SUBTITLE_PUNCTUATION or (
+        char in ".．" and 0 < i < len(text) - 1
+        and text[i - 1].isdecimal() and text[i + 1].isdecimal()
+    ) or (
+        english and char in "'’" and 0 < i < len(text) - 1
+        and text[i - 1].isalnum() and text[i + 1].isalnum()
+    ) or (
+        english and char == "," and 0 < i < len(text) - 1
+        and text[i - 1].isalnum()
+    )).strip()
+
+
+def _subtitle_pieces(text: str, limit: int) -> list[str]:
+    """按成片文字长度切单行，保留原文以复用字符时间轴。优先词界，超长单词才按字切。"""
+    language = "en" if _is_english(text) else "zh"
+    if len(_subtitle_text(text, language)) <= limit:
+        return [text]
+
+    import jieba
+
+    words = {start for _, start, _ in jieba.tokenize(text)}
+    # 切开小数会让过滤规则丢掉小数点，改变价格。完整数字放不下时要求调整模板或文案。
+    protected = {i for number in re.finditer(r"\d+(?:[.．]\d+)+", text)
+                 for i in range(number.start() + 1, number.end())}
+    # 切点放在下一段的首个正文字前，避免标点、空格或换镜符单独占用时间。
+    positions = [i for i, c in enumerate(text) if not c.isspace() and not _is_punctuation(c)]
+    positions[0] = 0
+    positions.append(len(text))
+    pieces = []
+    first = 0
+    while first < len(positions) - 1:
+        last = word = first
+        for end in range(first + 1, len(positions)):
+            chunk = text[positions[first]:positions[end]]
+            # 中英混合句切成纯英文片段后会保留撇号和逗号，须按最终片段的语言计宽。
+            if len(_subtitle_text(chunk, "en" if _is_english(chunk) else "zh")) > limit:
+                break
+            if positions[end] in protected:
+                continue
+            last = end
+            if positions[end] in words:
+                word = end
+        if last == first:
+            raise ValueError("字幕单行容量过小，请调小字号或调整文案。")
+        cut = last if last == len(positions) - 1 or word == first else word
+        pieces.append(text[positions[first]:positions[cut]])
+        first = cut
+    return pieces
+
+
 @lru_cache(maxsize=1)
 def _english_nlp():
     """加载 en_core_web_sm 并补充无空格句末标点的分词规则。"""
@@ -314,12 +367,13 @@ def segment(payload: dict, *, config: ClientSettings | None = None, diagnostics:
 def _segment(payload: dict, *, config: ClientSettings | None, diagnostics: dict) -> dict:
     """用正确文案和 ASR 词级时间生成片段；不调用 TTS/ASR，不降级模型失败。
 
-    分段合成内部可用 shot_durations_ms 直接提供逐行毫秒数，不调用识别。
+    分镜及分段合成内部可用 shot_durations_ms 直接提供逐行毫秒数，不调用识别。
+    只有端侧分镜字幕的 fit_subtitles 在提词前按单行容量继续分段，附加从零开始的 shot_index。
     普通请求为 {script, asr_result, max_segment_chars}，读取 fun-asr transcripts 第一音轨，词时间为 begin_time/end_time 毫秒。
     替换/增删代价均为 1；波前搜索保留最远位置，平局依次优先替换、文案多字、
     ASR 多字。CT-Punc 对去标点的完整文案恢复标点，原标点优先叠加。
     按合并后的句读标点切开，保护数字/缩写并保留其他标点（空白本身不切）；超过 max_segment_chars（默认 8，不计标点空白）
-    的片段完整保留并告警，不再请求大模型二次切分。模型只按最终片段提关键词。
+    的片段默认完整保留并告警，端侧分镜按词界拆成单行。模型只按最终片段提关键词。
     显式 config 仅用于当前调用；省略时读取 server/.env 与 IMV_ 环境变量，SDK 在返回前关闭。
     返回 segments（整型 segment_id、秒制 start_time/end_time、group_id、字符串 keyword、level）、
     warnings 和 trace；正文与原标点保留，补入预测标点，字幕去标点由下游合成处理。
@@ -337,6 +391,7 @@ def _segment(payload: dict, *, config: ClientSettings | None, diagnostics: dict)
     if type(segment_max_length) is not int or segment_max_length < 1:
         raise ValueError("max_segment_chars 必须是大于零的整数。")
     shot_durations = payload.get("shot_durations_ms")
+    fit_subtitles = shot_durations is not None and payload.get("fit_subtitles", False)
     title_only = shot_durations is None and payload.get("asr_result") is None and title is not None
     if not title_only:
         # HTTP 类型校验由路由负责；有 ASR 时仍须有效文案，标点不参与对齐。
@@ -599,9 +654,20 @@ def _segment(payload: dict, *, config: ClientSettings | None, diagnostics: dict)
         trace.update(punctuation_piece_count=len(spans), keyword_candidates={})
         remaining = [script[offsets[a]:offsets[b - 1] + 1] for a, b in spans if b - a > segment_max_length]
         trace["over_limit_pieces"] = remaining
-        if remaining:
+        if remaining and not fit_subtitles:
             warnings.append({"code": "segment_over_max_chars",
                              "message": f"{len(remaining)} 个片段超过每行 {segment_max_length} 字，已按标点完整保留。"})
+
+    if fit_subtitles:
+        # 仅端侧分镜预处理要求逐条放进一行。在提词前确定最终片段，词和时序均不跨镜。
+        fitted = []
+        for (start, _), text in zip(spans, segment_texts, strict=True):
+            for piece in _subtitle_pieces(text, segment_max_length):
+                stop = start + len(_core(piece))
+                fitted.append(((start, stop), piece))
+                start = stop
+        spans = [span for span, _ in fitted]
+        segment_texts = [text for _, text in fitted]
 
     # 段落按其首字归属 ASR 句：句内序号从 1 递增，total 为该句的最终段数。
     # 跨句片段整体计入起始句，使同句编号连续且不因归属再切分文本。
@@ -628,13 +694,19 @@ def _segment(payload: dict, *, config: ClientSettings | None, diagnostics: dict)
         diagnostics["stage"] = "keywords"
         diagnostics["model_response"] = None
         limit_rule = "每段最多1个词；" if keyword_max_length is None else f"每段最多1个词，每词最多{keyword_max_length}字；"
-        prompt = (
+        purpose = (
+            "为短视频字幕选出值得高亮的关键词，只返回 JSON 对象。"
+            "优先选择产品名、菜名、价格或数量等重点，避免孤立的语气词。无合适词时省略该编号。"
+            f"{limit_rule}"
+            if fit_subtitles else
             '为短视频素材召回提取关键词，只返回 JSON 对象。'
             "全篇关键词总数不限，逐段判断是否有值得检索画面的具体对象，无合适对象时省略该编号，不凑词。"
             f"{limit_rule}"
             "优先选择本段核心的具体名词或名词短语，如产品、动物、人物、食材、部位、工具、场景。"
             "保留有助于区分画面的必要修饰语，例如原文连续出现的‘散养的土鸡’；‘蛋清’‘蛋黄’也适合召回。"
             "不要只提取‘散养’‘新鲜’‘饱满’等动作或属性，也不要选‘囤一点’等营销引导。"
+        )
+        prompt = purpose + (
             "同一对象在不同片段中可重复选择，不为全篇去重而遗漏该段核心对象。"
             "keywords 为片段编号到关键词的对象，键必须是输入 segment_id 的十进制字符串，值为单个关键词字符串。"
             "只返回有关键词的编号，无关键词的片段可省略；不能改编号或把其他片段的词填到该编号。"
@@ -721,6 +793,8 @@ def _segment(payload: dict, *, config: ClientSettings | None, diagnostics: dict)
     for item, group in zip(segments, span_groups):
         group_seen[group] += 1
         item["group_id"] = [group_seen[group], group_totals[group]]
+        if fit_subtitles:
+            item["shot_index"] = group
     # 保留原始停顿，检查文本覆盖和输出时间。
     diagnostics["stage"] = "output_validation"
     trace.update(segment_count=len(segments), keyword_rejected_count=rejected)

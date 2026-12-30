@@ -166,6 +166,7 @@ def test_api_documentation(client: TestClient) -> None:
         "/api/v1/video-compositions/tts",
         "/api/v1/video-compositions/playground",
         "/api/v1/video-compositions/segmented",
+        "/api/v1/video-compositions/storyboard-subtitles",
         "/api/v1/video-compositions/{task_id}/segment-match-callback",
         "/api/settings/plugins",
         "/api/sprites", "/api/sprites/stream", "/api/sprites/publish", "/api/sprites/{sprite_id}", "/api/sprites/{sprite_id}/rename", "/api/sprites/{sprite_id}/cover", "/api/sprites/{sprite_id}/preview",

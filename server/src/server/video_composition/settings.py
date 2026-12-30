@@ -46,7 +46,19 @@ class ClientSettings(BaseModel):
         return value
 
 
-class Settings(ClientSettings, CommonSettings):
+class CanvasSettings(CommonSettings):
+    """字幕容量测量与正式合成共用画布设置，单独计算字幕时不要求 IMS 凭据。"""
+
+    composition_width: int = Field(default=1080, ge=2)
+    composition_height: int = Field(default=1920, ge=2)
+    composition_fps: int = Field(default=30, ge=1, le=60)
+
+    def canvas(self) -> dict:
+        """返回容量测量和渲染共用的像素尺寸与帧率。"""
+        return dict(width=self.composition_width, height=self.composition_height, fps=self.composition_fps)
+
+
+class Settings(ClientSettings, CanvasSettings):
     """合成运行策略留在服务端；IMS 配置可由单个客户端任务覆盖。"""
 
     model_config = SettingsConfigDict(populate_by_name=True, extra="ignore")
@@ -54,9 +66,6 @@ class Settings(ClientSettings, CommonSettings):
     match_base_url: MediaURL | None = Field(default=None, validation_alias="SEGMENT_MATCH_BASE_URL")
     match_authorization: SecretStr = Field(default=SecretStr(""), validation_alias="SEGMENT_MATCH_AUTHORIZATION")
     composition_public_base_url: str = ""
-    composition_width: int = Field(default=1080, ge=2)
-    composition_height: int = Field(default=1920, ge=2)
-    composition_fps: int = Field(default=30, ge=1, le=60)
     composition_concurrency: int = Field(default=DEFAULT_COMPOSITION_CONCURRENCY, ge=1, le=16)
     composition_http_timeout_seconds: float = Field(default=30, gt=0, le=300, allow_inf_nan=False)
     composition_poll_seconds: float = Field(default=2, gt=0, le=60, allow_inf_nan=False)
@@ -101,8 +110,7 @@ class Settings(ClientSettings, CommonSettings):
 
     def output(self) -> dict:
         """冻结实际输出规格与地域；VOD 存储在组装时查询，不包含任何密钥。"""
-        return dict(width=self.composition_width, height=self.composition_height,
-                    fps=self.composition_fps, region_id=self.ims_region_id)
+        return {**self.canvas(), "region_id": self.ims_region_id}
 
 
 class ZosSettings(CommonSettings):
