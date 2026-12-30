@@ -23,6 +23,7 @@ from .schema import (
     TtsSynthesizeResponse,
 )
 from .segmented import SegmentedRequest
+from . import storyboard_subtitles
 
 router = APIRouter(prefix="/api/v1/video-compositions", tags=["video-composition"])
 
@@ -91,6 +92,14 @@ async def create_segmented(payload: SegmentedRequest, request: Request, response
     )
     response.headers["Location"] = f"/api/v1/video-compositions/{record['task_id']}"
     return AcceptedResponse(data=record["task_id"])
+
+
+@router.post("/storyboard-subtitles", summary="按分镜时长切片并提取字幕关键词")
+async def prepare_storyboard_subtitles(
+    payload: storyboard_subtitles.StoryboardSubtitleRequest,
+) -> storyboard_subtitles.StoryboardSubtitles:
+    """在端侧渲染透明层前调用一次，返回整片时钟下的单行字幕及高亮词。"""
+    return await storyboard_subtitles.prepare(payload)
 
 
 @router.post("/playground", status_code=200, response_model=AcceptedResponse)

@@ -3,8 +3,10 @@
 
 from collections import Counter
 from functools import lru_cache
+from itertools import groupby, pairwise
 import json
 import logging
+from math import ceil, floor
 import re
 from time import perf_counter
 import unicodedata
@@ -24,6 +26,9 @@ MODEL_MAX_RETRIES = 3
 # 历史标点集合供下游字幕过滤使用；切片另通过 Unicode 标点类别识别全部标点。
 PUNCTUATION = set("，。！？、；：“”‘’（）《》〈〉【】〔〕…—～·,.．!?;:\"'()<>[]{}~`")
 SUBTITLE_PUNCTUATION = PUNCTUATION - {"？", "?"}
+# 句读切片和分镜单行排版共用，先匹配完整千分位金额，避免只保护逗号后的小数。
+_FORMATTED_NUMBER = r"(?<!\d)\d{1,3}(?:,\d{3})+(?!\d)(?:[.．]\d+)?|(?<!\d)\d+(?:[.．]\d+)+"
+_CONTRACTION = r"(?<![A-Za-z])[A-Za-z]+(?:['’][A-Za-z]+)+"
 
 
 def _is_punctuation(char: str) -> bool:
@@ -34,6 +39,88 @@ def _is_punctuation(char: str) -> bool:
 def _is_english(text: str) -> bool:
     """含英文字母且不含中文汉字或中文全角标点时走英文路径。"""
     return bool(re.search(r"[A-Za-z]", text)) and not re.search(r"[\u3000-\u303f\u4e00-\u9fff\uff00-\uffef]", text)
+
+
+def _subtitle_text(text: str, language: str = "zh", *, keep_contractions: bool = False) -> str:
+    """统一清理正文与展示关键词。分镜在中英混排时也保留英文词内撇号，云端沿用原语言规则。"""
+    english = language == "en"
+    return "".join(char for i, char in enumerate(text) if char not in SUBTITLE_PUNCTUATION or (
+        char in ".．" and 0 < i < len(text) - 1
+        and text[i - 1].isdecimal() and text[i + 1].isdecimal()
+    ) or (
+        char in "'’" and 0 < i < len(text) - 1
+        and text[i - 1].isalnum() and text[i + 1].isalnum()
+        and (english or keep_contractions and text[i - 1].isascii() and text[i + 1].isascii())
+    ) or (
+        english and char == "," and 0 < i < len(text) - 1
+        and text[i - 1].isalnum()
+    )).strip()
+
+
+def _subtitle_pieces(text: str, limit: int) -> list[str]:
+    """按成片文字长度切单行，保留原文以复用字符时间轴。优先词界，超长单词才按字切。"""
+    language = "en" if _is_english(text) else "zh"
+    if len(_subtitle_text(text, language, keep_contractions=True)) <= limit:
+        return [text]
+
+    import jieba
+
+    words = {start for _, start, _ in jieba.tokenize(text)}
+    # 整笔金额不可拆开。英文缩写内部不是词界，超长时按字切也须保留撇号两侧的字母。
+    protected = {i for number in re.finditer(_FORMATTED_NUMBER, text)
+                 for i in range(number.start() + 1, number.end())}
+    for contraction in re.finditer(_CONTRACTION, text):
+        inside = range(contraction.start() + 1, contraction.end())
+        words.add(contraction.start())
+        words.difference_update(inside)
+        protected.update(i for i in inside if text[i - 1] in "'’")
+    # 切点放在下一段的首个正文字前，避免标点、空格或换镜符单独占用时间。
+    positions = [i for i, c in enumerate(text) if not c.isspace() and not _is_punctuation(c)]
+    positions[0] = 0
+    positions.append(len(text))
+    pieces = []
+    first = 0
+    while first < len(positions) - 1:
+        last = word = first
+        for end in range(first + 1, len(positions)):
+            chunk = text[positions[first]:positions[end]]
+            # 混合句切成纯英文片段后会保留句内逗号，须按最终片段的语言计宽。
+            language = "en" if _is_english(chunk) else "zh"
+            if len(_subtitle_text(chunk, language, keep_contractions=True)) > limit:
+                break
+            if positions[end] in protected:
+                continue
+            last = end
+            if positions[end] in words:
+                word = end
+        if last == first:
+            raise ValueError("字幕单行容量过小，请调小字号或调整文案。")
+        cut = last if last == len(positions) - 1 or word == first else word
+        pieces.append(text[positions[first]:positions[cut]])
+        first = cut
+    return pieces
+
+
+def _fit_subtitle_frames(segments: list[dict], durations_ms: list[int], fps: int) -> None:
+    """在提词前按端侧导出的帧数分配镜内切点。保留原镜头边界和静音间隔，不能借用其他镜头的帧。"""
+    # 与 ClientOverlayWorkspace 的 Math.round 和 resolveTrackCueFrame 的左闭右开区间一致。
+    frame_count = max(1, floor(sum(durations_ms) / 1000 * fps + 0.5))
+
+    def first_frame(seconds: float) -> int:
+        """按客户端的秒级容差取不早于切点的首帧，末尾不能超出实际导出帧数。"""
+        return min(frame_count, ceil((seconds - 1e-6) * fps))
+
+    for shot, group in groupby(segments, key=lambda item: item["shot_index"]):
+        cues = list(group)
+        frame = first_frame(cues[0]["start_time"])
+        stop = first_frame(cues[-1]["end_time"])
+        if stop - frame < len(cues):
+            raise ValueError(f"第 {shot + 1} 镜字幕不足一帧，请延长镜头或精简口播")
+        # 尽量贴近正文字符占比，同时为本条和后续每条字幕至少保留一帧。
+        for index, (current, following) in enumerate(pairwise(cues), 1):
+            latest = stop - (len(cues) - index)
+            frame = min(latest, max(frame + 1, first_frame(current["end_time"])))
+            current["end_time"] = following["start_time"] = frame / fps
 
 
 @lru_cache(maxsize=1)
@@ -139,8 +226,7 @@ def _slice_boundaries(text: str, offsets: list[int]) -> dict[int, int]:
     # 连续句点是省略号；数字中的小数点/千分位、常见称谓和点分缩写不是句末。
     protected = set()
     for match in re.finditer(
-        r"[.．]{2,}|(?<!\d)\d{1,3}(?:,\d{3})+(?!\d)(?:[.．]\d+)?|(?<!\d)\d+(?:[.．]\d+)+"
-        r"|(?<![A-Za-z])(?:[A-Za-z]{1,3}\.){2,}"
+        _FORMATTED_NUMBER + r"|[.．]{2,}|(?<![A-Za-z])(?:[A-Za-z]{1,3}\.){2,}"
         r"|\b(?:Mr|Mrs|Ms|Dr|Prof|Sr|Jr|St|vs|etc)\.", text, re.IGNORECASE,
     ):
         protected.update(range(match.start(), match.end()))
@@ -314,12 +400,13 @@ def segment(payload: dict, *, config: ClientSettings | None = None, diagnostics:
 def _segment(payload: dict, *, config: ClientSettings | None, diagnostics: dict) -> dict:
     """用正确文案和 ASR 词级时间生成片段；不调用 TTS/ASR，不降级模型失败。
 
-    分段合成内部可用 shot_durations_ms 直接提供逐行毫秒数，不调用识别。
+    分镜及分段合成内部可用 shot_durations_ms 直接提供逐行毫秒数，不调用识别。
+    只有传入 subtitle_fps 的端侧分镜字幕在提词前按单行容量分段并对齐输出帧，附加从零开始的 shot_index。
     普通请求为 {script, asr_result, max_segment_chars}，读取 fun-asr transcripts 第一音轨，词时间为 begin_time/end_time 毫秒。
     替换/增删代价均为 1；波前搜索保留最远位置，平局依次优先替换、文案多字、
     ASR 多字。CT-Punc 对去标点的完整文案恢复标点，原标点优先叠加。
     按合并后的句读标点切开，保护数字/缩写并保留其他标点（空白本身不切）；超过 max_segment_chars（默认 8，不计标点空白）
-    的片段完整保留并告警，不再请求大模型二次切分。模型只按最终片段提关键词。
+    的片段默认完整保留并告警，端侧分镜按词界拆成单行。模型只按最终片段提关键词。
     显式 config 仅用于当前调用；省略时读取 server/.env 与 IMV_ 环境变量，SDK 在返回前关闭。
     返回 segments（整型 segment_id、秒制 start_time/end_time、group_id、字符串 keyword、level）、
     warnings 和 trace；正文与原标点保留，补入预测标点，字幕去标点由下游合成处理。
@@ -337,6 +424,7 @@ def _segment(payload: dict, *, config: ClientSettings | None, diagnostics: dict)
     if type(segment_max_length) is not int or segment_max_length < 1:
         raise ValueError("max_segment_chars 必须是大于零的整数。")
     shot_durations = payload.get("shot_durations_ms")
+    subtitle_fps = payload.get("subtitle_fps") if shot_durations is not None else None
     title_only = shot_durations is None and payload.get("asr_result") is None and title is not None
     if not title_only:
         # HTTP 类型校验由路由负责；有 ASR 时仍须有效文案，标点不参与对齐。
@@ -584,6 +672,11 @@ def _segment(payload: dict, *, config: ClientSettings | None, diagnostics: dict)
                 end = offsets[position] if position < len(offsets) else len(script)
                 if not any(_is_punctuation(c) for c in script[begin:end]):
                     additions[begin] = additions.get(begin, "") + char
+        if subtitle_fps is not None and additions:
+            # 标点模型只看去标点的文案，不能让预测的断句拆开原文金额或英文缩写。
+            for token in re.finditer(_FORMATTED_NUMBER + "|" + _CONTRACTION, script):
+                for gap in range(token.start() + 1, token.end()):
+                    additions.pop(gap, None)
         script = additions.get(0, "") + "".join(char + additions.get(i + 1, "") for i, char in enumerate(script))
         offsets = [i for i, c in enumerate(script) if not c.isspace() and not _is_punctuation(c)]
         diagnostics["stage"] = "punctuation_split"
@@ -599,9 +692,20 @@ def _segment(payload: dict, *, config: ClientSettings | None, diagnostics: dict)
         trace.update(punctuation_piece_count=len(spans), keyword_candidates={})
         remaining = [script[offsets[a]:offsets[b - 1] + 1] for a, b in spans if b - a > segment_max_length]
         trace["over_limit_pieces"] = remaining
-        if remaining:
+        if remaining and subtitle_fps is None:
             warnings.append({"code": "segment_over_max_chars",
                              "message": f"{len(remaining)} 个片段超过每行 {segment_max_length} 字，已按标点完整保留。"})
+
+    if subtitle_fps is not None:
+        # 仅端侧分镜预处理要求逐条放进一行。在提词前确定最终片段，词和时序均不跨镜。
+        fitted = []
+        for (start, _), text in zip(spans, segment_texts, strict=True):
+            for piece in _subtitle_pieces(text, segment_max_length):
+                stop = start + len(_core(piece))
+                fitted.append(((start, stop), piece))
+                start = stop
+        spans = [span for span, _ in fitted]
+        segment_texts = [text for _, text in fitted]
 
     # 段落按其首字归属 ASR 句：句内序号从 1 递增，total 为该句的最终段数。
     # 跨句片段整体计入起始句，使同句编号连续且不因归属再切分文本。
@@ -615,26 +719,39 @@ def _segment(payload: dict, *, config: ClientSettings | None, diagnostics: dict)
         attribution.append(fallback_sentence)
     first_sentence = next((s for s in attribution if s is not None), 0)
     attribution = [first_sentence if s is None else s for s in attribution]
+    # 普通切片沿用毫秒精度；端侧分镜保留字符时间的小数部分，避免先舍入到毫秒而跨帧。
     segments, rejected = [], 0
+    for index, ((a, b), text) in enumerate(zip(spans, segment_texts, strict=True), 1):
+        start, end = starts[a], ends[b - 1]
+        if subtitle_fps is None:
+            start, end = round(start), round(end)
+        segments.append({
+            "segment_id": index, "text": text,
+            "start_time": start / 1000, "end_time": end / 1000, "keyword": "", "level": 1,
+        })
+        if subtitle_fps is not None:
+            segments[-1]["shot_index"] = attribution[a]
+    if subtitle_fps is not None:
+        _fit_subtitle_frames(segments, shot_durations, subtitle_fps)
+    trace["segment_texts"] = [item["text"] for item in segments]
     with OpenAI(base_url=base_url, api_key=key, timeout=request_timeout(), max_retries=0) as client:
-        for index, ((a, b), text) in enumerate(zip(spans, segment_texts), 1):
-            segments.append({
-                "segment_id": index, "text": text,
-                "start_time_ms": round(starts[a]), "end_time_ms": round(ends[b - 1]), "keyword": "", "level": 1,
-            })
-        trace["segment_texts"] = [item["text"] for item in segments]
-
         # 按最终片段提关键词，与标题共用一次调用；纠错时回填原回复与错误。
         diagnostics["stage"] = "keywords"
         diagnostics["model_response"] = None
         limit_rule = "每段最多1个词；" if keyword_max_length is None else f"每段最多1个词，每词最多{keyword_max_length}字；"
-        prompt = (
+        purpose = (
+            "为短视频字幕选出值得高亮的关键词，只返回 JSON 对象。"
+            "优先选择产品名、菜名、价格或数量等重点，避免孤立的语气词。无合适词时省略该编号。"
+            f"{limit_rule}"
+            if subtitle_fps is not None else
             '为短视频素材召回提取关键词，只返回 JSON 对象。'
             "全篇关键词总数不限，逐段判断是否有值得检索画面的具体对象，无合适对象时省略该编号，不凑词。"
             f"{limit_rule}"
             "优先选择本段核心的具体名词或名词短语，如产品、动物、人物、食材、部位、工具、场景。"
             "保留有助于区分画面的必要修饰语，例如原文连续出现的‘散养的土鸡’；‘蛋清’‘蛋黄’也适合召回。"
             "不要只提取‘散养’‘新鲜’‘饱满’等动作或属性，也不要选‘囤一点’等营销引导。"
+        )
+        prompt = purpose + (
             "同一对象在不同片段中可重复选择，不为全篇去重而遗漏该段核心对象。"
             "keywords 为片段编号到关键词的对象，键必须是输入 segment_id 的十进制字符串，值为单个关键词字符串。"
             "只返回有关键词的编号，无关键词的片段可省略；不能改编号或把其他片段的词填到该编号。"
@@ -729,13 +846,9 @@ def _segment(payload: dict, *, config: ClientSettings | None, diagnostics: dict)
         raise AssertionError("片段未完整覆盖文案。")
     previous_end = 0
     for item in segments:
-        if not previous_end <= item["start_time_ms"] < item["end_time_ms"]:
+        if not previous_end <= item["start_time"] < item["end_time"]:
             raise ValueError("ASR 时间精度不足，无法生成合法且不重叠的片段。")
-        previous_end = item["end_time_ms"]
-    # 输出约定使用秒制起止时间。
-    for item in segments:
-        item["start_time"] = item.pop("start_time_ms") / 1000
-        item["end_time"] = item.pop("end_time_ms") / 1000
+        previous_end = item["end_time"]
     request_timeout()
     return {
         **({"title_keyword": title_keyword} if title is not None else {}),

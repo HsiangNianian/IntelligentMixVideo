@@ -222,7 +222,7 @@ class MaterialUploadResponse(APIModel):
 
 
 class TtsShotItem(APIModel):
-    """单镜千问配音输入：支持 0.1 秒精度时长，空口播镜自动补齐等长静音。"""
+    """单镜口播输入：支持 0.1 秒精度时长，空口播镜只推进时钟。"""
 
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid", str_strip_whitespace=True)
     text: str = Field(default="", max_length=600)
@@ -248,13 +248,11 @@ class TtsShotItem(APIModel):
         return round(ticks / 10, 1)
 
 
-class TtsSynthesizeRequest(APIModel):
-    """千问 TTS 整段分镜配音请求：至少包含一镜有效口播，总长不超过 600 秒。"""
+class StoryboardScript(APIModel):
+    """分镜口播脚本：至少包含一镜有效口播，总长不超过 600 秒。"""
 
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid")
     shots: list[TtsShotItem] = Field(min_length=1, max_length=100)
-    voice: Literal["Cherry", "Serena", "Ethan", "Chelsie", "Dylan", "Jada", "Sunny"] = "Cherry"
-    language_type: Literal["Chinese", "English", "Auto"] = "Chinese"
 
     @model_validator(mode="after")
     def check_totals(self) -> Self:
@@ -268,6 +266,13 @@ class TtsSynthesizeRequest(APIModel):
         if len("\n".join(spoken)) > 20000:
             raise ValueError("分镜总口播字数不能超过 20000")
         return self
+
+
+class TtsSynthesizeRequest(StoryboardScript):
+    """复用逐镜脚本，指定千问配音音色与语言。"""
+
+    voice: Literal["Cherry", "Serena", "Ethan", "Chelsie", "Dylan", "Jada", "Sunny"] = "Cherry"
+    language_type: Literal["Chinese", "English", "Auto"] = "Chinese"
 
 
 class TtsSynthesizeResponse(APIModel):

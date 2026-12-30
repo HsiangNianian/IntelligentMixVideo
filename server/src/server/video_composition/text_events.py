@@ -2,22 +2,7 @@
 
 双语字效（双语字幕）另由 `bilingual_events` 同时给出每条切片的中文与英文，两种语言一起注入同一个字效。
 """
-from ..segmentation.segmentation import SUBTITLE_PUNCTUATION, _is_english
-
-
-def _subtitle_text(text, language="zh"):
-    """正文与展示关键词共用过滤规则：保留问号和数字内部的小数点；英文额外保留句内逗号与词内撇号。"""
-    english = language == "en"
-    return "".join(char for i, char in enumerate(text) if char not in SUBTITLE_PUNCTUATION or (
-        char in ".．" and 0 < i < len(text) - 1
-        and text[i - 1].isdecimal() and text[i + 1].isdecimal()
-    ) or (
-        english and char in "'’" and 0 < i < len(text) - 1
-        and text[i - 1].isalnum() and text[i + 1].isalnum()
-    ) or (
-        english and char == "," and 0 < i < len(text) - 1
-        and text[i - 1].isalnum()
-    )).strip()
+from ..segmentation.segmentation import _is_english, _subtitle_text
 
 
 def _sentence_events(segments, language="zh"):
