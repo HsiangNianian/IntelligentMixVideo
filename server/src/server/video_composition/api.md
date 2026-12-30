@@ -15,6 +15,7 @@
 | POST | `/api/v1/video-compositions/materials/check` | 按 SHA-256 批量检查镜头素材是否已在 ZOS 存在（零流量秒传） |
 | POST | `/api/v1/video-compositions/materials` | 上传本地镜头视频/图片至 ZOS，按内容哈希自动去重复用 |
 | POST | `/api/v1/video-compositions/tts` | 调用千问 `qwen3-tts-flash` 按分镜时长合成配音并去重发布至 ZOS 返回 `audioUrl` |
+| POST | `/api/v1/video-compositions/storyboard-subtitles` | 按模板和分镜时长生成端侧字幕时间轴与高亮词 |
 | GET | `/api/v1/video-compositions/{taskId}` | 查询状态和成片地址 |
 | GET | `/api/v1/video-compositions/{taskId}/logs?module=...` | 按模块读取本机任务日志或全部错误详情 |
 | POST | `/api/v1/video-compositions/{taskId}/segment-match-callback?token=...` | 素材库向 IMV 回传匹配结果 |
@@ -22,6 +23,12 @@
 当前模块没有任务列表、取消、删除、重新执行失败任务或重新发送最终通知接口。普通合成、分段混剪和操练场均支持可选的 `requestId`。响应丢失时可用同一 ID 和相同请求体找回原任务，未提供 ID 时重复 POST 会创建新任务。
 
 创建任务后保存返回的任务 ID，接收最终通知或查询任务取得视频地址。普通入口根据原始 `text`／`copy` 和顶层 `audioUrl` 判断模式，分段入口固定为 `segmented`。两者共用模板、IMS、ZOS、查询和通知。`compositionMode` 是内部字段，调用方不能覆盖。
+
+### 分镜字幕
+
+端侧渲染透明层前向 `POST /api/v1/video-compositions/storyboard-subtitles` 提交 `styleId`、可选的 `title` 和与配音相同的 `shots`。返回的 `cues` 使用从零开始的 `shotIndex` 和整片绝对秒数，包含 `startSeconds`、不含 `endSeconds`。静音镜头保留时长。整笔金额放不下一行或镜内可导出的帧数少于字幕条数时，接口在提词前返回 422。
+
+`templateRevision` 是模板更新时间。同一字效 ID 覆盖发布时，这个时间可能不变。复用字幕和透明层前须核对 `styleId`、`title`、有序的逐镜文案和时长，以及 `layoutRevision`。后者包含模板版本、字效发布版本、画布和实测单行容量。任一项变化时须重新生成。
 
 ### ME / TC 分段混剪
 

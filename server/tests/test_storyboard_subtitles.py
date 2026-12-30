@@ -17,6 +17,7 @@ from server.video_composition import store, subtitle_capacity
 from server.video_composition.errors import CompositionError
 
 from .conftest import remotion_track, seed_sprite
+from .test_remotion_sprite_publish import another_version, published, published_sprite
 
 URL = "/api/v1/video-compositions/storyboard-subtitles"
 
@@ -134,20 +135,113 @@ def test_mixed_language_uses_visible_punctuation(client, script, keywords):
     assert [cue["text"] for cue in response.json()["cues"]] == ["i'm", "coming来吧"]
 
 
-def test_decimal_price_must_fit_a_line(client, script, keywords):
-    """极窄字幕放不下完整价格时提词前报错，不能把 9.99 元切成 9 和 99 元。"""
-    subtitle_capacity.remotion_capacities.return_value = [4]
-    script["shots"] = [{"text": "套餐9.99元", "durationSeconds": 2}]
+@pytest.mark.parametrize("restored", ["仅售129950元", "仅售12，9950元"])
+def test_grouped_price_stays_with_its_highlight(client, script, keywords, restored):
+    """千分位与小数同属一笔价格，整笔移到下一行，展示与高亮同步清理逗号。"""
+    segmentation.punctuation.restore.side_effect = lambda text, **_: restored
+    subtitle_capacity.remotion_capacities.return_value = [10]
+    keywords.return_value.choices[0].message.content = json.dumps({"keywords": {"2": "1,299.50"}})
+    script["shots"] = [{"text": "仅售1,299.50元", "durationSeconds": 2}]
+    response = client.post(URL, json=script)
+    assert response.status_code == 200, response.text
+    assert [(c["text"], c["keywords"]) for c in response.json()["cues"]] == [
+        ("仅售", []), ("1299.50元", ["1299.50"]),
+    ]
+
+
+@pytest.mark.parametrize(("price", "limit"), [("9.99", 2), ("1,299.50", 6), ("1,234,567", 6)])
+def test_price_must_fit_a_line(client, script, keywords, price, limit):
+    """完整金额超过容量时在提词前拒绝，不能在小数点或千分位处分行。"""
+    subtitle_capacity.remotion_capacities.return_value = [limit + 2]
+    script["shots"] = [{"text": f"套餐{price}元", "durationSeconds": 2}]
     response = client.post(URL, json=script)
     assert response.status_code == 422 and "容量过小" in response.json()["detail"]
     keywords.assert_not_called()
 
 
+@pytest.mark.parametrize("word", ["can't", "can’t"])
+def test_contraction_moves_to_next_line_intact(client, script, keywords, word):
+    """能独占一行的英文否定词保留直撇号或弯撇号，提词时看到的也是完整单词。"""
+    keywords.return_value.choices[0].message.content = json.dumps({"keywords": {"2": word}})
+    script["shots"] = [{"text": f"He {word} go.", "durationSeconds": 2}]
+    response = client.post(URL, json=script)
+    assert response.status_code == 200, response.text
+    cues = response.json()["cues"]
+    assert [cue["text"] for cue in cues] == ["He", word, "go"]
+    assert cues[1]["keywords"] == [word]
+
+
+def test_mixed_script_preserves_contraction_and_keyword(client, script, keywords):
+    """混排仍计算词内撇号的展示宽度，正文和关键词不能把 can't 改成 cant。"""
+    script["shots"] = [{"text": "读can't", "durationSeconds": 1}]
+    keywords.return_value.choices[0].message.content = json.dumps({"keywords": {"1": "can't"}})
+    response = client.post(URL, json=script)
+    assert response.status_code == 200, response.text
+    cue, = response.json()["cues"]
+    assert (cue["text"], cue["keywords"]) == ("读can't", ["can't"])
+
+
+@pytest.mark.parametrize("first", ["甲", "甲乙丙丁"])
+def test_exactly_one_frame_per_cue(client, script, keywords, first):
+    """三帧足够三条字幕，等分或首段较长均须给末条留帧，静音镜不占字幕。"""
+    script["shots"] = [{"durationSeconds": 0.1}, {"text": f"{first}，戊，己", "durationSeconds": 0.1}]
+    response = client.post(URL, json=script)
+    assert response.status_code == 200, response.text
+    cues = response.json()["cues"]
+    assert [(c["startSeconds"], c["endSeconds"]) for c in cues] == [(i / 30, (i + 1) / 30) for i in range(3, 6)]
+    assert [c["text"] for c in cues] == [first, "戊", "己"]
+    keywords.assert_called_once()
+
+
 def test_too_many_cues_for_available_frames(client, script, keywords):
-    """一镜只有三帧却有四条字幕时明确报错，避免本地渲染时有字不显示。"""
+    """四条字幕无法落入三帧，提词服务不可用也应直接返回输入错误。"""
+    keywords.side_effect = TimeoutError()
     script["shots"] = [{"text": "甲，乙，丙，丁", "durationSeconds": 0.1}]
     response = client.post(URL, json=script)
     assert response.status_code == 422 and "不足一帧" in response.json()["detail"]
+    keywords.assert_not_called()
+
+
+def test_fractional_last_frame_is_not_exported(client, template_payload, keywords, mocker):
+    """24 fps 旧模板在 0.1 秒时仅导出两帧，最后不足半帧的时间不能承载第三条字幕。"""
+    seed_sprite(canvas=(1080, 1920, 24))
+    template_payload["tracks"].append(remotion_track(text_target="subtitle", start=0))
+    template = save_template(TemplateSave.model_validate(template_payload))
+    mocker.patch.object(subtitle_capacity, "remotion_capacities", return_value=[8])
+    response = client.post(URL, json={"styleId": str(template.template_id), "shots": [
+        {"text": "甲，乙，丙", "durationSeconds": 0.1},
+    ]})
+    assert response.status_code == 422 and "第 1 镜" in response.json()["detail"]
+    keywords.assert_not_called()
+
+
+def test_layout_revision_tracks_sprite_overwrites(client, template_payload, keywords, published, mocker):
+    """同一模板按相同参数可复用；覆盖发布同 ID 字效即使未改模板也须使旧排版失效。"""
+    asset = published_sprite(client, published.version.id)
+    template_payload["tracks"].append(remotion_track(text_target="subtitle", start=0, sprite_id=asset.sprite_id))
+    template = save_template(TemplateSave.model_validate(template_payload))
+    payload = {"styleId": str(template.template_id), "shots": [{"text": "脆皮鸡翅搭配饮料", "durationSeconds": 2}]}
+    keywords.return_value.choices[0].message.content = json.dumps({"keywords": {}})
+
+    def prepare():
+        """以相同输入重新预处理，检查接口成功后比较排版版本和切片。"""
+        response = client.post(URL, json=payload)
+        assert response.status_code == 200, response.text
+        return response.json()
+
+    # 固定测量结果，验证即使容量不变也能识别同 ID 的新发布版本。
+    measure = mocker.patch.object(subtitle_capacity, "remotion_capacities", return_value=[10])
+    before = prepare()
+    assert prepare()["layoutRevision"] == before["layoutRevision"]
+    newer = another_version(published, defaults={"fontSize": 66})
+    published_sprite(client, newer.id, target_sprite_id=asset.sprite_id)
+    after = prepare()
+    assert before["templateRevision"] == after["templateRevision"]
+    assert before["layoutRevision"] != after["layoutRevision"]
+    measure.return_value = [6]
+    narrower = prepare()
+    assert narrower["layoutRevision"] != after["layoutRevision"]
+    assert [len(result["cues"]) for result in (after, narrower)] == [1, 2]
 
 
 def test_ims_template_and_english_cues(client, template_payload, keywords, monkeypatch):
